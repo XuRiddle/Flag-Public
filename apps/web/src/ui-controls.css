@@ -1,0 +1,302 @@
+/* Shared controls are loaded after the legacy page styles. Keep business-state
+   colours (countdowns, approval states and selected tabs) in their own rules. */
+:root {
+  --control-height: 40px;
+  --control-compact-height: 34px;
+  --control-radius: 8px;
+  --control-font-size: 13px;
+  --control-gap: 8px;
+  --action-accent: var(--navy-900);
+  --action-accent-hover: var(--navy-800);
+  --action-tint: #edf3f7;
+  --control-border: #ccd7de;
+}
+html[data-theme='dawn-formation'] { --action-accent: #0a2c49; --action-accent-hover: #17466f; --action-tint: #edf3f7; }
+html[data-theme='crimson-documentary'] { --action-accent: #bd1e32; --action-accent-hover: #9e1829; --action-tint: #fbf0f1; }
+
+html[data-theme] :is(.primary-button, .secondary-button, .danger-button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--control-gap);
+  min-height: var(--control-height);
+  max-width: 100%;
+  padding: 8px 16px;
+  border-radius: var(--control-radius);
+  font-size: var(--control-font-size);
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  white-space: normal;
+  box-shadow: none;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+html[data-theme] .primary-button:where(:not(.pending, .undo, .processing)) { color: #fff; background: var(--action-accent); border-color: var(--action-accent); }
+html[data-theme] .primary-button:where(:not(.pending, .undo, .processing)):hover:not(:disabled) { background: var(--action-accent-hover); border-color: var(--action-accent-hover); transform: none; }
+html[data-theme] .secondary-button:where(:not(.pending, .undo, .processing)) { color: var(--navy-900); background: var(--surface); border-color: var(--control-border); }
+html[data-theme] .secondary-button:where(:not(.pending, .undo, .processing)):hover:not(:disabled) { color: var(--action-accent); background: var(--action-tint); border-color: var(--action-accent); }
+html[data-theme] :is(.danger-button, .secondary-button.danger, .secondary-button.group-delete):where(:not(.pending, .undo, .processing)) { color: #a52332; background: #fff7f7; border-color: #e3b7bd; }
+html[data-theme] :is(.danger-button, .secondary-button.danger, .secondary-button.group-delete):where(:not(.pending, .undo, .processing)):hover:not(:disabled) { color: #881727; background: #fbe6e9; border-color: #b33243; }
+html[data-theme] .return-confirm-button.undo { color: #7a4c18; background: #fff6e2; border-color: #d6b77e; }
+/* On the dark hero, keep the same hierarchy with a high-contrast surface. */
+html[data-theme] .hero-card .hero-actions > .primary-button { color: var(--action-accent); background: #fff; border-color: #fff; }
+html[data-theme] .hero-card .hero-actions > .secondary-button { color: #fff; background: transparent; border-color: rgba(255, 255, 255, .6); }
+html[data-theme] .hero-card .hero-actions > .primary-button:hover { color: var(--action-accent-hover); background: #f1f4f6; border-color: #f1f4f6; }
+html[data-theme] .hero-card .hero-actions > .secondary-button:hover { color: #fff; background: rgba(255, 255, 255, .1); border-color: #fff; }
+html[data-theme] :is(.primary-button, .secondary-button, .danger-button, .text-button):disabled { opacity: .5; cursor: not-allowed; transform: none; }
+html[data-theme] :is(button, a, summary):focus-visible { outline: 2px solid var(--action-accent); outline-offset: 3px; }
+html[data-theme] :is(.primary-button, .secondary-button, .danger-button) > svg { flex: 0 0 auto; width: 17px; height: 17px; }
+
+html[data-theme] :is(.compact-button, .primary-button.compact, .secondary-button.compact, .danger-button.compact, .group-action),
+html[data-theme] :is(.data-table, .approval-actions, .category-card-footer, .loan-actions, .inventory-policy-tools, .audit-pagination) :is(.primary-button, .secondary-button, .danger-button) {
+  min-height: var(--control-compact-height);
+  padding: 6px 11px;
+  font-size: 12px;
+}
+html[data-theme] .text-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control-compact-height);
+  padding: 6px 9px;
+  border-radius: var(--control-radius);
+  font-size: 12px;
+  line-height: 1.4;
+}
+html[data-theme] .text-button:hover:not(:disabled) { color: var(--action-accent); background: var(--action-tint); }
+html[data-theme] :is(.tutorial-restart-button, .account-actions .text-button) {
+  width: 100%;
+  min-height: 34px;
+  padding: 0 9px;
+  border-radius: 6px;
+}
+html[data-theme] .account-actions .text-button {
+  gap: 8px;
+  color: var(--sidebar-copy);
+  background: color-mix(in srgb, var(--sidebar-copy) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sidebar-copy) 24%, transparent);
+  font-size: 13px;
+}
+html[data-theme] .account-actions .text-button:hover:not(:disabled) {
+  color: var(--sidebar-copy);
+  background: color-mix(in srgb, var(--sidebar-copy) 12%, transparent);
+  border-color: color-mix(in srgb, var(--sidebar-copy) 40%, transparent);
+}
+html[data-theme] .tutorial-restart-button strong { font-size: 12px; }
+html[data-theme] .danger-text { color: #a52332; }
+html[data-theme] :is(.modal-heading, .inventory-drawer-heading) > button,
+html[data-theme] .asset-card-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--control-radius);
+}
+html[data-theme] :is(.modal-heading, .inventory-drawer-heading) > button:hover { background: var(--action-tint); }
+
+/* Match action controls to the adjacent fields and keep compact editors readable. */
+html[data-theme] :is(.inventory-note-button, .inventory-fit-edit button, .note-complete-button, .note-delete-button, .transition-bulk-toolbar button, .transition-bulk-assign button) {
+  min-height: var(--control-compact-height);
+  padding: 6px 10px;
+  border-radius: var(--control-radius);
+  font-size: 12px;
+  line-height: 1.4;
+}
+html[data-theme] :is(.inventory-fit-tabs, .loan-filter-tabs, .inbox-filter-tabs) button {
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: var(--control-radius);
+  font-size: 12px;
+}
+html[data-theme] :is(.batch-section-tabs, .personal-tabs, .asset-pin-scope-tabs) button { min-height: 40px; border-radius: var(--control-radius); font-size: 13px; }
+html[data-theme] :is(.field-label input:not([type='checkbox']):not([type='radio']), .field-label select, .search-box, .search-box input, .inventory-search input, .member-toolbar > select, .inventory-sort-select select) {
+  min-height: var(--control-height);
+  border-radius: var(--control-radius);
+  font-size: 13px;
+}
+html[data-theme] .inventory-fit-edit { display: flex; align-items: center; gap: 6px; }
+html[data-theme] .inventory-fit-edit select { min-height: var(--control-compact-height); max-width: none; width: 112px; padding: 5px 8px; border-radius: var(--control-radius); font-size: 12px; }
+.inventory-editor-label { flex: 0 0 36px; color: var(--muted); font-size: 12px; text-align: left; }
+html[data-theme] .inventory-variant-actions { display: grid; justify-items: end; gap: 10px; }
+.inventory-category-rename { margin-bottom: 16px; }
+.inventory-variant-note { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+.asset-rename-control { max-width: 100%; }
+.inventory-variant-note:has(.asset-rename-control.editing) .asset-rename-control { flex: 1 1 100%; }
+.asset-rename-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; padding: 12px; color: var(--ink); background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--control-radius); }
+.asset-rename-form .field-label { min-width: 0; margin: 0; }
+.inventory-variant-note .asset-rename-form { grid-template-columns: minmax(0, 1fr); }
+.asset-rename-form .field-label > span { font-size: 12px; color: var(--muted); }
+.asset-rename-form input { width: 100%; }
+.asset-rename-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.asset-rename-help, .asset-rename-error { grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 1.6; }
+.asset-rename-help { color: var(--muted); }
+.asset-rename-error { color: var(--danger-copy, #a91424); }
+@media (max-width: 640px) {
+  .asset-rename-form { grid-template-columns: minmax(0, 1fr); }
+  .asset-rename-actions > button { flex: 1; }
+}
+html[data-theme] .inventory-variant-header,
+html[data-theme] .inventory-variant-row { grid-template-columns: minmax(0, 1fr) 84px minmax(220px, 246px); gap: 16px; padding: 14px 16px; }
+html[data-theme] .inventory-variant-readonly :is(.inventory-variant-header, .inventory-variant-row) { grid-template-columns: minmax(0, 1fr) 84px; }
+html[data-theme] .inventory-variant-info > strong { font-size: 14px; }
+.inventory-variant-note { width: 100%; margin-top: 3px; }
+html[data-theme] .inventory-variant-header { font-size: 12px; }
+html[data-theme] .inventory-borrow-status { max-width: 100%; }
+html[data-theme] .inventory-borrow-status small { max-width: 246px; font-size: 11px; line-height: 1.6; }
+
+/* Page density: headings, filters and row actions share a spacing rhythm. */
+html[data-theme] .page-content { padding: 26px 32px 48px; }
+html[data-theme] .page-heading-row { align-items: flex-start; flex-wrap: wrap; gap: 16px 24px; margin-bottom: 20px; }
+html[data-theme] .page-heading-row > div:first-child { flex: 1 1 320px; min-width: 0; }
+html[data-theme] .page-heading-row > div:first-child > p:last-child { max-width: 760px; margin-bottom: 0; font-size: 12px; line-height: 1.75; }
+html[data-theme] :is(.heading-actions, .page-heading-actions, .inbox-heading-actions) { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding-top: 4px; }
+html[data-theme] .panel { padding: 22px; }
+html[data-theme] .panel-heading { flex-wrap: wrap; align-items: flex-start; gap: 12px 16px; margin-bottom: 16px; }
+html[data-theme] :is(.panel-heading-actions, .modal-actions, .register-actions, .member-row-actions, .loan-actions) { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+html[data-theme] .modal-actions { justify-content: flex-end; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
+html[data-theme] .modal-actions > :is(button, a) { flex: 0 1 auto; }
+html[data-theme] .member-row-actions { justify-content: flex-start; min-width: 140px; }
+html[data-theme] :is(.member-toolbar, .inventory-display-toolbar, .inbox-toolbar, .batch-toolbar) { flex-wrap: wrap; gap: 10px; }
+html[data-theme] .member-toolbar .search-box { flex: 1 1 240px; max-width: 420px; }
+html[data-theme] .member-toolbar > .muted { white-space: nowrap; }
+html[data-theme] .data-table { font-size: 12px; }
+html[data-theme] .data-table th { font-size: 11px; padding: 11px 12px; }
+html[data-theme] .data-table td { padding: 12px; }
+html[data-theme] .data-table td strong { font-size: 12px; }
+html[data-theme] .data-table td small { font-size: 11px; line-height: 1.5; }
+html[data-theme] .dashboard-lower { align-items: start; }
+html[data-theme] .reports-grid { align-items: start; }
+html[data-theme] .empty-state { min-height: 144px; padding: 18px 12px; }
+html[data-theme] .session-layout { grid-template-columns: 230px minmax(0, 1fr); }
+html[data-theme] .session-list { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+html[data-theme] .session-card { min-width: 0; }
+html[data-theme] .attendance-table { min-width: 620px; }
+html[data-theme] .attendance-table td:nth-child(2) { width: 158px; }
+html[data-theme] .attendance-table td:nth-child(3) { min-width: 160px; }
+html[data-theme] :is(.table-select, .table-input) { min-height: 38px; border-radius: var(--control-radius); font-size: 12px; }
+html[data-theme] .metric-card { min-height: 126px; padding: 20px; }
+html[data-theme] .metric-card > strong { margin: 10px 0 6px; font-size: 30px; }
+html[data-theme] .metric-card > p { font-size: 11px; }
+html[data-theme] .category-card { padding: 16px; }
+html[data-theme] .category-heading strong { font-size: 14px; }
+html[data-theme] .category-heading small { font-size: 11px; }
+html[data-theme] .category-card-footer { padding-top: 12px; }
+html[data-theme] .inventory-pin-empty { padding: 16px 20px; }
+html[data-theme] .inventory-pin-empty p { margin-bottom: 0; }
+html[data-theme] .asset-page-nav { max-width: none; gap: 8px; margin-bottom: 20px; }
+html[data-theme] .asset-page-nav .secondary-button { min-width: 0; }
+html[data-theme] .asset-page-nav .asset-page-active { color: #fff; background: var(--action-accent); border-color: var(--action-accent); }
+
+@media (min-width: 1180px) {
+  html[data-theme] .member-row-actions { flex-wrap: nowrap; min-width: 194px; }
+}
+
+.action-menu { position: relative; flex: 0 0 auto; }
+.action-menu-trigger[aria-expanded='true'] { border-color: var(--action-accent); }
+.action-menu-trigger[aria-expanded='true'] svg { transform: rotate(180deg); }
+.action-menu-panel { position: absolute; right: 0; top: calc(100% + 8px); z-index: 35; display: grid; gap: 4px; min-width: 210px; width: max-content; max-width: min(300px, calc(100vw - 32px)); padding: 8px; border: 1px solid var(--control-border); border-radius: 10px; background: var(--surface); box-shadow: 0 12px 36px rgba(7, 31, 50, .16); }
+html[data-theme] .action-menu-panel > :is(button, a) { width: 100%; justify-content: flex-start; border-color: transparent; padding: 9px 12px; }
+
+@media (max-width: 1100px) {
+  html[data-theme] .page-content { padding: 24px 24px 40px; }
+  html[data-theme] :is(.heading-actions, .page-heading-actions, .inbox-heading-actions) { justify-content: flex-start; }
+  html[data-theme] .inventory-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  html[data-theme] .session-layout { grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) {
+  html[data-theme] { --control-height: 44px; --control-compact-height: 44px; --control-font-size: 14px; }
+  html[data-theme] .page-content { padding: 18px 14px 28px; }
+  html[data-theme] .panel { padding: 18px 16px; }
+  html[data-theme] .page-heading-row { gap: 14px; }
+  html[data-theme] .page-heading-row > div:first-child { flex-basis: 100%; }
+  html[data-theme] .page-heading-row h2 { line-height: 1.4; }
+  html[data-theme] :is(.heading-actions, .page-heading-actions, .inbox-heading-actions) { width: 100%; padding-top: 0; gap: 8px; justify-content: flex-start; }
+  html[data-theme] :is(.heading-actions, .page-heading-actions, .inbox-heading-actions) > :is(button, a, .action-menu) { flex: 1 1 130px; min-width: 0; }
+  html[data-theme] .action-menu-trigger { width: 100%; }
+  html[data-theme] .action-menu-panel { left: 0; right: auto; min-width: 0; max-width: calc(100vw - 28px); width: 230px; }
+  html[data-theme] .asset-heading-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  html[data-theme] .asset-heading-actions > .primary-button { order: -1; grid-column: 1 / -1; }
+  html[data-theme] .asset-heading-actions .action-menu-panel { right: 0; left: auto; }
+  html[data-theme] :is(.primary-button, .secondary-button, .danger-button, .text-button, .inventory-note-button, .inventory-fit-edit button, .group-action, .note-complete-button, .note-delete-button) { min-height: 44px; padding: 9px 12px; font-size: 14px; }
+  html[data-theme] :is(.data-table, .approval-actions, .category-card-footer, .loan-actions, .inventory-policy-tools, .audit-pagination) :is(.primary-button, .secondary-button, .danger-button) { min-height: 44px; padding: 9px 12px; font-size: 14px; }
+  html[data-theme] :is(.modal-heading, .inventory-drawer-heading) > button,
+  html[data-theme] .asset-card-pin { width: 44px; height: 44px; }
+  html[data-theme] :is(.field-label input:not([type='checkbox']):not([type='radio']), .field-label select, .field-label textarea, .search-box input, .inventory-search input, .member-toolbar > select, .inventory-sort-select select, .table-input, .table-select) { min-height: 44px; font-size: 16px; }
+  html[data-theme] .search-box { min-width: 0; min-height: 44px; }
+  html[data-theme] :is(.member-toolbar, .inbox-toolbar, .inventory-display-toolbar) { gap: 8px; }
+  html[data-theme] .member-toolbar .search-box { flex-basis: 100%; max-width: none; }
+  html[data-theme] :is(.batch-toolbar, .inbox-toolbar, .loan-toolbar, .audit-toolbar) .search-box { min-width: 100%; flex: 1 1 100%; margin-left: 0; }
+  html[data-theme] .member-toolbar > select { flex: 1 1 120px; width: 0; }
+  html[data-theme] .member-toolbar > .secondary-button { flex: 1 1 100%; }
+  html[data-theme] .member-toolbar > .muted { margin-left: 0; }
+  html[data-theme] .metric-card { min-height: 98px; padding: 12px; }
+  html[data-theme] .metric-card > strong { font-size: 26px; margin: 6px 0 4px; }
+  html[data-theme] .group-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  html[data-theme] .group-overview .metric-card { gap: 6px; }
+  html[data-theme] .group-overview .metric-card > small { font-size: 10px; line-height: 1.5; }
+  html[data-theme] .directory-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  html[data-theme] .directory-stats > article { min-height: 88px; padding: 12px; }
+  html[data-theme] .directory-stats span { font-size: 11px; }
+  html[data-theme] .directory-stats strong { font-size: 24px; }
+  html[data-theme] .hero-card { padding: 22px 18px; }
+  html[data-theme] .hero-copy h2 { font-size: 25px; }
+  html[data-theme] .hero-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  html[data-theme] .inventory-grid { grid-template-columns: 1fr; }
+  html[data-theme] .category-card { min-height: 0; }
+  html[data-theme] .category-heading { margin-bottom: 10px; }
+  html[data-theme] .category-card-footer { padding-top: 10px; }
+  html[data-theme] .inventory-overview-button { padding: 14px; }
+  html[data-theme] .inventory-overview-button > div > strong { font-size: 14px; }
+  html[data-theme] .inventory-overview-button > div > p { font-size: 12px; }
+  html[data-theme] .asset-page-nav { gap: 6px; }
+  html[data-theme] .asset-page-nav > .secondary-button { padding-inline: 6px; font-size: 13px; }
+  html[data-theme] .inventory-drawer { padding: 18px 14px 28px; }
+  html[data-theme] .inventory-variant-header { display: none; }
+  html[data-theme] .inventory-variant-row { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 16px 12px; }
+  html[data-theme] .inventory-variant-actions { grid-column: 1 / -1; justify-items: stretch; justify-content: stretch; gap: 10px; padding-top: 12px; border-top: 1px dashed var(--line); }
+  html[data-theme] .inventory-fit-edit { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 8px; }
+  html[data-theme] .inventory-fit-edit select { width: 100%; min-width: 0; min-height: 44px; font-size: 16px; }
+  html[data-theme] .inventory-borrow-status small { max-width: none; font-size: 12px; }
+  html[data-theme] .inventory-fit-tabs { gap: 6px; }
+  html[data-theme] :is(.inventory-fit-tabs, .loan-filter-tabs, .inbox-filter-tabs) button { min-height: 44px; padding: 7px 8px; }
+  html[data-theme] :is(.batch-section-tabs, .personal-tabs, .asset-pin-scope-tabs) button { min-height: 44px; font-size: 13px; }
+  html[data-theme] .batch-section-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px; overflow: visible; }
+  html[data-theme] .batch-section-tabs button { width: 100%; justify-content: center; padding: 8px; }
+  html[data-theme] .mobile-tutorial-trigger { min-height: 36px; padding: 6px 9px; font-size: 12px; }
+  html[data-theme] :is(.loan-actions, .approval-actions, .register-actions) > :is(button, a) { flex: 1 1 130px; }
+  html[data-theme] .modal-backdrop { padding: 12px; }
+  html[data-theme] .modal-card { max-height: calc(100dvh - 24px); padding: 20px 16px; }
+  html[data-theme] .modal-card .modal-actions { position: sticky; bottom: -1px; z-index: 5; gap: 8px; margin-top: 18px; padding: 12px 0 2px; background: var(--surface); box-shadow: 0 -10px 16px var(--surface); }
+  html[data-theme] .modal-actions > :is(button, a) { flex: 1 1 110px; }
+  html[data-theme] .modal-actions > .primary-button { flex-grow: 2; }
+  html[data-theme] .attendance-table { min-width: 0; }
+  html[data-theme] .attendance-table td { padding: 0; }
+  html[data-theme] .attendance-table td:nth-child(2),
+  html[data-theme] .attendance-table td:nth-child(3) { width: auto; min-width: 0; }
+  html[data-theme] .member-table-hint { display: none; }
+  html[data-theme] .member-table,
+  html[data-theme] .member-table tbody { display: block; width: 100%; min-width: 0; }
+  html[data-theme] .member-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  html[data-theme] .member-table tbody { display: grid; gap: 12px; }
+  html[data-theme] .member-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+  html[data-theme] .member-table td { display: block; min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+  html[data-theme] .member-table td::before { content: attr(data-label); display: block; margin-bottom: 5px; color: var(--muted); font-size: 11px; }
+  html[data-theme] .member-table td:first-child,
+  html[data-theme] .member-table td[data-label='账号状态'],
+  html[data-theme] .member-table td:last-child { grid-column: 1 / -1; }
+  html[data-theme] .member-table td:first-child::before,
+  html[data-theme] .member-table td:last-child::before { display: none; }
+  html[data-theme] .member-table td:first-child strong { font-size: 15px; }
+  html[data-theme] .member-row-actions { min-width: 0; gap: 8px; }
+  html[data-theme] .member-row-actions > button { flex: 1 1 100px; padding-inline: 8px; }
+}
+@media (max-width: 359px) {
+  html[data-theme] .directory-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme] :is(.primary-button, .secondary-button, .danger-button, .text-button) { transition: none; }
+}

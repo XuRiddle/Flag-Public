@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>队务平台 · 本地手机预览</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #ece8e2; color: #26343d; font: 14px/1.6 system-ui, sans-serif; }
+    header { padding: 18px 24px; background: #fffdf9; border-bottom: 1px solid #d9d3ca; }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    p { margin: 0; color: #66727a; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+    select, button, a { min-height: 40px; padding: 8px 12px; border: 1px solid #c9c1b7; border-radius: 7px; color: inherit; background: white; font: inherit; text-decoration: none; }
+    button, select { cursor: pointer; }
+    main { padding: 24px; overflow: auto; }
+    .phone { width: max-content; padding: 10px; margin: 0 auto; border-radius: 24px; background: #233039; box-shadow: 0 15px 40px #23303926; }
+    iframe { display: block; width: 390px; height: 844px; border: 0; border-radius: 15px; background: white; }
+    .hint { margin: 16px auto 0; max-width: 680px; text-align: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>本地手机预览</h1>
+    <p>在电脑上直接操作手机版。这里连接本地测试数据；保存源码后页面会自动更新。</p>
+    <div class="controls">
+      <label>屏幕尺寸 <select id="size"><option value="320,680">小屏 320 × 680</option><option value="360,800">常规 360 × 800</option><option value="390,844" selected>常规 390 × 844</option><option value="430,932">大屏 430 × 932</option></select></label>
+      <button id="reload" type="button">刷新预览</button>
+      <a href="/" target="_blank" rel="noopener">打开完整页面</a>
+    </div>
+  </header>
+  <main>
+    <div class="phone"><iframe id="preview" src="/" title="队务平台手机版本地预览"></iframe></div>
+    <p class="hint">这是手机宽度预览，不能完全模拟微信或 Safari。真机测试时，让手机和电脑连接同一 Wi-Fi，再用手机访问开发服务器显示的局域网地址和端口。</p>
+  </main>
+  <script type="module">
+    const preview = document.querySelector('#preview');
+    document.querySelector('#size').addEventListener('change', (event) => {
+      const [width, height] = event.target.value.split(',').map(Number);
+      preview.style.width = `${width}px`;
+      preview.style.height = `${height}px`;
+    });
+    document.querySelector('#reload').addEventListener('click', () => preview.contentWindow.location.reload());
+  </script>
+</body>
+</html>

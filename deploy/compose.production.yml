@@ -1,0 +1,101 @@
+name: ${COMPOSE_PROJECT_NAME:-flag-production}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      TZ: Asia/Shanghai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  api:
+    image: flag-guard-api:${APP_IMAGE_TAG:-local}
+    build:
+      context: ../apps/api
+    restart: unless-stopped
+    init: true
+    user: node
+    environment:
+      NODE_ENV: production
+      DATABASE_INIT_MODE: production
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      API_PORT: '3000'
+      WEB_ORIGIN: ${WEB_ORIGIN:?Set WEB_ORIGIN}
+      TRUST_PROXY_HOPS: '1'
+      MAIL_ENABLED: ${MAIL_ENABLED:-false}
+      MAIL_HOST: ${MAIL_HOST:-smtp.qq.com}
+      MAIL_PORT: ${MAIL_PORT:-465}
+      MAIL_USER: ${MAIL_USER:-}
+      MAIL_AUTH_CODE: ${MAIL_AUTH_CODE:-}
+      MAIL_PUBLIC_URL: ${MAIL_PUBLIC_URL:-${WEB_ORIGIN}}
+      MAIL_DAILY_LIMIT: ${MAIL_DAILY_LIMIT:-100}
+      MAIL_INTERVAL_MS: ${MAIL_INTERVAL_MS:-6000}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
+      DEVELOPER_ACCOUNT_USERNAME: ${DEVELOPER_ACCOUNT_USERNAME:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-}
+      BOOTSTRAP_SEMESTER_NAME: ${BOOTSTRAP_SEMESTER_NAME:-}
+      BOOTSTRAP_SEMESTER_START: ${BOOTSTRAP_SEMESTER_START:-}
+      BOOTSTRAP_SEMESTER_END: ${BOOTSTRAP_SEMESTER_END:-}
+      TZ: Asia/Shanghai
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', 'fetch("http://127.0.0.1:3000/api/health").then(async r => {if (!r.ok || (await r.json()).status !== "ok") process.exit(1)}).catch(() => process.exit(1))']
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 12
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
+
+  web:
+    image: flag-guard-web:${APP_IMAGE_TAG:-local}
+    build:
+      context: ../apps/web
+      dockerfile: Dockerfile.production
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?Set SITE_ADDRESS}
+      TZ: Asia/Shanghai
+    ports:
+      - '${BIND_IP:-127.0.0.1}:${HTTP_PORT:-80}:80'
+      - '${BIND_IP:-127.0.0.1}:${HTTPS_PORT:-443}:443'
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/healthz']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    logging: *logging
+
+volumes:
+  postgres_data:
+    external: true
+    name: ${DB_VOLUME_NAME:?Set a dedicated production DB_VOLUME_NAME}
+  caddy_data:
+  caddy_config:

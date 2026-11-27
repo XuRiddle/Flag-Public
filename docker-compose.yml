@@ -1,0 +1,56 @@
+name: flag-demo
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-flag_guard}
+      POSTGRES_USER: ${POSTGRES_USER:-flag_guard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-flag_guard_dev}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - flag_guard_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-flag_guard} -d ${POSTGRES_DB:-flag_guard}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: ./apps/api
+    environment:
+      NODE_ENV: production
+      DATABASE_INIT_MODE: demo
+      DATABASE_URL: postgresql://${POSTGRES_USER:-flag_guard}:${POSTGRES_PASSWORD:-flag_guard_dev}@db:5432/${POSTGRES_DB:-flag_guard}
+      JWT_SECRET: ${JWT_SECRET:-flag-guard-local-development-secret}
+      API_PORT: 3000
+      WEB_ORIGIN: http://localhost:5173
+      MAIL_ENABLED: ${MAIL_ENABLED:-false}
+      MAIL_HOST: ${MAIL_HOST:-smtp.qq.com}
+      MAIL_PORT: ${MAIL_PORT:-465}
+      MAIL_USER: ${MAIL_USER:-}
+      MAIL_AUTH_CODE: ${MAIL_AUTH_CODE:-}
+      MAIL_PUBLIC_URL: ${MAIL_PUBLIC_URL:-http://localhost:5173}
+      MAIL_DAILY_LIMIT: ${MAIL_DAILY_LIMIT:-100}
+      MAIL_INTERVAL_MS: ${MAIL_INTERVAL_MS:-6000}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_ENABLE_DEMO_ACCOUNTS: 'true'
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      - api
+
+volumes:
+  flag_guard_postgres:

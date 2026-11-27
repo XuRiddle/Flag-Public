@@ -1,0 +1,428 @@
+<script setup lang="ts">
+import { canViewParticipationStatistics, canViewScores, canViewTrainingSchedule, isSystemDeveloper, visitorPaths } from '../view-access';
+import { isObserver } from '../api';
+import type { Component } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import SiteFooter from './SiteFooter.vue';
+import {
+  IconArchive,
+  IconArrowsExchange,
+  IconAward,
+  IconBook2,
+  IconCalendarCheck,
+  IconCalendarX,
+  IconArrowBack,
+  IconHandMove,
+  IconChecklist,
+  IconChevronLeft,
+  IconCode,
+  IconFileSpreadsheet,
+  IconFlag,
+  IconHelp,
+  IconHierarchy3,
+  IconHistory,
+  IconInbox,
+  IconLayoutDashboard,
+  IconLogout,
+  IconMail,
+  IconNotes,
+  IconPalette,
+  IconSettings,
+  IconUsers,
+  IconUsersGroup,
+} from '@tabler/icons-vue';
+import { api, appState, hasCapability, logout, session } from '../api';
+import TutorialOverlay from './TutorialOverlay.vue';
+import ColorModeSwitch from './ColorModeSwitch.vue';
+
+const route = useRoute();
+const router = useRouter();
+const showLocalEnvironment = import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEMO_ACCOUNTS === 'true';
+const inboxUnreadCount = ref(0);
+const tutorialOverlay = ref<InstanceType<typeof TutorialOverlay> | null>(null);
+const sidebar = ref<HTMLElement | null>(null);
+const brandButton = ref<HTMLButtonElement | null>(null);
+const mobileMenuButton = ref<HTMLButtonElement | null>(null);
+const sidebarPreferenceKey = 'flag-guard-sidebar-collapsed';
+const mobileSidebarQuery = '(max-width: 900px), (max-height: 540px) and (pointer: coarse)';
+function readSidebarPreference() {
+  try { return localStorage.getItem(sidebarPreferenceKey) === 'true'; } catch { return false; }
+}
+const sidebarCollapsed = ref(readSidebarPreference());
+const mobileLayout = ref(false);
+const mobileSidebarOpen = ref(false);
+const tutorialNavigation = ref(false);
+const drawerOpen = computed(() => mobileLayout.value && mobileSidebarOpen.value);
+const sidebarCompact = computed(() => !mobileLayout.value && sidebarCollapsed.value && !tutorialNavigation.value);
+const sidebarToggleLabel = computed(() => mobileLayout.value ? '关闭功能导航' : sidebarCompact.value ? '展开侧边栏' : '折叠侧边栏');
+let sidebarMedia: MediaQueryList | undefined;
+let portraitMedia: MediaQueryList | undefined;
+let focusRevision = 0, disposed = false;
+let inboxTimer: number | undefined;
+
+interface NavItem {
+  to: string;
+  label: string;
+  icon: Component;
+  roles?: string[];
+  systemDeveloper?: boolean;
+  anyCapabilities?: string[];
+  capabilities?: string[];
+}
+
+const navGroups: Array<{ label: string; items: NavItem[] }> = [
+  {
+    label: '工作',
+    items: [
+      { to: '/', label: '工作台', icon: IconLayoutDashboard },
+      { to: '/inbox', label: '消息待办', icon: IconInbox },
+      { to: '/notifications', label: '通知与催办', icon: IconMail },
+    ],
+  },
+  {
+    label: '训练',
+    items: [
+      { to: '/batch', label: '批量工作台', icon: IconChecklist, anyCapabilities: ['leave.review.assigned', 'leave.review.squad', 'leave.review.formal', 'asset.uniform.review', 'asset.loan.return.manage', 'member.manage'] },
+      { to: '/leaves', label: '训练请假', icon: IconCalendarX },
+      { to: '/training-schedule', label: '训练与任务排期', icon: IconCalendarCheck },
+      { to: '/calendar', label: '日程中心', icon: IconCalendarCheck, capabilities: ['attendance.manage', 'attendance.read.managed'] },
+      { to: '/training-attendance', label: '训练考勤', icon: IconCalendarCheck, anyCapabilities: ['attendance.read.managed'] },
+      { to: '/task-attendance', label: '任务考勤', icon: IconChecklist, anyCapabilities: ['attendance.read.managed'] },
+      { to: '/attendance', label: '训练安排', icon: IconCalendarCheck, roles: ['observer'] },
+      { to: '/my-attendance', label: '我的考勤', icon: IconAward },
+      { to: '/scoring', label: '志愿计分', icon: IconAward },
+    ],
+  },
+  {
+    label: '物资',
+    items: [
+      { to: '/assets', label: '物资汇总', icon: IconArchive },
+      { to: '/asset-borrow', label: '物资借用', icon: IconHandMove },
+      { to: '/asset-return', label: '物资归还', icon: IconArrowBack },
+      { to: '/visiting-assets', label: '物资概况', icon: IconArchive, roles: ['observer'] },
+    ],
+  },
+  {
+    label: '组织',
+    items: [
+      { to: '/organization', label: '队伍架构', icon: IconHierarchy3, roles: ['admin', 'observer'] },
+      { to: '/members', label: '队员管理', icon: IconUsers, roles: ['admin', 'observer'] },
+      { to: '/squadrons', label: '中队管理', icon: IconUsersGroup, roles: ['admin'] },
+      { to: '/squads', label: '分队管理', icon: IconUsersGroup, anyCapabilities: ['organization.squad.read.managed', 'organization.squad.join'] },
+      { to: '/training-groups', label: '备赛小组', icon: IconUsersGroup, anyCapabilities: ['attendance.read.managed'] },
+    ],
+  },
+  {
+    label: '系统',
+    items: [
+      { to: '/reports', label: '统计导出', icon: IconFileSpreadsheet, roles: ['admin', 'observer'] },
+      { to: '/transition', label: '换届向导', icon: IconArrowsExchange, roles: ['admin'] },
+      { to: '/registrations', label: '注册审核', icon: IconChecklist, roles: ['admin', 'observer'] },
+      { to: '/settings', label: '系统设置', icon: IconSettings, roles: ['admin', 'observer'] },
+      { to: '/account', label: '个人设置', icon: IconPalette },
+      { to: '/manual', label: '用户手册', icon: IconBook2 },
+      { to: '/changelog', label: '更新日志', icon: IconNotes },
+      { to: '/visiting-history', label: '学期回顾', icon: IconHistory, roles: ['observer'] },
+    ],
+  },
+  {
+    label: '开发者',
+    items: [
+      { to: '/developer', label: '开发者中心', icon: IconCode, systemDeveloper: true },
+      { to: '/audit', label: '操作日志', icon: IconHistory, systemDeveloper: true },
+    ],
+  },
+];
+
+const navItems = navGroups.flatMap((group) => group.items);
+const visibleNavGroups = computed(() =>
+  navGroups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => {
+      if (item.to === '/training-schedule') return canViewTrainingSchedule(session.user);
+      if (item.systemDeveloper) return !isObserver.value && isSystemDeveloper(session.user);
+      if (item.to === '/my-attendance') return session.user?.role !== 'admin' && canViewScores(session.user);
+      if (isObserver.value) return visitorPaths.has(item.to);
+      if (!item.roles && !item.anyCapabilities && !item.capabilities) return true;
+      return Boolean(item.roles?.includes(session.user?.role ?? 'member'))
+        || Boolean(item.anyCapabilities?.some((capability) => hasCapability(capability)))
+        || Boolean(item.capabilities?.every((capability) => hasCapability(capability)));
+    }),
+  })).filter((group) => group.items.length),
+);
+const visibleNavItems = computed(() => visibleNavGroups.value.flatMap((group) => group.items));
+
+function navLabel(item: NavItem) {
+  if (item.to === '/squads' && hasCapability('organization.squad.join') && !hasCapability('organization.squad.read.managed')) {
+    return '我的分队';
+  }
+  if (isObserver.value) return ({ '/attendance':'训练安排', '/members':'队员名录', '/squads':'分队概况' } as Record<string,string>)[item.to] ?? item.label;
+  if (item.to === '/scoring' && !canViewParticipationStatistics(session.user)) return '我的考勤';
+  return item.label;
+}
+
+function navTutorialKey(item: NavItem) {
+  return `nav-${item.to === '/' ? 'dashboard' : item.to.slice(1)}`;
+}
+
+function startTutorial() {
+  closeMobileSidebar(false);
+  void tutorialOverlay.value?.startManual();
+}
+
+function showTutorialNavigation(open: boolean) {
+  tutorialNavigation.value = open;
+  if (mobileLayout.value) mobileSidebarOpen.value = open;
+}
+
+const title = computed(() => {
+  if (route.path === '/change-password') return '账号安全';
+  if (route.path === '/account') return '个人设置';
+  if (route.path === '/reports' && session.user?.role !== 'admin' && !isObserver.value) return '计分说明';
+  return navLabel(navItems.find((item) => item.to === route.path) ?? navItems[0]);
+});
+const roleLabel = computed(() => {
+  const user = session.user;
+  const capabilities = user?.capabilities ?? [];
+  if (isSystemDeveloper(user)) return '平台开发者';
+  if (user?.role === 'admin') return '主席团';
+  if (isObserver.value) return '参观者';
+  if (capabilities.includes('asset.uniform.dispatch')) return '后勤组组长';
+  if (capabilities.includes('asset.uniform.review')) return '后勤组队员';
+  if (capabilities.includes('leave.review.formal')) return '刀手';
+  if (capabilities.includes('organization.squad.manage')) return '分队长';
+  if (capabilities.includes('asset.non_uniform.issue')) return '活动宣教组队员';
+  if (user?.memberType.startsWith('reserve')) return '预备役队员';
+  return '正式役队员';
+});
+
+function signOut() {
+  logout();
+  void router.push('/login');
+}
+
+async function sidebarLayoutReady() {
+  await nextTick();
+  // The browser applies inert/visibility changes before it can accept the new focus target.
+  await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+}
+
+async function toggleSidebar() {
+  if (!mobileLayout.value) { sidebarCollapsed.value = !sidebarCollapsed.value; return; }
+  if (mobileSidebarOpen.value) { closeMobileSidebar(); return; }
+  mobileSidebarOpen.value = true;
+  const revision = ++focusRevision;
+  await sidebarLayoutReady();
+  if (!disposed && revision === focusRevision && drawerOpen.value) brandButton.value?.focus({ preventScroll: true });
+}
+
+async function closeMobileSidebar(restoreFocus = true) {
+  if (!mobileSidebarOpen.value) return;
+  mobileSidebarOpen.value = false;
+  const revision = ++focusRevision;
+  await sidebarLayoutReady();
+  if (!disposed && revision === focusRevision && mobileLayout.value && !drawerOpen.value && restoreFocus) mobileMenuButton.value?.focus({ preventScroll: true });
+}
+
+function updateSidebarLayout() {
+  const wasMobile = mobileLayout.value;
+  mobileLayout.value = sidebarMedia?.matches ?? false;
+  mobileSidebarOpen.value = false;
+  focusRevision++;
+  // A focused control must remain reachable after changing orientation or window width.
+  const moveToMobile = mobileLayout.value && !wasMobile && sidebar.value?.contains(document.activeElement);
+  const moveToDesktop = !mobileLayout.value && wasMobile && document.activeElement === mobileMenuButton.value;
+  if (moveToMobile || moveToDesktop) void sidebarLayoutReady().then(() => {
+    if (!disposed && !drawerOpen.value && (moveToMobile ? mobileLayout.value : !mobileLayout.value)) (moveToMobile ? mobileMenuButton.value : brandButton.value)?.focus({ preventScroll: true });
+  });
+}
+
+function sidebarKeydown(event: KeyboardEvent) {
+  if (!drawerOpen.value || tutorialNavigation.value) return;
+  if (event.key === 'Escape') { event.preventDefault(); void closeMobileSidebar(); return; }
+  if (event.key !== 'Tab') return;
+  const controls = [...(sidebar.value?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex="0"]') ?? [])]
+    .filter(element => element.getClientRects().length > 0);
+  const first = controls[0], last = controls[controls.length - 1];
+  const outside = !sidebar.value?.contains(document.activeElement);
+  if (event.shiftKey && (document.activeElement === first || outside)) { event.preventDefault(); last?.focus(); }
+  else if (!event.shiftKey && (document.activeElement === last || outside)) { event.preventDefault(); first?.focus(); }
+}
+
+async function refreshInboxSummary() {
+  if (isObserver.value) { inboxUnreadCount.value = 0; return; }
+  try {
+    const summary = await api<{ unread: number }>('/inbox/summary');
+    inboxUnreadCount.value = summary.unread;
+  } catch {
+    inboxUnreadCount.value = 0;
+  }
+}
+
+function acceptInboxUpdate(event: Event) {
+  const detail = (event as CustomEvent<{ unread?: number }>).detail;
+  if (typeof detail?.unread === 'number') inboxUnreadCount.value = detail.unread;
+}
+
+onMounted(async () => {
+  sidebarMedia = window.matchMedia(mobileSidebarQuery);
+  updateSidebarLayout();
+  sidebarMedia.addEventListener('change', updateSidebarLayout);
+  portraitMedia = window.matchMedia('(orientation: portrait)');
+  portraitMedia.addEventListener('change', updateSidebarLayout);
+  document.addEventListener('keydown', sidebarKeydown);
+  try {
+    const currentSemester = await api<{ name: string } | null>('/semesters/current');
+    appState.currentSemesterName = currentSemester?.name ?? '';
+  } catch {
+    appState.currentSemesterName = '';
+  }
+  await refreshInboxSummary();
+  inboxTimer = window.setInterval(() => void refreshInboxSummary(), 60_000);
+  window.addEventListener('flag-inbox-updated', acceptInboxUpdate);
+});
+
+watch(sidebarCollapsed, (value) => {
+  try { localStorage.setItem(sidebarPreferenceKey, String(value)); } catch { /* Navigation still works when browser storage is unavailable. */ }
+});
+watch(drawerOpen, (open) => document.documentElement.classList.toggle('sidebar-drawer-open', open), { flush: 'sync' });
+
+watch(() => route.fullPath, () => {
+  void closeMobileSidebar();
+  void refreshInboxSummary();
+  void tutorialOverlay.value?.checkForUpdates();
+});
+onBeforeUnmount(() => {
+  disposed = true;
+  focusRevision++;
+  sidebarMedia?.removeEventListener('change', updateSidebarLayout);
+  portraitMedia?.removeEventListener('change', updateSidebarLayout);
+  document.removeEventListener('keydown', sidebarKeydown);
+  document.documentElement.classList.remove('sidebar-drawer-open');
+  window.clearInterval(inboxTimer);
+  window.removeEventListener('flag-inbox-updated', acceptInboxUpdate);
+});
+</script>
+
+<template>
+  <div class="app-frame" :class="{ 'calendar-route': route.path === '/calendar', 'sidebar-collapsed': sidebarCompact, 'drawer-open': drawerOpen }">
+    <div v-if="drawerOpen" class="sidebar-backdrop" aria-hidden="true" @click="closeMobileSidebar()"></div>
+    <aside id="primary-sidebar" ref="sidebar" class="sidebar" :inert="mobileLayout && !drawerOpen" :aria-hidden="mobileLayout && !drawerOpen ? true : undefined"
+      :role="drawerOpen && !tutorialNavigation ? 'dialog' : undefined" :aria-modal="drawerOpen && !tutorialNavigation ? true : undefined" aria-label="功能导航">
+      <button ref="brandButton" type="button" class="brand" :aria-label="sidebarToggleLabel" :title="sidebarToggleLabel" aria-controls="primary-sidebar" :aria-expanded="mobileLayout ? drawerOpen : !sidebarCompact" @click="toggleSidebar">
+        <IconFlag class="brand-mark" aria-hidden="true" />
+        <span class="brand-copy">
+          <strong>队务平台</strong>
+          <small>国旗护卫队</small>
+        </span>
+        <IconChevronLeft class="sidebar-collapse-hint" :size="15" aria-hidden="true" />
+      </button>
+
+      <nav class="side-nav" aria-label="主要导航">
+        <section v-for="group in visibleNavGroups" :key="group.label" class="nav-group">
+          <div class="nav-group-heading"><span>{{ group.label }}</span><i></i></div>
+          <RouterLink v-for="item in group.items" :key="item.to" :to="item.to" class="nav-item" :data-tutorial="navTutorialKey(item)" :title="sidebarCompact ? navLabel(item) : undefined"
+            :aria-label="navLabel(item) + (item.to === '/inbox' && inboxUnreadCount ? `，${inboxUnreadCount} 条未读消息` : '')" @click="closeMobileSidebar()">
+            <component :is="item.icon" class="nav-icon" :size="19" :stroke-width="1.7" aria-hidden="true" />
+            <span class="nav-copy">{{ navLabel(item) }}</span>
+            <b v-if="item.to === '/inbox' && inboxUnreadCount" class="nav-unread-badge">{{ inboxUnreadCount > 99 ? '99+' : inboxUnreadCount }}</b>
+          </RouterLink>
+        </section>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="tutorial-restart-button" type="button" data-tutorial="tutorial-restart" aria-label="新手教程" :title="sidebarCompact ? '新手教程' : undefined" @click="startTutorial"><IconHelp :size="18" :stroke-width="1.7" aria-hidden="true" /><strong>新手教程</strong></button>
+        <div class="identity-card">
+          <span class="avatar">{{ session.user?.displayName.slice(-2) }}</span>
+          <span>
+            <strong>{{ session.user?.displayName }}</strong>
+            <small>{{ roleLabel }}<template v-if="!isObserver && session.user?.orgUnit"> · {{ session.user.orgUnit }}</template></small>
+          </span>
+        </div>
+        <div class="account-actions"><button class="text-button" type="button" aria-label="退出登录" :title="sidebarCompact ? '退出登录' : undefined" @click="signOut"><IconLogout :size="18" aria-hidden="true" /><span class="signout-copy">退出登录</span></button></div>
+      </div>
+    </aside>
+
+    <div class="main-panel" :inert="drawerOpen" :aria-hidden="drawerOpen ? true : undefined">
+      <header class="topbar">
+        <div class="topbar-heading">
+          <button ref="mobileMenuButton" type="button" class="mobile-sidebar-trigger" aria-label="打开功能导航" title="点按队徽打开功能导航" aria-controls="primary-sidebar" :aria-expanded="drawerOpen" @click="toggleSidebar"><IconFlag aria-hidden="true" /></button>
+          <div class="topbar-title"><p>国旗护卫队 · 日常管理</p><h1>{{ title }}</h1></div>
+        </div>
+        <div class="topbar-actions">
+          <ColorModeSwitch />
+          <button class="mobile-tutorial-trigger" type="button" data-tutorial="tutorial-restart" @click="startTutorial">新手教程</button>
+          <span v-if="showLocalEnvironment" class="environment-badge"><i></i> 本地测试环境</span>
+          <span class="date-label">{{ appState.currentSemesterName || '未设置当前学期' }}</span>
+        </div>
+      </header>
+      <main class="page-content">
+        <p v-if="isObserver" class="observer-notice" role="status">参观者账号 · 可只读浏览队伍建设、训练与任务、组织、物资概况和已封账学期回顾。</p>
+        <RouterView />
+      </main>
+      <SiteFooter />
+    </div>
+
+    <TutorialOverlay ref="tutorialOverlay" @navigation-target="showTutorialNavigation" />
+  </div>
+</template>
+
+<style scoped>
+.app-frame { --sidebar-width: 220px; }
+.app-frame > .sidebar { display:flex;width:var(--sidebar-width);height:100dvh;padding:20px 16px 18px; }
+.app-frame > .main-panel { display:flex;flex-direction:column;margin-left:var(--sidebar-width);padding-bottom:0;min-width:0; }
+.main-panel > .page-content { flex:1;width:100%; }
+.drawer-open > .main-panel { isolation:isolate; }
+.sidebar .brand { display:flex;align-items:center;justify-content:flex-start;gap:11px;flex-shrink:0;width:calc(100% - 8px);margin:0 4px 17px;padding:0 1px 15px;color:inherit;background:transparent;border:0;border-bottom:1px solid color-mix(in srgb,var(--sidebar-copy,#c8d6df) 20%,transparent);text-align:left; }
+.brand-copy { display:block;min-width:0; }.sidebar-collapse-hint { flex-shrink:0;margin-left:auto;opacity:.7; }
+.brand .brand-mark { flex-shrink:0;object-fit:contain;padding:0;background:transparent;box-shadow:none; }
+.brand:focus-visible,.nav-item:focus-visible,.sidebar-footer button:focus-visible { outline:2px solid currentColor;outline-offset:2px; }
+.sidebar .side-nav { flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--sidebar-copy,#c8d6df) 30%,transparent) transparent;overscroll-behavior:contain; }
+.sidebar .nav-group-heading { display:flex;flex-shrink:0; }.sidebar .nav-copy { display:block; }.sidebar .nav-unread-badge { display:grid;place-items:center; }
+.sidebar .nav-item { position:relative;justify-content:flex-start;gap:10px;min-height:36px;padding:0 10px; }
+.sidebar .nav-copy { min-width:0;white-space:nowrap; }.sidebar .nav-unread-badge { margin-left:auto; }
+.sidebar .sidebar-footer { display:block;flex-shrink:0;margin-top:12px; }
+.sidebar .account-actions .text-button,.sidebar .tutorial-restart-button { width:100%;min-height:34px;justify-content:flex-start;gap:9px;padding:0 9px;border:1px solid color-mix(in srgb,var(--sidebar-copy,#c8d6df) 24%,transparent);border-radius:6px; }
+.sidebar .account-actions .text-button { background:color-mix(in srgb,var(--sidebar-copy,#c8d6df) 5%,transparent); }
+.sidebar .account-actions .text-button:hover { background:color-mix(in srgb,var(--sidebar-copy,#c8d6df) 12%,transparent); }
+.sidebar .signout-copy { display:block; }
+.sidebar-collapsed { --sidebar-width:80px; }
+.sidebar-collapsed > .sidebar { padding-inline:12px; }
+.sidebar-collapsed .brand { width:100%;justify-content:center;margin-inline:0;gap:0; }
+.sidebar-collapsed .brand-copy,.sidebar-collapsed .sidebar-collapse-hint,.sidebar-collapsed .nav-copy,
+.sidebar-collapsed .nav-group-heading i,.sidebar-collapsed .identity-card,.sidebar-collapsed .tutorial-restart-button strong,.sidebar-collapsed .signout-copy { display:none; }
+.sidebar-collapsed .nav-group-heading { height:25px;justify-content:center;padding:0;letter-spacing:.12em;font-size:10px; }
+.sidebar-collapsed .nav-item { justify-content:center;min-height:38px;padding:0; }
+.sidebar-collapsed .nav-unread-badge { position:absolute;top:0;right:0;min-width:15px;height:15px;margin:0;padding:0 2px;font-size:8px; }
+.sidebar-collapsed .sidebar-footer { padding-inline:0; }
+.sidebar-collapsed .tutorial-restart-button,.sidebar-collapsed .account-actions .text-button { justify-content:center;padding:0; }
+.topbar-heading { display:flex;align-items:center;gap:11px;min-width:0; }.topbar-title { min-width:0; }
+.mobile-sidebar-trigger { display:none; }
+.sidebar-backdrop { position:fixed;inset:0;z-index:80;background:rgba(6,20,36,.28);-webkit-backdrop-filter:blur(10px) saturate(.85);backdrop-filter:blur(10px) saturate(.85);touch-action:none; }
+:global(html.sidebar-drawer-open),:global(html.sidebar-drawer-open body) { overflow:hidden; }
+@media(prefers-reduced-motion:no-preference) {
+  .app-frame > .sidebar { transition:width .2s ease,transform .2s ease,visibility .2s; }
+  .app-frame > .main-panel { transition:margin-left .2s ease; }
+}
+@media (max-width:900px), (max-height:540px) and (pointer:coarse) {
+  .app-frame > .main-panel { margin-left:0;padding-bottom:0; }
+  .app-frame > .sidebar { z-index:90;width:min(300px,calc(100vw - 56px));padding:calc(18px + env(safe-area-inset-top,0px)) 16px max(16px,env(safe-area-inset-bottom,0px));transform:translateX(-100%);visibility:hidden;box-shadow:12px 0 40px rgba(0,0,0,.18); }
+  /* Visibility must switch immediately on open so focus can enter during the slide. */
+  .drawer-open > .sidebar { transform:translateX(0);visibility:visible;transition-property:transform; }
+  .sidebar .brand { margin-bottom:12px; }.sidebar .nav-item { min-height:44px; }.sidebar .nav-group + .nav-group { margin-top:9px; }
+  .sidebar .nav-group-heading { height:25px;font-size:11px; }.sidebar .nav-copy { font-size:14px; }
+  .sidebar .sidebar-footer { margin-top:10px;padding-top:10px; }.sidebar .tutorial-restart-button { margin-bottom:9px; }
+  .sidebar .tutorial-restart-button,.sidebar .account-actions .text-button { min-height:44px;font-size:12px; }.sidebar .tutorial-restart-button strong { font-size:12px; }
+  .mobile-sidebar-trigger { display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;padding:5px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink); }
+  .mobile-sidebar-trigger svg { width:30px;height:30px;object-fit:contain; }.mobile-sidebar-trigger:focus-visible { outline:2px solid var(--ink);outline-offset:2px; }
+  .app-frame .topbar { position:sticky;top:0;z-index:40;height:auto;min-height:76px;gap:8px;padding:10px 14px; }
+  .topbar-heading { flex:1 1 auto;gap:9px; }.topbar-title h1,.topbar-title p { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+  .app-frame .topbar-actions { flex:0 0 auto;max-width:148px;flex-wrap:wrap;justify-content:flex-end;gap:6px; }.app-frame .topbar-actions .date-label { display:none; }
+  .mobile-tutorial-trigger { display:inline-flex; }
+}
+@media (max-width:900px) and (max-height:540px), (pointer:coarse) and (max-height:540px) {
+  .sidebar .sidebar-footer { display:grid;grid-template-columns:1fr 1fr;gap:8px; }
+  .sidebar .identity-card { display:none; }.sidebar .tutorial-restart-button { margin:0; }
+}
+</style>

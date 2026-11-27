@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#12355b" />
+    <meta name="description" content="国旗护卫队队员、考勤、请假和物资管理平台" />
+    <title>队务平台 · 国旗护卫队管理平台</title>
+    <style>html { background: #f6f1e9; } html[data-color-mode='dark'] { background: #111318; }</style>
+    <script>
+      // Apply the last local appearance before the application and its styles load.
+      try {
+        const skin = localStorage.getItem('flag-guard-ui-theme');
+        const mode = localStorage.getItem('flag-guard-ui-color-mode');
+        if (['crimson-documentary', 'dawn-formation', 'minimal'].includes(skin)) document.documentElement.dataset.theme = skin;
+        document.documentElement.dataset.colorMode = mode === 'dark' ? 'dark' : 'light';
+        document.documentElement.style.colorScheme = mode === 'dark' ? 'dark' : 'light';
+      } catch { /* Storage may be disabled; the normal light appearance remains usable. */ }
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+
