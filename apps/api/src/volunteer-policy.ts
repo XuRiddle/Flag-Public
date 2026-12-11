@@ -12,6 +12,7 @@ export type PenaltyKey = typeof PENALTY_KEYS[number];
 export interface VolunteerPolicy {
   trainingDefaults: TrainingDefaults;
   taskRewards: Record<TaskSize, number>;
+  specialTrainingReward: number | null;
   baseScore: number;
   fullHours: number;
   decimals: number;
@@ -26,6 +27,7 @@ export function defaultVolunteerPolicy(fullHours = 20): VolunteerPolicy {
   return {
     trainingDefaults: defaultTrainingInfo(),
     taskRewards: defaultTaskRewards(),
+    specialTrainingReward: null,
     baseScore: 100, fullHours, decimals: 0, capAtFullHours: true,
     coefficients: { reserve_first: 1, reserve_second: 1.1, formal: 1.5, retained: 1, retired: 0.5 },
     fixedHours: { retained: true, retired: true },
@@ -53,7 +55,7 @@ export function validateVolunteerPolicy(value: unknown): VolunteerPolicy {
   const bool = (v: unknown, label: string) => { if (typeof v !== 'boolean') throw new Error(`${label}必须为是或否`); return v; };
   const defaults = defaultVolunteerPolicy();
   const expanded = value && typeof value === 'object' && !Array.isArray(value)
-    ? { trainingDefaults: defaultTrainingInfo(), taskRewards: defaultTaskRewards(), ...value } : value;
+    ? { trainingDefaults: defaultTrainingInfo(), taskRewards: defaultTaskRewards(), specialTrainingReward: null, ...value } : value;
   const v = record(expanded, Object.keys(defaults), '配置');
   const coeff = record(v.coefficients, Object.keys(defaults.coefficients), '身份系数');
   const taskRewards = record(v.taskRewards, ['LARGE', 'SMALL'], '任务加分');
@@ -63,6 +65,7 @@ export function validateVolunteerPolicy(value: unknown): VolunteerPolicy {
   return {
     trainingDefaults: validateTrainingDefaults(v.trainingDefaults),
     taskRewards: { LARGE: number(taskRewards.LARGE, 0, 1000, '大任务加分'), SMALL: number(taskRewards.SMALL, 0, 1000, '小任务加分') },
+    specialTrainingReward: v.specialTrainingReward === null ? null : number(v.specialTrainingReward, 0, 1000, '特殊训练出勤加分'),
     baseScore: number(v.baseScore, 1, 10000, '基础满分'), fullHours: number(v.fullHours, 0, 500, '全队满时长'),
     decimals: number(v.decimals, 0, 2, '时长小数位', 0), capAtFullHours: bool(v.capAtFullHours, '时长封顶'),
     coefficients: Object.fromEntries(Object.entries(coeff).map(([key, val]) => [key, number(val, 0, 10, '身份系数', 4)])) as VolunteerPolicy['coefficients'],

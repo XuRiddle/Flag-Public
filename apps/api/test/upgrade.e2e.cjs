@@ -53,7 +53,9 @@ test('生产增量升级及重复启动保留开发者账号、已改密码、�
       const users=(await db.query('SELECT id,username,display_name,password_hash,role,member_type,grade_label,must_change_password,auth_version,ui_theme FROM users ORDER BY id')).rows;
       const tables={};
       for(const table of ['registration_applications','leave_requests','training_squads','training_squad_captains','score_events','semester_final_results'])
-        tables[table]=(await db.query(`SELECT COALESCE(jsonb_agg((to_jsonb(t) - 'college' - 'policy_snapshot' - 'leave_rule_snapshot' - 'training_session_id') ORDER BY (to_jsonb(t) - 'college' - 'policy_snapshot' - 'leave_rule_snapshot' - 'training_session_id')::text),'[]') AS rows FROM ${table} t`)).rows[0].rows;
+        tables[table]=(await db.query(`SELECT COALESCE(jsonb_agg(legacy ORDER BY legacy::text),'[]') AS rows
+          FROM (SELECT to_jsonb(t) - 'college' - 'policy_snapshot' - 'leave_rule_snapshot'
+            - 'training_session_id' - 'department_id' AS legacy FROM ${table} t) records`)).rows[0].rows;
       return {users,tables};
     };
     const before=await snapshot();
@@ -80,6 +82,16 @@ test('生产增量升级及重复启动保留开发者账号、已改密码、�
       assert.equal(registrationOptions.isOpen, false, 'Upgrade must preserve the registration switch');
       assert.deepEqual(registrationOptions.allowedCategories, phase === 0 ? ['PRESIDIUM', 'FORMAL', 'RESERVE'] : ['RESERVE']);
       assert.deepEqual(await snapshot(),before,'Existing credentials and business data must be unchanged');
+      const registrationDepartments = await db.query(`
+        SELECT a.student_no, d.code
+        FROM registration_applications a
+        LEFT JOIN organization_departments d ON d.id = a.department_id
+        ORDER BY a.student_no
+      `);
+      assert.deepEqual(registrationDepartments.rows, [
+        { student_no: '99000101', code: 'TRAINING' },
+        { student_no: '99000103', code: null },
+      ], 'Upgrade should map legacy department codes without inventing a department for a pending application');
       assert.equal((await db.query('SELECT COUNT(*)::int n FROM schema_migrations')).rows[0].n,readdirSync(directory).filter((f)=>f.endsWith('.sql')).length);
       assert.equal((await db.query('SELECT COUNT(*)::int n FROM users WHERE college IS NOT NULL')).rows[0].n,0,'Upgrade must not guess existing colleges');
       assert.equal((await db.query("SELECT COUNT(*)::int n FROM users WHERE ui_color_mode <> 'light'")).rows[0].n,0,'Migration 054 must preserve the light appearance for old accounts');

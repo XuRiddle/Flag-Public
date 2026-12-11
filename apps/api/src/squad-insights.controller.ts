@@ -69,10 +69,8 @@ export class SquadInsightsController {
          ON assignment.squad_id = squad.id AND assignment.ended_at IS NULL
        LEFT JOIN users captain ON captain.id = assignment.user_id
        WHERE squad.semester_id = $1
-         AND ($2::boolean OR EXISTS (
-           SELECT 1 FROM eligible_training_squad_captains own
-           WHERE own.squad_id = squad.id AND own.user_id = $3 AND own.ended_at IS NULL
-         ))
+         AND ($2::boolean OR organization_squad_allows($3,'organization.squad.read.managed',squad.id,squad.semester_id)
+           OR organization_squad_allows($3,'organization.squad.manage',squad.id,squad.semester_id))
        GROUP BY squad.id, squadron.id
        ORDER BY CASE squad.status WHEN 'ACTIVE' THEN 0 ELSE 1 END, squad.name`,
       [semester.id, canViewAll, actor.id],
@@ -151,10 +149,8 @@ export class SquadInsightsController {
          ON sm.semester_id = membership.semester_id AND sm.user_id = membership.user_id
        WHERE membership.semester_id = $1 AND membership.squad_id = $2
          AND membership.user_id = $3 AND membership.ended_at IS NULL
-         AND ($4::boolean OR EXISTS (
-           SELECT 1 FROM eligible_training_squad_captains own
-           WHERE own.squad_id = squad.id AND own.user_id = $5 AND own.ended_at IS NULL
-         ))
+         AND ($4::boolean OR organization_squad_allows($5,'organization.squad.read.managed',squad.id,squad.semester_id)
+           OR organization_squad_allows($5,'organization.squad.manage',squad.id,squad.semester_id))
        LIMIT 1`,
       [semester.id, squadId, userId, canViewAll, actor.id],
     );

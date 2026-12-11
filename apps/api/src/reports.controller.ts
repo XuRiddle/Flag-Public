@@ -3,7 +3,9 @@ import { ScoringSummaryService } from './scoring-summary.service';
 import { Controller, Get, Header, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import ExcelJS from 'exceljs';
-import { AppAuthGuard, CurrentUser, Roles } from './auth';
+import { AppAuthGuard, CurrentUser } from './auth';
+import { RequireCapabilities } from './authorization';
+import { assertGlobalCapability } from './organization-access';
 import { auditActionLabel, auditDetailsSummary, auditEntityLabel } from './audit-labels';
 import { DatabaseService } from './database.service';
 import { isSystemDeveloper } from './system-access';
@@ -12,7 +14,7 @@ import { MEASUREMENT_COLUMNS } from './personal-info.dto';
 
 @Controller('reports')
 @UseGuards(AppAuthGuard)
-@Roles('admin', 'observer')
+@RequireCapabilities('report.export')
 export class ReportsController {
   constructor(private readonly db: DatabaseService, private readonly summaries: ScoringSummaryService) {}
 
@@ -22,6 +24,7 @@ export class ReportsController {
     @Query('semesterId') semesterId: string | undefined,
     @Res() response: Response,
   ) {
+    assertGlobalCapability(actor,'report.export');
     const semesterResult = await this.db.query<{ id: string; name: string }>(
       semesterId
         ? 'SELECT id, name FROM semesters WHERE id = $1'
@@ -165,6 +168,7 @@ export class ReportsController {
     @Query('semesterId') semesterId: string | undefined,
     @Res() response: Response,
   ) {
+    assertGlobalCapability(actor,'report.export');
     const includeAuditLogs = isSystemDeveloper(actor);
     const semesterResult = await this.db.query<{
       id: string;
@@ -677,9 +681,9 @@ export class ReportsController {
   }
 
   @Get('backup.json')
-  @Roles('admin')
   @Header('Cache-Control', 'no-store')
   async exportBusinessSnapshot(@CurrentUser() actor: AuthUser, @Res() response: Response) {
+    assertGlobalCapability(actor,'business.snapshot.export');
     const excludes = ['password_hash'];
     if (!isSystemDeveloper(actor)) excludes.push('audit_logs');
     await this.db.query(
@@ -710,7 +714,7 @@ export class ReportsController {
       'training_squads', 'training_squad_captains', 'training_squad_memberships',
       'training_squad_join_requests', 'training_squad_exit_requests',
       'user_tutorial_progress', 'registration_settings',
-      'team_notifications', 'team_notification_recipients', 'notification_email_attempts',
+      'team_notifications', 'team_notification_recipients', 'notification_email_attempts', 'notification_image_settings',
     ] as const;
     const data: Record<string, unknown[]> = { users: users.rows };
     const registrations = await this.db.query<{ data: Record<string, unknown> }>(
@@ -723,6 +727,10 @@ export class ReportsController {
       const result = await this.db.query(`SELECT * FROM ${tableName}`);
       data[tableName] = result.rows;
     }
+    data.notification_images = (await this.db.query(
+      `SELECT notification_id,position,filename,content_type,replace(encode(content,'base64'),chr(10),'') AS content_base64
+       FROM notification_images`,
+    )).rows;
     const snapshot = {
       format: 'flag-guard-business-snapshot',
       version: 1,

@@ -3,11 +3,14 @@ import ChineseDateInput from '../components/ChineseDateInput.vue';
 import { formatChineseDate } from '../date-display';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { api } from '../api';
+import { loadOrganizationDirectory, organizationDirectory } from '../organization-directory';
+import OrganizationPositionSelect from '../components/OrganizationPositionSelect.vue';
+import { registrationDepartmentName, registrationGroupLabels } from '../registration';
 import { displayAccountId } from '../account-display';
 import EmptyState from '../components/EmptyState.vue';
 import type { MemberType, UserRole } from '../types';
 
-import { registrationPositionDisabled, presidiumPositions, type RegistrationDutyGroup as DutyGroup, type RegistrationPosition as PositionCode } from '../registration';
+import type { RegistrationDutyGroup as DutyGroup, RegistrationPosition as PositionCode } from '../registration';
 import MemberTypeSelect from '../components/MemberTypeSelect.vue';
 import GradeSelect from '../components/GradeSelect.vue';
 import { defaultMemberType } from '../member-profile';
@@ -21,7 +24,7 @@ interface SourceSemester {
 interface SourceMember {
   id: string; username: string; displayName: string; studentNo: string | null;
   sourceRole: UserRole; memberType: MemberType; gradeLabel: string | null;
-  dutyGroup: DutyGroup | null; orgUnit: string | null; positionCodes: PositionCode[];
+  dutyGroup: DutyGroup | null; primaryDepartmentId?: string | null; orgUnit: string | null; positionCodes: PositionCode[];
   squadronName: string | null; openLoanCount: number; pendingLeaveCount: number;
   pendingAssetRequestCount: number;
 }
@@ -83,9 +86,9 @@ const memberTypeLabels: Record<MemberType, string> = {
   reserve_first: '预备役', reserve_second: '预备役',
   formal: '正式役', retained: '留队', retired: '已退队',
 };
-const roleLabels: Record<UserRole, string> = { observer: '参观者', member: '普通账号', leader: '历史角色（已停用）', admin: '主席团级系统管理员' };
+const roleLabels: Record<UserRole, string> = { observer: '参观者', member: '普通账号', leader: '历史角色（已停用）', admin: '队务管理员（长期职务）' };
 const assignableRoles: UserRole[] = ['member', 'admin'];
-const dutyGroupLabels: Record<DutyGroup, string> = { TRAINING: '训练组', LOGISTICS: '后勤组', PUBLICITY: '活动宣教组', PRESIDIUM:'主席团' };
+const dutyGroupLabels = registrationGroupLabels;
 const kindLabels: Record<TransitionKind, string> = {
   CONTINUE: '延续', PROMOTE: '晋升', DEMOTE: '降职', RETAIN: '留队', RETIRE: '退队',
 };
@@ -95,7 +98,7 @@ const positionEditor = computed(() => drafts.value.find((item) => item.userId ==
 const changedCount = computed(() => preview.value?.changes.filter((item) => item.changedFields.length).length ?? 0);
 
 function sourceProfile(member: SourceMember) {
-  return [memberTypeLabels[member.memberType], member.orgUnit, member.gradeLabel].filter(Boolean).join(' · ');
+  return [memberTypeLabels[member.memberType], (member.primaryDepartmentId ? registrationDepartmentName(member.primaryDepartmentId, member.dutyGroup) : member.orgUnit), member.gradeLabel].filter(Boolean).join(' · ');
 }
 
 function transitionKindOf(item: TransitionDraft): TransitionKind {
@@ -157,8 +160,7 @@ function normalizeDraft(item: TransitionDraft) {
     return;
   }
   item.isActive = true;
-  item.positionCodes=item.positionCodes.filter((code)=>!registrationPositionDisabled(code,{ memberType:item.targetMemberType,dutyGroup:item.targetDutyGroup }));
-  if (item.positionCodes.some((code)=>presidiumPositions.includes(code))) item.targetRole='admin';
+
 }
 
 function restoreItem(item: TransitionDraft) {
@@ -193,33 +195,20 @@ function applyBulkGroup() {
   for (const item of selectedDrafts()) {
     item.targetDutyGroup = bulkDutyGroup.value;
     item.isActive = true;
-    if (bulkDutyGroup.value !== 'PUBLICITY') item.positionCodes = item.positionCodes.filter((code) => !['PUBLICITY_LEAD','PUBLICITY_MEMBER'].includes(code));
-    if (bulkDutyGroup.value !== 'LOGISTICS') item.positionCodes = item.positionCodes.filter((code) => !['LOGISTICS_LEAD','LOGISTICS_MEMBER'].includes(code));
+
   }
 }
 
 function applyBulkRole() {
   for (const item of selectedDrafts()) {
     item.targetRole = bulkRole.value;
-    if (bulkRole.value !== 'admin') item.positionCodes = item.positionCodes.filter((code) => !presidiumPositions.includes(code));
+
   }
 }
 
 function togglePosition(item: TransitionDraft, code: PositionCode) {
   if (item.positionCodes.includes(code)) item.positionCodes = item.positionCodes.filter((itemCode) => itemCode !== code);
   else item.positionCodes = [...item.positionCodes, code];
-  if ((code === 'SQUAD_CAPTAIN' || code === 'SABER_BEARER') && item.positionCodes.includes(code)) {
-    item.targetMemberType = 'formal'; item.targetDutyGroup = 'TRAINING'; item.isActive = true;
-  }
-  if (['LOGISTICS_LEAD','LOGISTICS_MEMBER'].includes(code) && item.positionCodes.includes(code)) {
-    item.targetMemberType = 'formal'; item.targetDutyGroup = 'LOGISTICS'; item.isActive = true;
-  }
-  if (['PUBLICITY_LEAD','PUBLICITY_MEMBER'].includes(code) && item.positionCodes.includes(code)) { item.targetMemberType='formal'; item.targetDutyGroup='PUBLICITY'; }
-  const pair: Partial<Record<PositionCode,PositionCode>> = { LOGISTICS_LEAD:'LOGISTICS_MEMBER', LOGISTICS_MEMBER:'LOGISTICS_LEAD', PUBLICITY_LEAD:'PUBLICITY_MEMBER', PUBLICITY_MEMBER:'PUBLICITY_LEAD' };
-  if (pair[code] && item.positionCodes.includes(code)) item.positionCodes=item.positionCodes.filter((p)=>p!==pair[code]);
-  if (presidiumPositions.includes(code) && item.positionCodes.includes(code)) {
-    item.targetRole = 'admin'; item.targetDutyGroup='PRESIDIUM'; item.isActive = true;
-  }
   normalizeDraft(item);
 }
 
@@ -280,7 +269,7 @@ watch([drafts, () => ({ ...form })], () => {
   if (step.value < 3) resetPreview();
 }, { deep: true });
 
-onMounted(() => loadContext());
+onMounted(() => { void loadOrganizationDirectory(); void loadContext(); });
 </script>
 
 <template>
@@ -360,7 +349,7 @@ onMounted(() => loadContext());
         <div v-if="preview.errors.length" class="transition-issue-list errors"><strong>必须修正</strong><ul><li v-for="message in preview.errors" :key="message">{{ message }}</li></ul></div>
         <div v-if="preview.warnings.length" class="transition-issue-list warnings"><strong>执行前提示</strong><ul><li v-for="message in preview.warnings" :key="message">{{ message }}</li></ul></div>
         <div class="panel-heading transition-change-heading"><div><p class="eyebrow">变更明细</p><h3>人员变化明细</h3></div><span class="muted">{{ changedCount }} 人发生变化</span></div>
-        <div class="data-table-wrap"><table class="data-table transition-preview-table"><thead><tr><th>队员</th><th>动作</th><th>身份变化</th><th>新组别 / 角色</th><th>新岗位</th><th>变更字段</th></tr></thead><tbody><tr v-for="item in preview.changes" :key="item.userId"><td><strong>{{ item.displayName }}</strong><small>{{ displayAccountId(item.username) }}</small></td><td><span class="transition-kind" :class="item.kind.toLowerCase()">{{ kindLabels[item.kind] }}</span></td><td>{{ memberTypeLabels[item.sourceMemberType] }}<small>→ {{ memberTypeLabels[item.targetMemberType] }}</small></td><td>{{ item.targetDutyGroup ? dutyGroupLabels[item.targetDutyGroup] : '—' }}<small>{{ roleLabels[item.targetRole] }}</small></td><td>{{ item.positionCodes.map(code => context?.positions.find(position => position.code === code)?.name).join('、') || '无' }}</td><td>{{ item.changedFields.join('、') || '无变化' }}<small v-if="item.warnings.length">{{ item.warnings.join('；') }}</small></td></tr></tbody></table></div>
+        <div class="data-table-wrap"><table class="data-table transition-preview-table"><thead><tr><th>队员</th><th>动作</th><th>身份变化</th><th>新组别 / 角色</th><th>新岗位</th><th>变更字段</th></tr></thead><tbody><tr v-for="item in preview.changes" :key="item.userId"><td><strong>{{ item.displayName }}</strong><small>{{ displayAccountId(item.username) }}</small></td><td><span class="transition-kind" :class="item.kind.toLowerCase()">{{ kindLabels[item.kind] }}</span></td><td>{{ memberTypeLabels[item.sourceMemberType] }}<small>→ {{ memberTypeLabels[item.targetMemberType] }}</small></td><td>{{ item.targetDutyGroup ? dutyGroupLabels[item.targetDutyGroup] : '—' }}<small>{{ roleLabels[item.targetRole] }}</small></td><td>{{ item.positionCodes.map(code => organizationDirectory?.positions.find(position => position.code === code)?.name ?? context?.positions.find(position => position.code === code)?.name ?? '原有职务').join('、') || '无' }}</td><td>{{ item.changedFields.join('、') || '无变化' }}<small v-if="item.warnings.length">{{ item.warnings.join('；') }}</small></td></tr></tbody></table></div>
       </div>
       <aside class="panel transition-confirm-card">
         <p class="eyebrow">最终确认</p><h3>创建待启用学期</h3><p>执行后将新增 {{ preview.target.name }}，但不会切换当前学期，也不会立即停用退队账号。</p>
@@ -382,7 +371,8 @@ onMounted(() => loadContext());
     <div class="modal-card transition-position-modal">
       <div class="modal-heading"><div><p class="eyebrow">岗位分配</p><h3>配置 {{ positionEditor.source.displayName }} 的下一学期岗位</h3></div><button type="button" @click="positionEditorId = null">×</button></div>
       <p class="form-note">岗位按学期独立保存。未勾选的原岗位会在新学期自动卸任，不影响来源学期记录。</p>
-      <label v-for="position in context?.positions" :key="position.code" class="transition-position-option"><input type="checkbox" :checked="positionEditor.positionCodes.includes(position.code)" @change="togglePosition(positionEditor, position.code)" /><span><strong>{{ position.name }}</strong><small>{{ position.code === 'SABER_BEARER' ? '正式役；可参与正式役请假审批' : position.code === 'LOGISTICS_LEAD' ? '后勤组正式役；可登记礼服出库' : ['LOGISTICS_MEMBER','PUBLICITY_LEAD','PUBLICITY_MEMBER'].includes(position.code) ? '组内身份；沿用所属组别业务权限' : '训练或主席团职务' }}</small></span></label>
+      <OrganizationPositionSelect v-model="positionEditor.positionCodes" :member-type="positionEditor.targetMemberType" />
+      <p class="muted">切换身份或兼容组别不会自动清除跨部门任职；退队或明确清空岗位时才结束这些任职。</p>
       <div class="modal-actions"><button class="primary-button" type="button" @click="positionEditorId = null">完成岗位配置</button></div>
     </div>
   </div>

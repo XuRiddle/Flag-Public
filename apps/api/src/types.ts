@@ -1,9 +1,9 @@
 import type { Request } from 'express';
-import type { CapabilityCode } from './authorization';
+import type { CapabilityCode, EffectiveCapabilityOverride, OrganizationCapabilityGrant, OrganizationPositionIdentity, OrganizationDepartmentIdentity } from './authorization';
 
 export type UserRole = 'member' | 'leader' | 'admin' | 'observer';
 export type UiTheme = 'crimson-documentary' | 'dawn-formation' | 'minimal';
-export type UiColorMode = 'light' | 'dark';
+export type UiColorMode = 'light' | 'dark' | 'auto' | 'system';
 export type MemberType =
   | 'reserve_first'
   | 'reserve_second'
@@ -16,6 +16,12 @@ export interface AuthUser {
   username: string;
   displayName: string;
   role: UserRole;
+  accountRole?: UserRole;
+  globalCapabilities?: CapabilityCode[];
+  organizationGrants?: OrganizationCapabilityGrant[];
+  capabilityOverrides?: EffectiveCapabilityOverride[];
+  organizationPositions?: OrganizationPositionIdentity[];
+  organizationDepartments?: OrganizationDepartmentIdentity[];
   memberType: MemberType;
   orgUnit: string | null;
   capabilities: CapabilityCode[];

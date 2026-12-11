@@ -5,19 +5,28 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const vue = require('vue');
+const { getTimes } = require('suncalc');
 const dateSource = readFileSync(path.join(__dirname, '../src/date-display.ts'), 'utf8').replace(/^export /gm, '');
+const colorSource = readFileSync(path.join(__dirname, '../src/color-mode.ts'), 'utf8').replace(/^import .*$/gm, '').replace(/^export /gm, '');
 
-function fixture(stored = {}) {
+function fixture(stored = {}, storageBlocked = false, environment = {}) {
   const values = new Map(Object.entries(stored));
   const calls = [];
   let status = 200;
   let reply = async () => ({ message: 'saved', uiTheme: 'dawn-formation', uiColorMode: 'dark' });
   const source = readFileSync(path.join(__dirname, '../src/api.ts'), 'utf8')
     .replace(/^import .*$/gm, '').replace('import.meta.env.VITE_API_BASE_URL', 'undefined');
-  const code = ts.transpileModule(`${dateSource}\n${source}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-  const document = { documentElement: { dataset: {}, style: {} } };
-  const context = vm.createContext({ exports: {}, ...vue, Headers, FormData, document,
-    localStorage: { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) },
+  const code = ts.transpileModule(`${dateSource}\n${colorSource}\n${source}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  const document = { documentElement: { dataset: {}, style: {} }, addEventListener() {} };
+  const window = { document, navigator: {}, addEventListener() {}, setTimeout: () => 1, clearTimeout() {}, ...environment.browser };
+  const blocked = () => { throw new Error('Storage access is disabled'); };
+  const localStorage = storageBlocked ? { getItem: blocked, setItem: blocked, removeItem: blocked } : {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  };
+  const context = vm.createContext({ exports: {}, ...vue, Headers, FormData, document, window, getTimes, Date: environment.Date ?? Date,
+    localStorage,
     fetch: async (url, options) => { calls.push({ url, options }); return { ok: status < 400, status, json: () => reply(url) }; },
   });
   vm.runInContext(code, context);
@@ -25,6 +34,90 @@ function fixture(stored = {}) {
 }
 const user = { id: 'a', role: 'member', uiTheme: 'dawn-formation', uiColorMode: 'dark' };
 const storedUser = value => ({ 'flag-guard-user': JSON.stringify(value), 'flag-guard-token': 'demo-session' });
+
+test('跟随系统实时使用浏览器外观偏好，保存跟随系统而不是解析后的颜色', async () => {
+  let updateSystem;
+  const media = { matches: true, addEventListener: (_type, listener) => { updateSystem = listener; } };
+  const f = fixture(storedUser(user), false, { browser: { matchMedia: () => media } });
+  f.reply(async () => ({ uiTheme: user.uiTheme, uiColorMode: 'system' }));
+  await f.updateAppearancePreference({ uiColorMode: 'system' });
+  assert.equal(JSON.parse(f.calls[0].options.body).uiColorMode, 'system');
+  assert.equal(f.document.documentElement.dataset.colorMode, 'dark');
+  media.matches = false;
+  updateSystem();
+  assert.equal(f.document.documentElement.dataset.colorMode, 'light');
+  assert.equal(f.values.get('flag-guard-ui-color-mode'), 'system');
+  assert.equal(f.currentUiColorMode(), 'system');
+  assert.equal(f.calls.length, 1);
+});
+
+test('未获取设备位置时自动模式按本地 06:00 和 18:00 切换', () => {
+  const morning = new Date(2026, 11, 12, 6).getTime();
+  const evening = new Date(2026, 11, 12, 18).getTime();
+  const nextMorning = new Date(2026, 11, 13, 6).getTime();
+  let now = morning - 100;
+  let tick;
+  let delay;
+  let focus;
+  class Clock extends Date { constructor(value = now) { super(value); } }
+  const f = fixture({ 'flag-guard-ui-color-mode': 'auto' }, false, {
+    Date: Clock,
+    browser: { setTimeout: (callback, ms) => { tick = callback; delay = ms; return 1; },
+      addEventListener: (_type, callback) => { focus = callback; } },
+  });
+  assert.equal(f.document.documentElement.dataset.colorMode, 'dark');
+  assert.equal(f.appearance.solarAppearance.usesLocalSchedule, true);
+  assert.equal(delay, 100);
+  now = morning;
+  tick();
+  assert.equal(f.document.documentElement.dataset.colorMode, 'light');
+  now = evening;
+  focus();
+  assert.equal(f.document.documentElement.dataset.colorMode, 'dark');
+  assert.equal(f.appearance.solarAppearance.nextSwitch, nextMorning);
+  assert.equal(f.appearance.solarAppearance.sunrise, null);
+  assert.equal(f.values.get('flag-guard-ui-color-mode'), 'auto');
+});
+
+test('自动模式应用授权定位，切回手动后忽略上一次的定位结果', async () => {
+  class Clock extends Date { constructor() { super('2026-12-12T08:56:00Z'); } }
+  let receivePosition;
+  const f = fixture({}, false, {
+    Date: Clock,
+    browser: { navigator: { geolocation: { getCurrentPosition: (receive) => { receivePosition = receive; } } } },
+  });
+  await f.updateAppearancePreference({ uiColorMode: 'auto' });
+  f.requestUiColorModeLocation();
+  assert.equal(f.appearance.solarAppearance.usesLocalSchedule, true);
+  receivePosition({ coords: { latitude: 52.52, longitude: 13.405 } });
+  assert.equal(f.document.documentElement.dataset.colorMode, 'light');
+  assert.equal(f.appearance.solarAppearance.usesLocalSchedule, false);
+  f.applyUiColorMode('light');
+  f.applyUiColorMode('auto');
+  f.requestUiColorModeLocation();
+  f.applyUiColorMode('dark');
+  receivePosition({ coords: { latitude: 52.52, longitude: 13.405 } });
+  assert.equal(f.appearance.solarAppearance, null);
+  assert.equal(f.document.documentElement.dataset.colorMode, 'dark');
+});
+
+test('浏览器禁用本地存储时仍可初始化、登录并在当前标签页退出', async () => {
+  const f = fixture({}, true);
+  assert.equal(f.currentUiColorMode(), 'light');
+  await f.updateAppearancePreference({ uiColorMode: 'dark' });
+  assert.equal(f.document.documentElement.dataset.colorMode, 'dark');
+
+  f.reply(async (url) => url.endsWith('/auth/login')
+    ? { accessToken: 'demo-session', user, mustChangePassword: false }
+    : { user });
+  await f.login('demo-account', 'demo-password');
+  assert.equal(f.hasToken(), true);
+  await f.refreshSession();
+  assert.equal(f.calls.at(-1).options.headers.get('Authorization'), 'Bearer demo-session');
+  f.logout();
+  assert.equal(f.session.user, null);
+  assert.equal(f.hasToken(), false);
+});
 
 test('本机无效外观值安全恢复旧默认值', () => {
   const f = fixture({ 'flag-guard-ui-theme': 'invalid', 'flag-guard-ui-color-mode': 'invalid' });

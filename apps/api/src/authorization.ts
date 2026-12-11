@@ -1,7 +1,12 @@
-import { Injectable, SetMetadata } from '@nestjs/common';
+import { Inject, Injectable, SetMetadata } from '@nestjs/common';
 import { DatabaseService } from './database.service';
 import type { AuthUser, UserRole } from './types';
 import { OBSERVER_CAPABILITIES } from './observer-policy';
+
+export const SQUAD_ATTENDANCE_RECORDS = 'attendance.records.manage.squad';
+export const DEVELOPER_SETTINGS_MANAGE = 'developer.settings.manage';
+export const OPERATION_LOGS_READ = 'audit.logs.read';
+export type DeveloperCapability = typeof DEVELOPER_SETTINGS_MANAGE | typeof OPERATION_LOGS_READ;
 
 export const CAPABILITY_CODES = [
   'auth.password.change',
@@ -10,9 +15,12 @@ export const CAPABILITY_CODES = [
   'leave.read.own',
   'leave.read.managed',
   'leave.review.assigned',
+  'leave.review.unassigned_reserve',
+  'leave.review.competition',
   'attendance.read.own',
   'attendance.read.managed',
   'attendance.manage',
+  SQUAD_ATTENDANCE_RECORDS,
   'score.read.own',
   'score.read.managed',
   'score.workspace.read',
@@ -37,6 +45,8 @@ export const CAPABILITY_CODES = [
   'semester.read',
   'semester.manage',
   'audit.read',
+  DEVELOPER_SETTINGS_MANAGE,
+  OPERATION_LOGS_READ,
   'organization.squadron.manage',
   'organization.structure.manage',
   'organization.structure.read',
@@ -53,6 +63,7 @@ export const CAPABILITY_CODES = [
   'asset.uniform.self_dispatch',
   'asset.non_uniform.issue',
   'asset.non_uniform.consume',
+  'asset.non_uniform.return_issued',
 ] as const;
 
 export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
@@ -107,227 +118,153 @@ export function capabilityAllowedInScope(
     || matchingOverrides.some((item) => item.effect === 'ALLOW');
 }
 
+export interface OrganizationCapabilityGrant {
+  positionCode: string;
+  positionName: string;
+  departmentId: string | null;
+  semesterId?: string | null;
+  capabilityCode: CapabilityCode;
+  scopeType: 'GLOBAL' | 'DEPARTMENT' | 'SUBTREE' | 'SELF' | 'ASSIGNED_SQUADS';
+}
+export interface EffectiveCapabilityOverride extends CapabilityOverride {
+  scopeType: CapabilityScopeType;
+  scopeId: string | null;
+}
+export interface OrganizationPositionIdentity { code: string; name: string; departmentId: string; departmentName: string }
+export interface OrganizationDepartmentIdentity { id: string; name: string; parentId: string | null }
+export interface ResolvedAuthorization {
+  role: UserRole;
+  accountRole: UserRole;
+  capabilities: CapabilityCode[];
+  globalCapabilities: CapabilityCode[];
+  organizationGrants: OrganizationCapabilityGrant[];
+  capabilityOverrides: EffectiveCapabilityOverride[];
+  organizationPositions: OrganizationPositionIdentity[];
+  organizationDepartments: OrganizationDepartmentIdentity[];
+}
+
+const protectedTeamCapabilities = new Set<CapabilityCode>(['audit.read', 'business.snapshot.export']);
+const ownerRecoveryCapabilities: CapabilityCode[] = ['organization.structure.read', 'organization.structure.manage'];
+
 @Injectable()
 export class AuthorizationService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(@Inject(DatabaseService) private readonly db: Pick<DatabaseService, 'query'>) {}
 
   private async getRoleCapabilities(role: UserRole): Promise<CapabilityCode[]> {
     const { rows } = await this.db.query<{ capability_code: string }>(
-      `SELECT capability_code
-       FROM role_capabilities
-       WHERE role = $1
-       ORDER BY capability_code`,
-      [role],
+      `SELECT capability_code FROM role_capabilities WHERE role = $1 ORDER BY capability_code`, [role],
     );
-    return rows.map((row) => row.capability_code).filter(isCapabilityCode);
+    return rows.map(row => row.capability_code).filter(isCapabilityCode);
   }
 
-  async hasFullAdministratorPermissions(actor: Pick<AuthUser, 'role' | 'capabilities'>) {
+  async hasFullAdministratorPermissions(actor: Pick<AuthUser, 'role' | 'capabilities' | 'globalCapabilities' | 'capabilityOverrides'>) {
     if (actor.role !== 'admin') return false;
-    // 管理员默认授权是完整权限的基线。职务专属能力按有效任命授予。
-    const required = await this.getRoleCapabilities('admin');
-    return required.length > 0 && required.every((code) => actor.capabilities.includes(code));
+    const required = (await this.getRoleCapabilities('admin')).filter(code => !protectedTeamCapabilities.has(code));
+    const global = actor.globalCapabilities ?? actor.capabilities;
+    return required.length > 0 && required.every(code => global.includes(code))
+      && !(actor.capabilityOverrides ?? []).some(item => item.effect === 'DENY' && !protectedTeamCapabilities.has(item.capabilityCode));
   }
 
-  async getGlobalCapabilities(userId: string, role: UserRole): Promise<CapabilityCode[]> {
-    if (role === 'observer') return [...OBSERVER_CAPABILITIES];
-    const [defaults, overrideResult, organizationResult] = await Promise.all([
-      this.getRoleCapabilities(role),
-      this.db.query<{ capability_code: string; effect: CapabilityEffect }>(
-        `SELECT capability_code, effect
-         FROM user_capability_overrides
-         WHERE user_id = $1 AND scope_type = 'GLOBAL' AND revoked_at IS NULL
-           AND starts_at <= NOW() AND (ends_at IS NULL OR ends_at > NOW())
-         ORDER BY created_at`,
-        [userId],
+  async resolveAccess(userId: string, role: UserRole, systemAccessLevel: 'TEAM' | 'DEVELOPER' = 'TEAM'): Promise<ResolvedAuthorization> {
+    if (role === 'observer') return { role, accountRole: role, capabilities: [...OBSERVER_CAPABILITIES],
+      globalCapabilities: [...OBSERVER_CAPABILITIES], organizationGrants: [], capabilityOverrides: [], organizationPositions: [], organizationDepartments: [] };
+    const [roles, positions, overrides, appointments, departments] = await Promise.all([
+      this.db.query<{ role: UserRole; capability_code: string }>(
+        `SELECT role, capability_code FROM role_capabilities WHERE role IN ('member','admin')
+         UNION SELECT 'member','organization.squad.join' WHERE EXISTS(
+           SELECT 1 FROM semester_memberships membership JOIN semesters semester ON semester.id=membership.semester_id AND semester.is_active
+           WHERE membership.user_id=$1 AND membership.is_active AND membership.member_type IN ('reserve_first','reserve_second'))
+         UNION SELECT 'member','asset.category.propose' WHERE EXISTS(
+           SELECT 1 FROM semester_memberships membership JOIN semesters semester ON semester.id=membership.semester_id AND semester.is_active
+           WHERE membership.user_id=$1 AND membership.is_active AND membership.member_type='formal')
+         ORDER BY role,capability_code`, [userId],
       ),
-      this.db.query<{ capability_code: string }>(
-        `SELECT 'organization.squad.read.managed' AS capability_code
-         WHERE EXISTS (
-           SELECT 1
-           FROM semester_memberships sm
-           JOIN semesters s ON s.id = sm.semester_id AND s.is_active = TRUE
-           WHERE sm.user_id = $1 AND sm.is_active = TRUE
-             AND sm.member_type = 'formal' AND sm.duty_group = 'TRAINING'
-         )
-         UNION ALL
-         SELECT 'organization.squad.manage' AS capability_code
-         WHERE EXISTS (
-           SELECT 1
-           FROM eligible_training_squad_captains tsc
-           JOIN training_squads ts ON ts.id = tsc.squad_id
-           JOIN semesters s ON s.id = ts.semester_id AND s.is_active = TRUE
-           WHERE tsc.user_id = $1 AND tsc.ended_at IS NULL
-         )
-         UNION ALL
-         SELECT capability_code
-         FROM (VALUES ('leave.review.squad'), ('score.workspace.read.squad')) AS captain_capabilities(capability_code)
-         WHERE EXISTS (
-           SELECT 1
-           FROM eligible_training_squad_captains tsc
-           JOIN training_squads ts ON ts.id = tsc.squad_id AND ts.status = 'ACTIVE'
-           JOIN semesters s ON s.id = ts.semester_id AND s.is_active = TRUE
-           WHERE tsc.user_id = $1 AND tsc.ended_at IS NULL
-         )
-         UNION ALL
-         SELECT 'leave.review.formal' AS capability_code
-         WHERE EXISTS (
-           SELECT 1
-           FROM member_position_assignments mpa
-           JOIN semesters s ON s.id = mpa.semester_id AND s.is_active = TRUE
-           WHERE mpa.user_id = $1 AND mpa.ended_at IS NULL
-             AND mpa.position_code IN ('SABER_BEARER', 'CAPTAIN', 'COACH', 'SECRETARY_GENERAL', 'POLITICAL_COMMISSAR')
-         )
-         UNION ALL
-         SELECT 'leave.read.managed' AS capability_code
-         WHERE EXISTS (
-           SELECT 1
-           FROM eligible_training_squad_captains tsc
-           JOIN training_squads ts ON ts.id = tsc.squad_id AND ts.status = 'ACTIVE'
-           JOIN semesters s ON s.id = ts.semester_id AND s.is_active = TRUE
-           WHERE tsc.user_id = $1 AND tsc.ended_at IS NULL
-         ) OR EXISTS (
-           SELECT 1
-           FROM member_position_assignments mpa
-           JOIN semesters s ON s.id = mpa.semester_id AND s.is_active = TRUE
-           WHERE mpa.user_id = $1 AND mpa.ended_at IS NULL
-             AND mpa.position_code IN ('SABER_BEARER', 'CAPTAIN', 'COACH', 'SECRETARY_GENERAL', 'POLITICAL_COMMISSAR')
-         )
-         UNION ALL
-         SELECT capability_code
-         FROM (VALUES ('attendance.read.managed'), ('attendance.manage'),
-           ('organization.squad.manage'), ('organization.squad.configure.all'),
-           ('score.workspace.read')) AS training_capabilities(capability_code)
-         WHERE EXISTS (
-           SELECT 1
-           FROM member_position_assignments mpa
-           JOIN semesters s ON s.id = mpa.semester_id AND s.is_active = TRUE
-           JOIN semester_memberships sm ON sm.semester_id = mpa.semester_id
-             AND sm.user_id = mpa.user_id AND sm.is_active = TRUE
-           WHERE mpa.user_id = $1 AND mpa.ended_at IS NULL
-             AND mpa.position_code = 'SABER_BEARER'
-             AND sm.member_type = 'formal' AND sm.duty_group = 'TRAINING'
-         )
-         UNION ALL
-         SELECT 'organization.squad.join' AS capability_code
-         WHERE EXISTS (
-           SELECT 1
-           FROM semester_memberships sm
-           JOIN semesters s ON s.id = sm.semester_id AND s.is_active = TRUE
-           WHERE sm.user_id = $1 AND sm.is_active = TRUE
-             AND sm.member_type IN ('reserve_first', 'reserve_second')
-         )
-         UNION ALL
-         SELECT 'asset.category.propose' AS capability_code
-         WHERE EXISTS (
-           SELECT 1
-           FROM semester_memberships sm
-           JOIN semesters s ON s.id = sm.semester_id AND s.is_active = TRUE
-           WHERE sm.user_id = $1 AND sm.is_active = TRUE
-             AND sm.member_type = 'formal'
-         )
-         UNION ALL
-         SELECT capability_code
-         FROM (VALUES
-           ('asset.category.review'),
-           ('asset.uniform.review'),
-           ('asset.loan.read.managed'),
-           ('asset.loan.return.manage'),
-           ('asset.non_uniform.issue'),
-           ('asset.non_uniform.consume'),
-           ('asset.note.manage')
-         ) AS logistics_capabilities(capability_code)
-         WHERE EXISTS (
-           SELECT 1
-           FROM semester_memberships sm
-           JOIN semesters s ON s.id = sm.semester_id AND s.is_active = TRUE
-           WHERE sm.user_id = $1 AND sm.is_active = TRUE
-             AND sm.member_type = 'formal' AND sm.duty_group = 'LOGISTICS'
-         )
-         UNION ALL
-         SELECT capability_code
-         FROM (VALUES ('asset.catalog.manage'), ('asset.stock.manage'))
-           AS logistics_lead_capabilities(capability_code)
-         WHERE EXISTS (
-           SELECT 1
-           FROM member_position_assignments mpa
-           JOIN semesters s ON s.id = mpa.semester_id AND s.is_active = TRUE
-           JOIN semester_memberships sm ON sm.semester_id = mpa.semester_id
-             AND sm.user_id = mpa.user_id AND sm.is_active = TRUE
-           WHERE mpa.user_id = $1 AND mpa.ended_at IS NULL
-             AND mpa.position_code = 'LOGISTICS_LEAD'
-             AND sm.member_type = 'formal' AND sm.duty_group = 'LOGISTICS'
-         )
-         UNION ALL
-         SELECT 'asset.uniform.dispatch' AS capability_code
-         WHERE EXISTS (
-           SELECT 1
-           FROM member_position_assignments mpa
-           JOIN semesters s ON s.id = mpa.semester_id AND s.is_active = TRUE
-           JOIN semester_memberships sm ON sm.semester_id = mpa.semester_id
-             AND sm.user_id = mpa.user_id AND sm.is_active = TRUE
-           WHERE mpa.user_id = $1 AND mpa.ended_at IS NULL
-             AND mpa.position_code = 'LOGISTICS_LEAD'
-             AND sm.member_type = 'formal' AND sm.duty_group = 'LOGISTICS'
-         )
-         UNION ALL
-         SELECT 'asset.uniform.self_dispatch' AS capability_code
-         WHERE EXISTS (
-           SELECT 1
-           FROM member_position_assignments mpa
-           JOIN semesters s ON s.id = mpa.semester_id AND s.is_active = TRUE
-           WHERE mpa.user_id = $1 AND mpa.ended_at IS NULL
-             AND mpa.position_code IN ('SABER_BEARER', 'LOGISTICS_LEAD', 'CAPTAIN', 'COACH', 'SECRETARY_GENERAL', 'POLITICAL_COMMISSAR')
-         )
-         UNION ALL
-         SELECT capability_code
-         FROM (VALUES
-           ('asset.non_uniform.issue'),
-           ('asset.non_uniform.consume'),
-           ('asset.loan.return.manage')
-         ) AS publicity_capabilities(capability_code)
-         WHERE EXISTS (
-           SELECT 1
-           FROM semester_memberships sm
-           JOIN semesters s ON s.id = sm.semester_id AND s.is_active = TRUE
-           WHERE sm.user_id = $1 AND sm.is_active = TRUE
-             AND sm.member_type = 'formal' AND sm.duty_group = 'PUBLICITY'
-         )`,
-        [userId],
+      this.db.query<OrganizationCapabilityGrant & { hasManagedSquad?: boolean }>(
+        `SELECT position_code AS "positionCode", position_name AS "positionName", department_id AS "departmentId", semester_id AS "semesterId",
+           capability_code AS "capabilityCode", scope_type AS "scopeType",
+           CASE WHEN scope_type='ASSIGNED_SQUADS' THEN EXISTS(
+             SELECT 1 FROM eligible_training_squad_captains captain
+             JOIN training_squads squad ON squad.id=captain.squad_id AND squad.status='ACTIVE'
+             JOIN semesters term ON term.id=squad.semester_id AND term.is_active
+             WHERE captain.user_id=$1 AND captain.ended_at IS NULL
+               AND (permission.semester_id IS NULL OR permission.semester_id=squad.semester_id)
+           ) ELSE TRUE END AS "hasManagedSquad"
+         FROM effective_organization_position_grants permission WHERE user_id=$1 ORDER BY position_code,capability_code`, [userId],
+      ),
+      this.db.query<{ capability_code: string; effect: CapabilityEffect; scope_type: CapabilityScopeType; scope_id: string | null }>(
+        `SELECT capability_code,effect,scope_type,scope_id FROM user_capability_overrides
+         WHERE user_id=$1 AND revoked_at IS NULL AND starts_at<=NOW() AND (ends_at IS NULL OR ends_at>NOW())
+          ORDER BY created_at`, [userId],
+      ),
+      this.db.query<OrganizationPositionIdentity>(
+        `SELECT DISTINCT position_code AS code,position_name AS name,department_id AS "departmentId",department_name AS "departmentName"
+         FROM effective_organization_position_assignments WHERE user_id=$1 ORDER BY name,code`, [userId],
+      ),
+      this.db.query<OrganizationDepartmentIdentity>(
+        `SELECT DISTINCT department.id,department.name,department.parent_id AS "parentId" FROM organization_departments department
+         WHERE organization_department_active(department.id) AND (EXISTS(
+           SELECT 1 FROM member_department_memberships membership JOIN semesters semester ON semester.id=membership.semester_id AND semester.is_active
+           WHERE membership.user_id=$1 AND membership.department_id=department.id AND membership.ended_at IS NULL AND membership.started_at<=NOW())
+           OR EXISTS(SELECT 1 FROM effective_organization_position_assignments assignment WHERE assignment.user_id=$1 AND assignment.department_id=department.id))
+         ORDER BY department.name,department.id`, [userId],
       ),
     ]);
-    const roleCapabilities = [...defaults, ...organizationResult.rows.map((row) => row.capability_code).filter(isCapabilityCode)];
-    const overrides = overrideResult.rows
-      .filter((row): row is { capability_code: CapabilityCode; effect: CapabilityEffect } =>
-        isCapabilityCode(row.capability_code),
-      )
-      .map((row) => ({ capabilityCode: row.capability_code, effect: row.effect }));
-    return resolveCapabilityCodes(roleCapabilities, overrides).filter((code) =>
-      role === 'admin' || !['score.read.own', 'score.read.managed'].includes(code));
+    const baseline = roles.rows.filter(row => row.role === 'member').map(row => row.capability_code).filter(isCapabilityCode)
+      .filter(code => !['score.read.own','score.read.managed'].includes(code));
+    const organizationGrants = positions.rows
+      .filter(row => isCapabilityCode(row.capabilityCode) && !protectedTeamCapabilities.has(row.capabilityCode) && row.hasManagedSquad !== false)
+      .map(({ hasManagedSquad: _availability, ...grant }) => grant);
+    const capabilityOverrides: EffectiveCapabilityOverride[] = overrides.rows.filter(row => isCapabilityCode(row.capability_code))
+      .map(row => ({ capabilityCode: row.capability_code as CapabilityCode, effect: row.effect, scopeType: row.scope_type, scopeId: row.scope_id }));
+    // Individual legacy ALLOW entries never unlock score ledgers. Explicit job
+    // grants may do so, and personal DENY entries continue to constrain them.
+    const mayUnlockScore = (item: EffectiveCapabilityOverride) =>
+      item.effect !== 'ALLOW' || !['score.read.own','score.read.managed'].includes(item.capabilityCode);
+    const globalOverrides = capabilityOverrides.filter(item => item.scopeType === 'GLOBAL' && mayUnlockScore(item));
+    const team = (code: CapabilityCode) => !protectedTeamCapabilities.has(code);
+    const globalCapabilities = resolveCapabilityCodes([
+      ...baseline, ...organizationGrants.filter(item => item.scopeType === 'GLOBAL').map(item => item.capabilityCode),
+    ], globalOverrides).filter(team);
+    const capabilities = resolveCapabilityCodes([
+      ...baseline, ...organizationGrants.map(item => item.capabilityCode),
+      ...capabilityOverrides.filter(item => item.effect === 'ALLOW' && mayUnlockScore(item)).map(item => item.capabilityCode),
+    ], globalOverrides).filter(team);
+    // Sensitive business backups retain the old administrator identity gate.
+    // This capability is never configurable on, or inherited from, a position.
+    if (role === 'admin' && roles.rows.some(row => row.role === 'admin' && row.capability_code === 'business.snapshot.export')
+      && !globalOverrides.some(item => item.capabilityCode === 'business.snapshot.export' && item.effect === 'DENY')) {
+      capabilities.push('business.snapshot.export');
+      globalCapabilities.push('business.snapshot.export');
+    }
+    // Developer identity is not a team appointment. Its recovery entry remains
+    // available even after the last team-management position is removed.
+    if (systemAccessLevel === 'DEVELOPER') for (const code of ownerRecoveryCapabilities) {
+      if (!capabilities.includes(code)) capabilities.push(code);
+      if (!globalCapabilities.includes(code)) globalCapabilities.push(code);
+    }
+    const required = roles.rows.filter(row => row.role === 'admin').map(row => row.capability_code).filter(isCapabilityCode).filter(team);
+    const hasTeamDeny = capabilityOverrides.some(item => item.effect === 'DENY' && team(item.capabilityCode));
+    const full = required.length > 0 && !hasTeamDeny && required.every(code => globalCapabilities.includes(code));
+    const effectiveRole: UserRole = full ? 'admin'
+      : role === 'leader' && organizationGrants.some(item => item.positionCode === 'LEGACY_LEADER') ? 'leader' : 'member';
+    return { role: effectiveRole, accountRole: role, capabilities: capabilities.sort(), globalCapabilities: globalCapabilities.sort(),
+      organizationGrants, capabilityOverrides, organizationPositions: appointments.rows, organizationDepartments: departments.rows };
   }
 
-  async hasCapability(
-    user: AuthUser,
-    capability: CapabilityCode,
-    scope?: CapabilityScope,
-  ): Promise<boolean> {
-    if (user.role !== 'admin' && ['score.read.own', 'score.read.managed'].includes(capability)) return false;
+  // Compatibility name retained for callers that only need navigation codes.
+  async getGlobalCapabilities(userId: string, role: UserRole): Promise<CapabilityCode[]> {
+    return (await this.resolveAccess(userId, role)).capabilities;
+  }
+
+  async hasCapability(user: AuthUser, capability: CapabilityCode, scope?: CapabilityScope): Promise<boolean> {
     if (user.role === 'observer') return OBSERVER_CAPABILITIES.includes(capability);
     if (!scope) return user.capabilities.includes(capability);
-
     const result = await this.db.query<{ capability_code: CapabilityCode; effect: CapabilityEffect }>(
-      `SELECT capability_code, effect
-       FROM user_capability_overrides
-       WHERE user_id = $1 AND capability_code = $2
-         AND (scope_type = 'GLOBAL' OR (scope_type = $3 AND scope_id = $4))
-         AND revoked_at IS NULL AND starts_at <= NOW() AND (ends_at IS NULL OR ends_at > NOW())
-       ORDER BY CASE effect WHEN 'DENY' THEN 0 ELSE 1 END, created_at DESC`,
-      [user.id, capability, scope.type, scope.id],
+      `SELECT capability_code,effect FROM user_capability_overrides WHERE user_id=$1 AND capability_code=$2
+       AND (scope_type='GLOBAL' OR (scope_type=$3 AND scope_id=$4)) AND revoked_at IS NULL
+       AND starts_at<=NOW() AND (ends_at IS NULL OR ends_at>NOW())`, [user.id,capability,scope.type,scope.id],
     );
-    return capabilityAllowedInScope(
-      user.capabilities,
-      capability,
-      result.rows.map((row) => ({ capabilityCode: row.capability_code, effect: row.effect })),
-    );
+    return capabilityAllowedInScope(user.globalCapabilities ?? user.capabilities, capability,
+      result.rows.map(row => ({ capabilityCode: row.capability_code, effect: row.effect })));
   }
 }

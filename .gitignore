@@ -18,6 +18,8 @@ postgres-data/
 deployment-packages/
 output/
 outputs/
+/.playwright-cli/
+/archives/
 *.dump
 *.backup
 *.sql.gz

@@ -42,7 +42,7 @@ const props = defineProps<{
   initialTrainingCategory?: TrainingAttendanceCategory;
   canManage?: boolean;
 }>();
-const emit = defineEmits<{ close: []; 'filters-change': [patch: Partial<typeof props.filters>]; 'filters-clear': []; 'delete-training': [session: HistorySession] }>();
+const emit = defineEmits<{ close: []; 'filters-change': [patch: Partial<typeof props.filters>]; 'filters-clear': []; 'delete-session': [session: HistorySession] }>();
 const dialog = ref<HTMLElement | null>(null);
 const selectedId = ref('');
 const detail = ref<HistoryDetail | null>(null);
@@ -55,12 +55,12 @@ let previousFocus: HTMLElement | null = null;
 const cancelledArchive = computed(() => props.kind === 'cancelled');
 const sessionKind = computed(() => props.sessionType === 'TASK' ? '任务' : props.sessionType === 'TRAINING' ? '训练' : '场次');
 const canDeleteCancelled = computed(() => props.canManage && detail.value?.session.status === 'CANCELLED'
-  && detail.value.session.sessionType === 'TRAINING' && !detail.value.session.finalizedAt
+  && !detail.value.session.finalizedAt
   && ['ACTIVE', 'REVIEW'].includes(detail.value.session.semesterStatus ?? ''));
 const periodLabel = (session: HistorySession) => attendanceSessionType(session) === 'TASK'
   ? session.taskSize ? taskSizeLabels[session.taskSize] : '任务' : trainingPeriodLabels[session.trainingPeriod];
-function deleteTraining() {
-  if (canDeleteCancelled.value && detail.value) emit('delete-training', detail.value.session);
+function deleteSession() {
+  if (canDeleteCancelled.value && detail.value) emit('delete-session', detail.value.session);
 }
 
 const leaveStatuses = new Set(['LEAVE_APPROVED', 'LEAVE_PERSONAL', 'LEAVE_SICK']);
@@ -154,7 +154,7 @@ onBeforeUnmount(() => { requestVersion++; previousFocus?.focus(); });
             <div class="history-detail-heading"><div><p class="eyebrow">{{ detail.session.status === 'CANCELLED' ? '取消记录' : '出勤详情' }}</p><h4>{{ detail.session.name }}</h4><p>{{ formatChineseDate(detail.session.sessionDate) }} · {{ sessionTimeLabel(detail.session) }} · {{ attendanceAudienceLabel(detail.session) }} · {{ periodLabel(detail.session) }} · {{ detail.session.semesterName }}</p></div><span class="status-pill cancelled">{{ detail.session.status === 'CANCELLED' ? '已取消' : `${categoryMembers.length} 人已登记` }}</span></div>
             <div v-if="detail.session.status === 'CANCELLED'" class="cancelled-history-detail">
               <div class="cancelled-session-notice"><span>已取消</span><div><strong>{{ detail.session.cancellationReason || '未记录取消原因' }}</strong><p>{{ detail.session.cancelledByName || '负责人' }}取消于 {{ formatChineseDateTime(detail.session.cancelledAt, { fallback: '时间未记录' }) }}。仅保留追溯记录，不参与考勤、计分和正常导出。</p></div></div>
-              <div v-if="canDeleteCancelled" class="modal-actions"><button class="text-button danger-text" type="button" @click="deleteTraining">彻底抹除训练</button></div>
+              <div v-if="canDeleteCancelled" class="modal-actions"><button class="text-button danger-text" type="button" @click="deleteSession">彻底抹除{{ trainingDetail ? '训练' : '任务' }}</button></div>
             </div>
             <template v-else>
             <TrainingAttendanceCategorySwitch v-if="trainingDetail" v-model="trainingCategory" />

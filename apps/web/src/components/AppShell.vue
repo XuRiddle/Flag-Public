@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { canViewParticipationStatistics, canViewScores, canViewTrainingSchedule, isSystemDeveloper, visitorPaths } from '../view-access';
+import { attendanceWorkspaceCapabilities, canUseDeveloperCapability, canViewTrainingSchedule, isSystemDeveloper, visitorPaths, type DeveloperCapability } from '../view-access';
+import { accessibleTeamManagementPages, teamManagementPath } from '../team-management-navigation';
 import { isObserver } from '../api';
 import type { Component } from 'vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import SiteFooter from './SiteFooter.vue';
+import ChristmasTrim from './ChristmasTrim.vue';
+import { christmasDecor } from '../christmas-decor';
 import {
   IconArchive,
   IconArrowsExchange,
@@ -66,7 +69,7 @@ interface NavItem {
   label: string;
   icon: Component;
   roles?: string[];
-  systemDeveloper?: boolean;
+  developerCapability?: DeveloperCapability;
   anyCapabilities?: string[];
   capabilities?: string[];
 }
@@ -75,7 +78,8 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
   {
     label: '工作',
     items: [
-      { to: '/', label: '工作台', icon: IconLayoutDashboard },
+      { to: '/', label: '主页', icon: IconLayoutDashboard },
+      { to: '/batch', label: '批量工作台', icon: IconChecklist, anyCapabilities: ['leave.review.assigned', 'leave.review.squad', 'leave.review.formal', 'asset.uniform.review', 'asset.loan.return.manage', 'member.manage'] },
       { to: '/inbox', label: '消息待办', icon: IconInbox },
       { to: '/notifications', label: '通知与催办', icon: IconMail },
     ],
@@ -83,14 +87,12 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
   {
     label: '训练',
     items: [
-      { to: '/batch', label: '批量工作台', icon: IconChecklist, anyCapabilities: ['leave.review.assigned', 'leave.review.squad', 'leave.review.formal', 'asset.uniform.review', 'asset.loan.return.manage', 'member.manage'] },
       { to: '/leaves', label: '训练请假', icon: IconCalendarX },
       { to: '/training-schedule', label: '训练与任务排期', icon: IconCalendarCheck },
       { to: '/calendar', label: '日程中心', icon: IconCalendarCheck, capabilities: ['attendance.manage', 'attendance.read.managed'] },
-      { to: '/training-attendance', label: '训练考勤', icon: IconCalendarCheck, anyCapabilities: ['attendance.read.managed'] },
-      { to: '/task-attendance', label: '任务考勤', icon: IconChecklist, anyCapabilities: ['attendance.read.managed'] },
+      { to: '/training-attendance', label: '训练考勤', icon: IconCalendarCheck, anyCapabilities: attendanceWorkspaceCapabilities },
+      { to: '/task-attendance', label: '任务考勤', icon: IconChecklist, anyCapabilities: attendanceWorkspaceCapabilities },
       { to: '/attendance', label: '训练安排', icon: IconCalendarCheck, roles: ['observer'] },
-      { to: '/my-attendance', label: '我的考勤', icon: IconAward },
       { to: '/scoring', label: '志愿计分', icon: IconAward },
     ],
   },
@@ -106,19 +108,17 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
   {
     label: '组织',
     items: [
-      { to: '/organization', label: '队伍架构', icon: IconHierarchy3, roles: ['admin', 'observer'] },
-      { to: '/members', label: '队员管理', icon: IconUsers, roles: ['admin', 'observer'] },
-      { to: '/squadrons', label: '中队管理', icon: IconUsersGroup, roles: ['admin'] },
-      { to: '/squads', label: '分队管理', icon: IconUsersGroup, anyCapabilities: ['organization.squad.read.managed', 'organization.squad.join'] },
-      { to: '/training-groups', label: '备赛小组', icon: IconUsersGroup, anyCapabilities: ['attendance.read.managed'] },
+      { to: '/members', label: '队员管理', icon: IconUsers, anyCapabilities: ['member.read.managed', 'member.manage'] },
+      { to: teamManagementPath, label: '队伍管理', icon: IconUsersGroup },
+      { to: '/organization', label: '架构设置', icon: IconHierarchy3, anyCapabilities: ['organization.structure.read', 'organization.structure.manage'] },
     ],
   },
   {
     label: '系统',
     items: [
-      { to: '/reports', label: '统计导出', icon: IconFileSpreadsheet, roles: ['admin', 'observer'] },
+      { to: '/reports', label: '统计导出', icon: IconFileSpreadsheet, anyCapabilities: ['report.export', 'business.snapshot.export'] },
       { to: '/transition', label: '换届向导', icon: IconArrowsExchange, roles: ['admin'] },
-      { to: '/registrations', label: '注册审核', icon: IconChecklist, roles: ['admin', 'observer'] },
+      { to: '/registrations', label: '注册审核', icon: IconChecklist, anyCapabilities: ['member.manage'] },
       { to: '/settings', label: '系统设置', icon: IconSettings, roles: ['admin', 'observer'] },
       { to: '/account', label: '个人设置', icon: IconPalette },
       { to: '/manual', label: '用户手册', icon: IconBook2 },
@@ -129,8 +129,8 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
   {
     label: '开发者',
     items: [
-      { to: '/developer', label: '开发者中心', icon: IconCode, systemDeveloper: true },
-      { to: '/audit', label: '操作日志', icon: IconHistory, systemDeveloper: true },
+      { to: '/developer', label: '开发者中心', icon: IconCode, developerCapability: 'developer.settings.manage' },
+      { to: '/audit', label: '操作日志', icon: IconHistory, developerCapability: 'audit.logs.read' },
     ],
   },
 ];
@@ -141,8 +141,8 @@ const visibleNavGroups = computed(() =>
     ...group,
     items: group.items.filter((item) => {
       if (item.to === '/training-schedule') return canViewTrainingSchedule(session.user);
-      if (item.systemDeveloper) return !isObserver.value && isSystemDeveloper(session.user);
-      if (item.to === '/my-attendance') return session.user?.role !== 'admin' && canViewScores(session.user);
+      if (item.to === teamManagementPath) return accessibleTeamManagementPages(session.user).length > 0;
+      if (item.developerCapability) return canUseDeveloperCapability(session.user, item.developerCapability);
       if (isObserver.value) return visitorPaths.has(item.to);
       if (!item.roles && !item.anyCapabilities && !item.capabilities) return true;
       return Boolean(item.roles?.includes(session.user?.role ?? 'member'))
@@ -154,11 +154,7 @@ const visibleNavGroups = computed(() =>
 const visibleNavItems = computed(() => visibleNavGroups.value.flatMap((group) => group.items));
 
 function navLabel(item: NavItem) {
-  if (item.to === '/squads' && hasCapability('organization.squad.join') && !hasCapability('organization.squad.read.managed')) {
-    return '我的分队';
-  }
-  if (isObserver.value) return ({ '/attendance':'训练安排', '/members':'队员名录', '/squads':'分队概况' } as Record<string,string>)[item.to] ?? item.label;
-  if (item.to === '/scoring' && !canViewParticipationStatistics(session.user)) return '我的考勤';
+  if (isObserver.value) return ({ '/attendance':'训练安排', '/members':'队员名录' } as Record<string,string>)[item.to] ?? item.label;
   return item.label;
 }
 
@@ -176,16 +172,26 @@ function showTutorialNavigation(open: boolean) {
   if (mobileLayout.value) mobileSidebarOpen.value = open;
 }
 
+const navigationPath = computed(() => route.meta?.systemSettings ? '/settings' : route.meta?.teamManagement ? teamManagementPath : route.path);
 const title = computed(() => {
   if (route.path === '/change-password') return '账号安全';
   if (route.path === '/account') return '个人设置';
-  if (route.path === '/reports' && session.user?.role !== 'admin' && !isObserver.value) return '计分说明';
-  return navLabel(navItems.find((item) => item.to === route.path) ?? navItems[0]);
+  if (route.path === '/reports' && !hasCapability('report.export') && !hasCapability('business.snapshot.export') && !isObserver.value) return '计分说明';
+  return navLabel(navItems.find((item) => item.to === navigationPath.value) ?? navItems[0]);
 });
 const roleLabel = computed(() => {
   const user = session.user;
   const capabilities = user?.capabilities ?? [];
   if (isSystemDeveloper(user)) return '平台开发者';
+  if (user?.organizationPositions) {
+    const names = [...new Set(user.organizationPositions.map(position => position.name))];
+    if (names.length) return names.join('、');
+    if (isObserver.value) return '参观者';
+    if (user.memberType.startsWith('reserve')) return '预备役队员';
+    if (user.memberType === 'retired') return '退役队员';
+    if (user.memberType === 'retained') return '留队队员';
+    return '正式役队员';
+  }
   if (user?.role === 'admin') return '主席团';
   if (isObserver.value) return '参观者';
   if (capabilities.includes('asset.uniform.dispatch')) return '后勤组组长';
@@ -323,6 +329,8 @@ onBeforeUnmount(() => {
         <section v-for="group in visibleNavGroups" :key="group.label" class="nav-group">
           <div class="nav-group-heading"><span>{{ group.label }}</span><i></i></div>
           <RouterLink v-for="item in group.items" :key="item.to" :to="item.to" class="nav-item" :data-tutorial="navTutorialKey(item)" :title="sidebarCompact ? navLabel(item) : undefined"
+            :class="{ 'router-link-exact-active': item.to === navigationPath }"
+            v-bind="item.to === navigationPath && route.path !== item.to ? { 'aria-current': 'location' } : {}"
             :aria-label="navLabel(item) + (item.to === '/inbox' && inboxUnreadCount ? `，${inboxUnreadCount} 条未读消息` : '')" @click="closeMobileSidebar()">
             <component :is="item.icon" class="nav-icon" :size="19" :stroke-width="1.7" aria-hidden="true" />
             <span class="nav-copy">{{ navLabel(item) }}</span>
@@ -345,16 +353,19 @@ onBeforeUnmount(() => {
     </aside>
 
     <div class="main-panel" :inert="drawerOpen" :aria-hidden="drawerOpen ? true : undefined">
-      <header class="topbar">
+      <header class="topbar" :class="{ 'topbar-christmas': christmasDecor.headerEnabled }">
         <div class="topbar-heading">
           <button ref="mobileMenuButton" type="button" class="mobile-sidebar-trigger" aria-label="打开功能导航" title="点按队徽打开功能导航" aria-controls="primary-sidebar" :aria-expanded="drawerOpen" @click="toggleSidebar"><IconFlag aria-hidden="true" /></button>
           <div class="topbar-title"><p>国旗护卫队 · 日常管理</p><h1>{{ title }}</h1></div>
         </div>
+        <ChristmasTrim v-if="christmasDecor.headerEnabled" edge="header" :scale="christmasDecor.trimScale" :lights="christmasDecor.lightsEnabled" />
         <div class="topbar-actions">
           <ColorModeSwitch />
-          <button class="mobile-tutorial-trigger" type="button" data-tutorial="tutorial-restart" @click="startTutorial">新手教程</button>
-          <span v-if="showLocalEnvironment" class="environment-badge"><i></i> 本地测试环境</span>
-          <span class="date-label">{{ appState.currentSemesterName || '未设置当前学期' }}</span>
+          <div class="topbar-context">
+            <button class="mobile-tutorial-trigger" type="button" data-tutorial="tutorial-restart" @click="startTutorial">新手教程</button>
+            <span v-if="showLocalEnvironment" class="environment-badge"><i></i> 本地测试环境</span>
+            <span class="date-label">{{ appState.currentSemesterName || '未设置当前学期' }}</span>
+          </div>
         </div>
       </header>
       <main class="page-content">
@@ -398,6 +409,10 @@ onBeforeUnmount(() => {
 .sidebar-collapsed .sidebar-footer { padding-inline:0; }
 .sidebar-collapsed .tutorial-restart-button,.sidebar-collapsed .account-actions .text-button { justify-content:center;padding:0; }
 .topbar-heading { display:flex;align-items:center;gap:11px;min-width:0; }.topbar-title { min-width:0; }
+.topbar-context { display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:inherit; }
+.topbar-christmas { gap:clamp(12px,2vw,36px); }
+.topbar-christmas > .christmas-trim { flex:1 1 0;min-width:0; }
+.topbar-christmas > .topbar-actions { flex-shrink:0; }
 .mobile-sidebar-trigger { display:none; }
 .sidebar-backdrop { position:fixed;inset:0;z-index:80;background:rgba(6,20,36,.28);-webkit-backdrop-filter:blur(10px) saturate(.85);backdrop-filter:blur(10px) saturate(.85);touch-action:none; }
 :global(html.sidebar-drawer-open),:global(html.sidebar-drawer-open body) { overflow:hidden; }
@@ -418,8 +433,16 @@ onBeforeUnmount(() => {
   .mobile-sidebar-trigger svg { width:30px;height:30px;object-fit:contain; }.mobile-sidebar-trigger:focus-visible { outline:2px solid var(--ink);outline-offset:2px; }
   .app-frame .topbar { position:sticky;top:0;z-index:40;height:auto;min-height:76px;gap:8px;padding:10px 14px; }
   .topbar-heading { flex:1 1 auto;gap:9px; }.topbar-title h1,.topbar-title p { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
-  .app-frame .topbar-actions { flex:0 0 auto;max-width:148px;flex-wrap:wrap;justify-content:flex-end;gap:6px; }.app-frame .topbar-actions .date-label { display:none; }
+  .app-frame .topbar-actions { flex-wrap:wrap;justify-content:flex-end;gap:6px; }.app-frame .topbar-actions .date-label { display:none; }
   .mobile-tutorial-trigger { display:inline-flex; }
+}
+@media (max-width:620px) {
+  .app-frame .topbar { display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:6px; }
+  .app-frame .topbar-actions { display:contents; }
+  .topbar-heading { grid-column:1;grid-row:1; }
+  .topbar-context { grid-column:2;grid-row:1;max-width:148px; }
+  .topbar-actions > .color-mode-control { grid-column:1/-1;grid-row:2;justify-self:start; }
+  .topbar-christmas > .christmas-trim { grid-column:1/-1;grid-row:3;max-width:clamp(164px,61vw,300px);justify-self:center; }
 }
 @media (max-width:900px) and (max-height:540px), (pointer:coarse) and (max-height:540px) {
   .sidebar .sidebar-footer { display:grid;grid-template-columns:1fr 1fr;gap:8px; }

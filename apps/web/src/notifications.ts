@@ -1,6 +1,16 @@
 import { trainingPeriodLabels } from './training-planner';
 import { formatChineseDate, formatChineseDatesInMessage, formatChineseDateTime, formatShanghaiTime } from './date-display';
 
+export interface NotificationImageLimits {
+  maxImageMiB: number;
+  maxTotalMiB: number;
+}
+
+export interface NotificationImageSettings extends NotificationImageLimits {
+  maxConfigurableMiB: number;
+  revision: number;
+}
+
 export const notificationSourceLabels: Record<string, string> = {
   LEAVE: '请假审批', UNIFORM_REQUEST: '物资借用', RETURN_REQUEST: '归还申请', LOAN: '物资催还', SESSION: '训练与任务提醒',
 };

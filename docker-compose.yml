@@ -26,13 +26,13 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-flag_guard}:${POSTGRES_PASSWORD:-flag_guard_dev}@db:5432/${POSTGRES_DB:-flag_guard}
       JWT_SECRET: ${JWT_SECRET:-flag-guard-local-development-secret}
       API_PORT: 3000
-      WEB_ORIGIN: http://localhost:5173
+      WEB_ORIGIN: http://localhost:${FLAG_WEB_PORT:-5173}
       MAIL_ENABLED: ${MAIL_ENABLED:-false}
       MAIL_HOST: ${MAIL_HOST:-smtp.qq.com}
       MAIL_PORT: ${MAIL_PORT:-465}
       MAIL_USER: ${MAIL_USER:-}
       MAIL_AUTH_CODE: ${MAIL_AUTH_CODE:-}
-      MAIL_PUBLIC_URL: ${MAIL_PUBLIC_URL:-http://localhost:5173}
+      MAIL_PUBLIC_URL: ${MAIL_PUBLIC_URL:-http://localhost:${FLAG_WEB_PORT:-5173}}
       MAIL_DAILY_LIMIT: ${MAIL_DAILY_LIMIT:-100}
       MAIL_INTERVAL_MS: ${MAIL_INTERVAL_MS:-6000}
     ports:
@@ -48,7 +48,7 @@ services:
         VITE_API_BASE_URL: /api
         VITE_ENABLE_DEMO_ACCOUNTS: 'true'
     ports:
-      - "127.0.0.1:5173:80"
+      - "127.0.0.1:${FLAG_WEB_PORT:-5173}:80"
     depends_on:
       - api
 

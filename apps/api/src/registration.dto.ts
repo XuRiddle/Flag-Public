@@ -13,8 +13,9 @@ export class RegistrationProfileDto extends PersonalInfoDto {
   @Trim() @IsString() @MinLength(1) @MaxLength(80) displayName!: string;
   @IsIn(REGISTRATION_MEMBER_TYPES) memberType!: MemberType;
   @IsOptional() @IsIn(DUTY_GROUPS) dutyGroup?: DutyGroup | null;
+  @IsOptional() @IsUUID() primaryDepartmentId?: string | null;
   @IsOptional() @Trim() @IsString() @MaxLength(30) gradeLabel?: string;
-  @IsArray() @ArrayMaxSize(REGISTRATION_POSITIONS.length) @ArrayUnique() @IsIn(REGISTRATION_POSITIONS, { each: true })
+  @IsArray() @ArrayMaxSize(100) @ArrayUnique() @IsString({ each: true }) @MinLength(1, { each: true }) @MaxLength(40, { each: true })
   positionCodes!: RegistrationPosition[];
   @IsOptional() @Trim() @IsString() @MaxLength(200) organizationNote?: string;
   @IsOptional() @Trim() @IsString() @MaxLength(500) notes?: string;

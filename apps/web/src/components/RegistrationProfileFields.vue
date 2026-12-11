@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue';
-import { groupPositions, registrationCategories, registrationCategory, registrationCategoryLabels, registrationGroupDisabled, registrationGroupLabels, registrationMemberTypeDisabled, registrationPositionDisabled, registrationPositionLabels, type RegistrationCategory, type RegistrationProfile, type RegistrationMemberType } from '../registration';
+import OrganizationDepartmentSelect from './OrganizationDepartmentSelect.vue';
+import OrganizationPositionSelect from './OrganizationPositionSelect.vue';
+import { registrationCategories, registrationCategory, registrationCategoryLabels, registrationMemberTypeDisabled, registrationDepartmentGroup, type RegistrationCategory, type RegistrationProfile, type RegistrationMemberType } from '../registration';
 import { colleges } from '../colleges';
 import GradeSelect from './GradeSelect.vue';
 import MemberTypeSelect from './MemberTypeSelect.vue';
@@ -15,8 +17,7 @@ const disabledMemberTypes = computed(() => (['reserve_first', 'reserve_second', 
 const categoryUnavailable = computed(() => !allowed.value.includes(registrationCategory(profile.value)));
 
 function normalize() {
-  profile.value.positionCodes = profile.value.positionCodes.filter((code) => !registrationPositionDisabled(code, profile.value));
-  if (categoryUnavailable.value) profile.value.positionCodes = [];
+  if (profile.value.primaryDepartmentId) profile.value.dutyGroup = registrationDepartmentGroup(profile.value.primaryDepartmentId);
 }
 function gradeChanged(value:string) {
   if (!value) return;
@@ -37,18 +38,8 @@ watch(() => props.allowedCategories, () => { if (props.allowedCategories) normal
       <MemberTypeSelect v-model="profile.memberType" :disabled-types="disabledMemberTypes" @change="normalize" />
     </label>
     <label class="field-label"><span>书院</span><select v-model="profile.college" required><option value="" disabled>请选择书院</option><option v-for="college in colleges" :key="college">{{ college }}</option></select></label>
-    <label class="field-label"><span>所属组别</span>
-      <select v-model="profile.dutyGroup" required @change="normalize"><option :value="null" disabled>请选择组别</option><option v-for="(label, value) in registrationGroupLabels" :key="value" :value="value" :disabled="registrationGroupDisabled(value, profile.memberType, allowed)">{{ label }}{{ registrationGroupDisabled(value, profile.memberType, allowed) ? '（未开放）' : '' }}</option></select>
-    </label>
-    <fieldset v-if="profile.dutyGroup" class="registration-positions">
-      <legend>{{ reviewing ? '确认职务' : '申报职务' }} <small>可兼任，无职务可不选</small></legend>
-      <div><label v-for="code in groupPositions[profile.dutyGroup]" :key="code" :class="{ unavailable: registrationPositionDisabled(code, profile, allowed) }">
-        <input v-model="profile.positionCodes" type="checkbox" :value="code" :disabled="registrationPositionDisabled(code, profile, allowed)" /><span>{{ registrationPositionLabels[code] }}</span>
-      </label></div>
-      <p v-if="profile.dutyGroup==='PRESIDIUM'">教练员主管训练组，秘书长主管后勤组，政委主管活动宣教组。四项职务由管理员核验后授予主席团级权限。</p>
-      <p v-else-if="profile.dutyGroup==='PUBLICITY' || profile.dutyGroup==='LOGISTICS'">组长、组员须为本组正式役，请按实际身份选择一项，由管理员核验。</p>
-      <p v-else>分队长、刀手和后勤组组长须为对应组别的正式役；可以先申请分队长职务，稍后安排分队。</p>
-    </fieldset>
+    <label class="field-label"><span>所属部门</span><OrganizationDepartmentSelect v-model="profile.primaryDepartmentId" :legacy-group="profile.dutyGroup" required :public-read="!reviewing" @group-change="profile.dutyGroup = $event; normalize()" /></label>
+    <fieldset class="registration-positions"><legend>{{ reviewing ? '确认职务' : '申报职务' }} <small>可跨部门兼任，无职务可不选</small></legend><OrganizationPositionSelect v-model="profile.positionCodes" :member-type="profile.memberType" :public-read="!reviewing" /><p>{{ reviewing ? '任职生效后，按各职务配置的功能权限与管理范围执行。' : '申报职务不直接授予权限，审核确认后才会生效。' }}</p></fieldset>
     <label class="field-label registration-full"><span>中队／分队说明 <small>选填</small></span><input v-model="profile.organizationNote" maxlength="200" placeholder="例如：26 中队、第一分队；由管理员确认归属" /></label>
     <label class="field-label"><span>联系电话 <small>选填</small></span><input v-model="profile.phone" type="tel" autocomplete="tel" maxlength="30" /></label>
     <label class="field-label"><span>邮箱 <small>选填</small></span><input v-model="profile.email" type="email" autocomplete="email" maxlength="120" /></label>
@@ -66,7 +57,7 @@ watch(() => props.allowedCategories, () => { if (props.allowedCategories) normal
 small { color: var(--muted); font-size: 12px; font-weight: 400; }
 .registration-positions { min-width: 0; margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
 .registration-positions legend { padding: 0 5px; font-size: 13px; font-weight: 600; }
-.registration-positions > div:not(.measurements-fields) { display: flex; flex-wrap: wrap; gap: 14px 22px; }
+
 .registration-positions label { display: flex; align-items: center; gap: 7px; font-size: 14px; cursor: pointer; }
 .registration-positions input { width: 16px; height: 16px; accent-color: var(--red-700); }
 .registration-positions .unavailable { color: var(--muted); cursor: not-allowed; }

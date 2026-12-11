@@ -1,124 +1,83 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
+import { IconAdjustments, IconCalendarCheck, IconChevronDown, IconFlag, IconSearch, IconUsers } from '@tabler/icons-vue';
 import { displayAccountId } from '../account-display';
+import AssignmentReferenceTable from '../components/AssignmentReferenceTable.vue';
 import EmptyState from '../components/EmptyState.vue';
-import { formatChineseDate } from '../date-display';
-import { matchesMemberCategory, memberCategories, memberLabels, type MemberCategory } from '../member-profile';
-import { taskSizeLabels } from '../task-planner';
-import { trainingPeriodLabels } from '../training-planner';
-import type { MemberType } from '../types';
+import { matchesMemberCategory, memberCategories, type MemberCategory } from '../member-profile';
+import { summarizeAssignment, taskTypes, trainingTypes, type AssignmentMember, type AssignmentSession, type AssignmentView,
+  type TaskType, type TrainingType } from '../task-assignment';
 import { useParticipationReport } from '../use-participation-report';
 
-const trainingTypes = {
-  WEEKDAY: trainingPeriodLabels.WEEKDAY, WEEKEND: trainingPeriodLabels.WEEKEND,
-  SPECIAL: trainingPeriodLabels.SPECIAL, COMPETITION: '备赛训练',
-};
-const taskTypes = { ...taskSizeLabels, UNSIZED: '旧任务' };
-type TrainingType = keyof typeof trainingTypes;
-type TaskType = keyof typeof taskTypes;
-type SortField = 'total' | 'assigned' | 'attended';
+type SortField = 'total' | 'assigned' | 'attended' | 'name';
+const { semesters, selectedSemesterId, members, report, loading, error, canView, load } =
+  useParticipationReport<AssignmentMember, { sessions?: AssignmentSession[] }>('/participation-statistics/task-assignment');
 
-interface TrainingCounts {
-  recorded: number;
-  attended: number;
-  leave: number;
-  absent: number;
-}
-interface TaskCounts {
-  assigned: number;
-  pending: number;
-  recorded: number;
-  attended: number;
-  lastAssignedOn: string | null;
-}
-interface AssignmentMember {
-  id: string;
-  displayName: string;
-  username: string;
-  memberType: MemberType;
-  orgUnit: string | null;
-  taskCandidate: boolean;
-  training: Partial<Record<TrainingType, TrainingCounts>>;
-  task: Partial<Record<TaskType, TaskCounts>>;
-}
-
-const { semesters, selectedSemesterId, members, loading, error, canView, load } =
-  useParticipationReport<AssignmentMember>('/participation-statistics/task-assignment');
+const views = [
+  { id: 'TASK', label: '任务逐场', icon: IconFlag },
+  { id: 'TRAINING', label: '训练逐场', icon: IconCalendarCheck },
+  { id: 'SUMMARY', label: '队员汇总', icon: IconUsers },
+] as const;
+const view = ref<AssignmentView>('TASK');
 const search = ref('');
-const memberCategory = ref<MemberCategory>('');
+const memberCategoriesByView = reactive<Record<AssignmentView, MemberCategory>>({ TASK: 'formal', TRAINING: '', SUMMARY: '' });
 const trainingType = ref<TrainingType | ''>('');
 const taskType = ref<TaskType | ''>('');
 const sort = ref<SortField>('total');
 const candidatesOnly = ref(true);
-const currentSemester = computed(() => semesters.value.some((item) => item.id === selectedSemesterId.value && item.isActive));
+const matrixAvailable = computed(() => Array.isArray(report.value?.sessions));
+const activeView = computed(() => matrixAvailable.value ? view.value : 'SUMMARY');
+const memberCategory = computed({
+  get: () => memberCategoriesByView[activeView.value],
+  set: (category: MemberCategory) => { memberCategoriesByView[activeView.value] = category; },
+});
+const selectedCategoryLabel = computed(() => memberCategories.find((item) => item.value === memberCategory.value)?.label);
+const sessionColumns = computed(() => (report.value?.sessions ?? []).filter(session => {
+  if (session.kind !== activeView.value) return false;
+  return session.kind === 'TRAINING' ? !trainingType.value || session.category === trainingType.value
+    : !taskType.value || session.category === taskType.value;
+}));
+const quickFilters = computed(() => [memberCategory.value, trainingType.value, taskType.value, sort.value !== 'total'].filter(Boolean).length);
+const currentSemester = computed(() => semesters.value.some(item => item.id === selectedSemesterId.value && item.isActive));
 const collator = new Intl.Collator('zh-CN', { numeric: true });
-const percentage = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
-
-function summarize(member: AssignmentMember) {
-  const training: TrainingCounts = { recorded: 0, attended: 0, leave: 0, absent: 0 };
-  for (const counts of trainingType.value ? [member.training[trainingType.value]] : Object.values(member.training)) {
-    if (!counts) continue;
-    training.recorded += counts.recorded;
-    training.attended += counts.attended;
-    training.leave += counts.leave;
-    training.absent += counts.absent;
-  }
-
-  const task: TaskCounts = { assigned: 0, pending: 0, recorded: 0, attended: 0, lastAssignedOn: null };
-  for (const counts of taskType.value ? [member.task[taskType.value]] : Object.values(member.task)) {
-    if (!counts) continue;
-    task.assigned += counts.assigned;
-    task.pending += counts.pending;
-    task.recorded += counts.recorded;
-    task.attended += counts.attended;
-    if (counts.lastAssignedOn && (!task.lastAssignedOn || counts.lastAssignedOn > task.lastAssignedOn)) {
-      task.lastAssignedOn = counts.lastAssignedOn;
-    }
-  }
-  return {
-    ...member, training, task,
-    trainingRate: training.recorded ? training.attended / training.recorded : null,
-    total: task.attended + task.pending,
-  };
-}
 
 const visibleMembers = computed(() => {
   const query = search.value.trim().toLowerCase();
   return members.value
-    .filter((member) => (!currentSemester.value || !candidatesOnly.value || member.taskCandidate)
+    .filter(member => (!currentSemester.value || !candidatesOnly.value || member.taskCandidate)
       && matchesMemberCategory(member.memberType, memberCategory.value)
       && (!query || [member.displayName, member.username, displayAccountId(member.username), member.orgUnit ?? '']
-        .some((value) => value.toLowerCase().includes(query))))
-    .map(summarize)
+        .some(value => value.toLowerCase().includes(query))))
+    .map(member => summarizeAssignment(member, trainingType.value, taskType.value))
     .sort((left, right) => {
+      const byName = collator.compare(left.displayName, right.displayName) || collator.compare(left.username, right.username);
       const field = sort.value;
+      if (field === 'name') return byName;
       const primary = field === 'total' ? left.total - right.total : left.task[field] - right.task[field];
-      return primary || left.task.attended - right.task.attended || left.task.assigned - right.task.assigned
-        || collator.compare(left.displayName, right.displayName) || collator.compare(left.username, right.username);
+      return primary || left.task.attended - right.task.attended || left.task.assigned - right.task.assigned || byName;
     });
 });
 
 const totalsRange = computed(() => {
-  const totals = visibleMembers.value.map((member) => member.total);
+  const totals = visibleMembers.value.map(member => member.total);
   if (!totals.length) return '';
-  const min = Math.min(...totals);
-  const max = Math.max(...totals);
-  return min === max ? String(min) : min + '–' + max;
+  const minimum = Math.min(...totals);
+  const maximum = Math.max(...totals);
+  return minimum === maximum ? String(minimum) : minimum + '–' + maximum;
 });
-const maxAssigned = computed(() => Math.max(1, ...visibleMembers.value.map(({ task }) => task.assigned)));
 </script>
 
 <template>
-  <section class="page-heading-row">
+  <section class="page-heading-row assignment-heading">
     <div>
       <h2>任务安排参考</h2>
-      <p>比较队员的训练出勤、实际出任务和待出任务，方便均衡安排人选。</p>
+      <p>逐场查看队员出勤，结合已出和待出次数安排人选。</p>
     </div>
   </section>
   <p v-if="!canView" class="alert error" role="alert">当前账号没有查看任务安排参考的权限。</p>
-  <section v-else class="panel assignment-panel" aria-label="按队员查看训练与任务安排" :aria-busy="loading">
-    <div class="assignment-filters">
-      <label class="field-label assignment-wide-field">
+  <section v-else class="panel assignment-panel" aria-label="训练与任务安排" :aria-busy="loading">
+    <div class="assignment-main-filters">
+      <label class="field-label">
         <span>学期</span>
         <select :value="selectedSemesterId" :disabled="!semesters.length" @change="load(($event.target as HTMLSelectElement).value)">
           <option v-if="!selectedSemesterId" value="" disabled>{{ loading ? '读取中…' : '暂无学期' }}</option>
@@ -127,37 +86,11 @@ const maxAssigned = computed(() => Math.max(1, ...visibleMembers.value.map(({ ta
           </option>
         </select>
       </label>
-      <label class="field-label assignment-wide-field">
+      <label class="field-label">
         <span>搜索队员</span>
-        <input v-model="search" type="search" placeholder="姓名、账号或组别" />
-      </label>
-      <label class="field-label">
-        <span>队员类别</span>
-        <select v-model="memberCategory">
-          <option v-for="option in memberCategories" :key="option.value" :value="option.value">{{ option.label }}</option>
-        </select>
-      </label>
-      <label class="field-label">
-        <span>训练类别</span>
-        <select v-model="trainingType">
-          <option value="">全部训练</option>
-          <option v-for="(label, value) in trainingTypes" :key="value" :value="value">{{ label }}</option>
-        </select>
-      </label>
-      <label class="field-label">
-        <span>任务类型</span>
-        <select v-model="taskType">
-          <option value="">全部任务</option>
-          <option v-for="(label, value) in taskTypes" :key="value" :value="value">{{ label }}</option>
-        </select>
-      </label>
-      <label class="field-label">
-        <span>排序（从少到多）</span>
-        <select v-model="sort">
-          <option value="total">已出＋待出</option>
-          <option value="assigned">安排次数</option>
-          <option value="attended">实际出任务</option>
-        </select>
+        <span class="assignment-search"><IconSearch :size="17" aria-hidden="true" />
+          <input v-model="search" type="search" placeholder="姓名、账号或组别" />
+        </span>
       </label>
     </div>
     <div class="assignment-options">
@@ -165,13 +98,63 @@ const maxAssigned = computed(() => Math.max(1, ...visibleMembers.value.map(({ ta
       <details class="assignment-definitions">
         <summary>统计口径</summary>
         <ul>
-          <li>训练出勤按已开始且已登记考勤的训练计算。迟到、早退计入出勤，请假和缺勤计入已登记场次。</li>
-          <li>任务安排取保存的任务名单。待出任务是名单内尚未开始且仍开放的场次。最近安排显示已开始场次的最近日期。</li>
-          <li>实际出任务取已开始场次的到场考勤。旧任务没有保存名单时，仍可统计实际出任务。已取消场次不计入。</li>
-          <li>当前任务候选按今日的任务发布名单规则筛选，发布时按实际任务日期复核。</li>
+          <li>训练按已开始且已登记考勤的场次计算。迟到、早退计入出勤，请假和缺勤计入已登记场次。</li>
+          <li>任务安排来自已保存名单。「待出」是尚未开始的开放场次，「未登记」表示已在名单中，暂无考勤。</li>
+          <li>实际出任务按已开始场次的到场考勤计算。没有名单的旧任务仍可显示已登记的考勤。已取消场次不计入。</li>
+          <li>逐场表的月份仅筛选场次列。左侧小计与队员汇总按整个学期及所选类别统计。</li>
+          <li>当前任务候选按今日的任务发布规则筛选，发布时以实际任务日期为准。</li>
         </ul>
       </details>
     </div>
+    <details class="assignment-advanced">
+      <summary><IconAdjustments :size="17" aria-hidden="true" /><strong>筛选与排序</strong>
+        <span v-if="quickFilters">已选 {{ quickFilters }} 项<template v-if="memberCategory">，{{ selectedCategoryLabel }}</template></span>
+        <IconChevronDown class="assignment-disclosure" :size="17" aria-hidden="true" />
+      </summary>
+      <div class="assignment-extra-filters">
+        <label class="field-label">
+          <span>队员类别</span>
+          <select v-model="memberCategory">
+            <option v-for="option in memberCategories" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
+        <label class="field-label">
+          <span>训练类别</span>
+          <select v-model="trainingType">
+            <option value="">全部训练</option>
+            <option v-for="(label, value) in trainingTypes" :key="value" :value="value">{{ label }}</option>
+          </select>
+        </label>
+        <label class="field-label">
+          <span>任务类型</span>
+          <select v-model="taskType">
+            <option value="">全部任务</option>
+            <option v-for="(label, value) in taskTypes" :key="value" :value="value">{{ label }}</option>
+          </select>
+        </label>
+        <label class="field-label">
+          <span>队员排序</span>
+          <select v-model="sort">
+            <option value="total">已出＋待出（从少到多）</option>
+            <option value="assigned">安排次数（从少到多）</option>
+            <option value="attended">实际出任务（从少到多）</option>
+            <option value="name">按姓名</option>
+          </select>
+        </label>
+      </div>
+    </details>
+
+    <div class="assignment-results">
+      <nav v-if="matrixAvailable" class="section-tabs section-tabs-three-columns" aria-label="任务安排参考栏目">
+        <button v-for="choice in views" :key="choice.id" type="button" :aria-pressed="activeView === choice.id"
+          @click="view = choice.id"><component :is="choice.icon" :size="18" :stroke-width="1.7" aria-hidden="true" />{{ choice.label }}</button>
+      </nav>
+      <p v-if="!loading && !error && members.length" class="assignment-counts" role="status">
+        <span>显示 <strong>{{ visibleMembers.length }}</strong> / {{ members.length }} 人</span>
+        <span v-if="totalsRange && activeView !== 'TRAINING'">已出＋待出 <strong>{{ totalsRange }} 次</strong></span>
+      </p>
+    </div>
+
     <div v-if="loading" class="loading-panel" role="status">正在读取任务安排参考…</div>
     <div v-else-if="error">
       <p class="alert error" role="alert">{{ error }}</p>
@@ -180,121 +163,50 @@ const maxAssigned = computed(() => Math.max(1, ...visibleMembers.value.map(({ ta
     <EmptyState v-else-if="!selectedSemesterId" title="暂无可查看的学期" description="启用学期后即可查看训练与任务情况。" />
     <EmptyState v-else-if="!members.length" title="本学期暂无队员" :description="semesters.length > 1 ? '可以选择其他学期查看。' : '当前查看范围内暂无队员。'" />
     <template v-else>
-      <div class="assignment-results" role="status">
-        <span>显示 {{ visibleMembers.length }} / {{ members.length }} 人</span>
-        <span v-if="totalsRange">已出＋待出 <strong>{{ totalsRange }} 次</strong></span>
-      </div>
       <EmptyState v-if="!visibleMembers.length" title="没有符合条件的队员"
         :description="currentSemester && candidatesOnly ? '可取消「仅看当前任务候选」，或调整队员类别和关键词。' : '请调整队员类别或搜索关键词。'" />
-      <template v-else>
-        <div class="assignment-header" aria-hidden="true">
-          <span>队员</span>
-          <div class="assignment-metrics"><span>训练出勤</span><span>任务安排</span><span>实际出任务</span></div>
-        </div>
-        <ul class="assignment-rows" role="list">
-          <li v-for="member in visibleMembers" :key="member.id" class="assignment-row">
-            <div class="assignment-member">
-              <h3>{{ member.displayName }}</h3>
-              <p>{{ displayAccountId(member.username) }} · {{ memberLabels[member.memberType] }}<template v-if="member.orgUnit"> · {{ member.orgUnit }}</template></p>
-              <p v-if="currentSemester && !member.taskCandidate">非当前任务候选</p>
-            </div>
-            <dl class="assignment-metrics">
-              <div class="assignment-training">
-                <dt>训练出勤</dt>
-                <dd v-if="member.trainingRate !== null">
-                  <strong>{{ member.training.attended }} / {{ member.training.recorded }} 次</strong>
-                  <span class="assignment-rate">{{ percentage.format(member.trainingRate) }}</span>
-                  <span class="assignment-track" aria-hidden="true"><span :style="{ width: (member.trainingRate * 100) + '%' }"></span></span>
-                  <small>请假 {{ member.training.leave }} · 缺勤 {{ member.training.absent }}</small>
-                </dd>
-                <dd v-else class="assignment-empty-training">暂无已登记训练</dd>
-              </div>
-              <div>
-                <dt>任务安排</dt>
-                <dd>
-                  <strong>{{ member.task.assigned }} 次</strong>
-                  <span class="assignment-track" aria-hidden="true"><span :style="{ width: (member.task.assigned / maxAssigned * 100) + '%' }"></span></span>
-                  <small>待出 {{ member.task.pending }} 次</small>
-                  <small v-if="member.task.lastAssignedOn">最近安排 {{ formatChineseDate(member.task.lastAssignedOn) }}</small>
-                </dd>
-              </div>
-              <div>
-                <dt>实际出任务</dt>
-                <dd>
-                  <strong>{{ member.task.attended }} 次</strong>
-                  <small>已登记 {{ member.task.recorded }} 次</small>
-                  <small>已出＋待出 {{ member.total }} 次</small>
-                </dd>
-              </div>
-            </dl>
-          </li>
-        </ul>
-      </template>
+      <p v-if="!matrixAvailable" class="assignment-legacy">当前服务提供队员汇总。逐场表随服务更新显示。</p>
+      <div v-show="!!visibleMembers.length">
+        <AssignmentReferenceTable :members="visibleMembers" :sessions="sessionColumns" :view="activeView" :current-semester="currentSemester" />
+      </div>
     </template>
   </section>
 </template>
 
 <style scoped>
-.assignment-panel { min-width: 0; }
-.assignment-filters {
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr);
-  gap: 12px 14px;
-}
-.assignment-filters .field-label { min-width: 0; margin: 0; }
-.assignment-options { display: flex; flex-wrap: wrap; gap: 9px 20px; margin: 16px 0; font-size: 13px; color: var(--muted); }
-.assignment-candidates { display: inline-flex; align-items: center; align-self: start; gap: 7px; color: var(--ink); cursor: pointer; }
-.assignment-candidates input { margin: 0; width: 16px; height: 16px; accent-color: var(--navy-900); }
-.assignment-definitions summary { width: fit-content; color: var(--ink); cursor: pointer; }
-.assignment-definitions ul { margin: 8px 0 0; padding-inline-start: 18px; line-height: 1.8; }
-.assignment-results { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 10px 0; color: var(--muted); font-size: 13px; }
-.assignment-results strong { color: var(--ink); }
-.assignment-header, .assignment-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2.6fr);
-  gap: 14px;
-  padding: 13px 12px;
-}
-.assignment-header {
-  color: var(--ink);
-  background: var(--surface-raised, var(--action-tint));
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.assignment-rows { margin: 0; padding: 0; list-style: none; }
-.assignment-row { border-bottom: 1px solid var(--line); font-size: 13px; font-variant-numeric: tabular-nums; }
-.assignment-member h3 { margin: 0; color: var(--ink); font-size: 14px; overflow-wrap: anywhere; }
-.assignment-member p { margin: 4px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.assignment-metrics { display: grid; grid-template-columns: 1fr 1fr .85fr; gap: 14px; margin: 0; }
-.assignment-metrics > div { min-width: 0; }
-.assignment-metrics dt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.assignment-metrics dd { margin: 0; color: var(--ink); }
-.assignment-metrics dd small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
-.assignment-rate { margin-left: 6px; color: var(--muted); font-size: 12px; }
-.assignment-metrics .assignment-empty-training { color: var(--muted); }
-.assignment-track { display: block; width: min(100%, 135px); height: 5px; margin-top: 5px; border-radius: 999px; background: var(--navy-100); }
-.assignment-track span { display: block; height: 100%; border-radius: inherit; background: var(--navy-900); }
+.assignment-heading { margin-bottom: 18px; }
+.assignment-panel { min-width: 0; color: var(--ink); }
+.assignment-main-filters, .assignment-extra-filters { display: grid; gap: 10px 14px; }
+.assignment-main-filters { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+.assignment-extra-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0 12px 12px; }
+.assignment-panel .field-label { min-width: 0; margin: 0; }
+.assignment-panel .field-label :is(select, input) { min-width: 0; min-height: 44px; }
+.assignment-search { display: grid; position: relative; }
+.assignment-search svg { position: absolute; inset-inline-start: 11px; inset-block-start: 50%; color: var(--muted); transform: translateY(-50%); pointer-events: none; }
+.assignment-search input { padding-inline-start: 36px; }
+.assignment-options { display: flex; flex-wrap: wrap; gap: 5px 16px; align-items: start; margin: 9px 0 4px; font-size: 13px; color: var(--muted); }
+.assignment-candidates { display: inline-flex; align-items: center; min-height: 44px; gap: 7px; color: var(--ink); cursor: pointer; }
+.assignment-candidates input { margin: 0; width: 16px; height: 16px; accent-color: var(--action-accent); }
+.assignment-definitions summary { width: fit-content; min-height: 44px; padding-block: 12px; color: var(--muted); cursor: pointer; }
+.assignment-definitions ul { margin: 0 0 12px; padding-inline-start: 18px; line-height: 1.8; }
+.assignment-advanced { border: 1px solid var(--line); border-radius: 8px; }
+.assignment-advanced summary { display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 7px 12px; color: var(--ink); cursor: pointer; font-size: 13px; }
+.assignment-advanced summary::-webkit-details-marker { display: none; }
+.assignment-advanced summary > span { color: var(--muted); font-size: 12px; }
+.assignment-disclosure { margin-inline-start: auto; }
+.assignment-advanced[open] .assignment-disclosure { transform: rotate(180deg); }
+.assignment-results { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin: 16px 0 8px; }
+.assignment-results .section-tabs { margin: 0; }
+.assignment-counts { display: flex; flex-wrap: wrap; margin: 0; gap: 6px 14px; color: var(--muted); font-size: 13px; }
+.assignment-counts strong { color: var(--ink); }
+.assignment-legacy { color: var(--muted); font-size: 13px; }
 
-@media (max-width: 820px) {
-  .assignment-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .assignment-header { display: none; }
-  .assignment-rows { display: grid; gap: 10px; }
-  .assignment-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-    padding: 13px;
-    background: var(--surface-raised, var(--surface));
-    border: 1px solid var(--line);
-    border-radius: 8px;
-  }
-  .assignment-metrics { padding-top: 10px; border-top: 1px solid var(--line); }
-  .assignment-metrics dt { position: static; width: auto; height: auto; margin-bottom: 3px; clip-path: none; color: var(--muted); font-size: 12px; }
+@media (max-width: 860px) {
+  .assignment-extra-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 520px) {
-  .assignment-filters { gap: 9px; }
-  .assignment-wide-field { grid-column: 1 / -1; }
-  .assignment-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .assignment-training { grid-column: 1 / -1; }
+@media (max-width: 600px) {
+  .assignment-main-filters { grid-template-columns: minmax(0, 1fr); }
+  .assignment-options { gap: 2px 13px; }
+  .assignment-panel .field-label :is(select, input) { font-size: 16px; }
 }
 </style>

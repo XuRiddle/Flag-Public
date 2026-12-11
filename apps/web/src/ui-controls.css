@@ -112,7 +112,48 @@ html[data-theme] :is(.inventory-fit-tabs, .loan-filter-tabs, .inbox-filter-tabs)
   border-radius: var(--control-radius);
   font-size: 12px;
 }
-html[data-theme] :is(.batch-section-tabs, .personal-tabs, .asset-pin-scope-tabs) button { min-height: 40px; border-radius: var(--control-radius); font-size: 13px; }
+html[data-theme] .asset-pin-scope-tabs button { min-height: 40px; border-radius: var(--control-radius); font-size: 13px; }
+.section-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 20px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.section-tabs > :is(a, button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 7px 13px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: start;
+  text-decoration: none;
+}
+.section-tabs > :is(a, button) > svg { flex: 0 0 18px; }
+.section-tabs > :is(a, button):not(:disabled):hover { color: var(--ink); background: var(--surface-raised); }
+.section-tabs > :is(a, button):focus-visible { outline: 2px solid var(--focus-ring, var(--navy-900)); outline-offset: 1px; }
+.section-tabs > :is(a, button):is([aria-current='page'], [aria-selected='true'], [aria-pressed='true']) {
+  color: var(--ink); background: var(--action-tint); border-color: var(--control-border); font-weight: 600;
+}
+.section-tab-count { min-width: 20px; padding: 1px 5px; border-radius: 999px; background: var(--surface-raised); color: var(--ink); text-align: center; font-size: 11px; }
+.section-tabs-three-columns { --mobile-tab-columns: 3; }
+@media (max-width: 680px) {
+  .section-tabs { display: grid; grid-template-columns: repeat(var(--mobile-tab-columns, 2), minmax(0, 1fr)); width: 100%; }
+  .section-tabs > :is(a, button) { min-height: 44px; padding-inline: 8px; }
+  .section-tabs-three-columns > :is(a, button) { gap: 5px; padding-inline: 5px; }
+}
 html[data-theme] :is(.field-label input:not([type='checkbox']):not([type='radio']), .field-label select, .search-box, .search-box input, .inventory-search input, .member-toolbar > select, .inventory-sort-select select) {
   min-height: var(--control-height);
   border-radius: var(--control-radius);
@@ -187,9 +228,6 @@ html[data-theme] .category-heading small { font-size: 11px; }
 html[data-theme] .category-card-footer { padding-top: 12px; }
 html[data-theme] .inventory-pin-empty { padding: 16px 20px; }
 html[data-theme] .inventory-pin-empty p { margin-bottom: 0; }
-html[data-theme] .asset-page-nav { max-width: none; gap: 8px; margin-bottom: 20px; }
-html[data-theme] .asset-page-nav .secondary-button { min-width: 0; }
-html[data-theme] .asset-page-nav .asset-page-active { color: #fff; background: var(--action-accent); border-color: var(--action-accent); }
 
 @media (min-width: 1180px) {
   html[data-theme] .member-row-actions { flex-wrap: nowrap; min-width: 194px; }
@@ -252,8 +290,6 @@ html[data-theme] .action-menu-panel > :is(button, a) { width: 100%; justify-cont
   html[data-theme] .inventory-overview-button { padding: 14px; }
   html[data-theme] .inventory-overview-button > div > strong { font-size: 14px; }
   html[data-theme] .inventory-overview-button > div > p { font-size: 12px; }
-  html[data-theme] .asset-page-nav { gap: 6px; }
-  html[data-theme] .asset-page-nav > .secondary-button { padding-inline: 6px; font-size: 13px; }
   html[data-theme] .inventory-drawer { padding: 18px 14px 28px; }
   html[data-theme] .inventory-variant-header { display: none; }
   html[data-theme] .inventory-variant-row { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 16px 12px; }
@@ -263,9 +299,7 @@ html[data-theme] .action-menu-panel > :is(button, a) { width: 100%; justify-cont
   html[data-theme] .inventory-borrow-status small { max-width: none; font-size: 12px; }
   html[data-theme] .inventory-fit-tabs { gap: 6px; }
   html[data-theme] :is(.inventory-fit-tabs, .loan-filter-tabs, .inbox-filter-tabs) button { min-height: 44px; padding: 7px 8px; }
-  html[data-theme] :is(.batch-section-tabs, .personal-tabs, .asset-pin-scope-tabs) button { min-height: 44px; font-size: 13px; }
-  html[data-theme] .batch-section-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px; overflow: visible; }
-  html[data-theme] .batch-section-tabs button { width: 100%; justify-content: center; padding: 8px; }
+  html[data-theme] .asset-pin-scope-tabs button { min-height: 44px; font-size: 13px; }
   html[data-theme] .mobile-tutorial-trigger { min-height: 36px; padding: 6px 9px; font-size: 12px; }
   html[data-theme] :is(.loan-actions, .approval-actions, .register-actions) > :is(button, a) { flex: 1 1 130px; }
   html[data-theme] .modal-backdrop { padding: 12px; }

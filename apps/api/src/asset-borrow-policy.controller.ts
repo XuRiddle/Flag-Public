@@ -8,7 +8,6 @@ import { AssetBorrowPolicyService, BORROW_DUTY_GROUPS, BORROW_MEMBER_TYPES,
   decideBorrowEligibility, type BorrowMember, type BorrowMode, type BorrowPolicyRecord } from './asset-borrow-policy.service';
 import { DatabaseService } from './database.service';
 import { assetPermissions } from './asset-permissions-policy';
-import { POSITION_CODES } from './organization-policy';
 import type { AuthUser } from './types';
 
 interface PolicyInput {
@@ -58,7 +57,8 @@ function normalizePolicy(input: PolicyInput, saving: boolean) {
     || new Set(memberTypes).size !== memberTypes.length
     || !Array.isArray(dutyGroups) || dutyGroups.some((item) => !BORROW_DUTY_GROUPS.includes(item as typeof BORROW_DUTY_GROUPS[number]))
     || new Set(dutyGroups).size !== dutyGroups.length
-    || !Array.isArray(positionCodes) || positionCodes.some((item) => !POSITION_CODES.includes(item as typeof POSITION_CODES[number]))
+    || !Array.isArray(positionCodes) || positionCodes.length > 100
+    || positionCodes.some((item) => typeof item !== 'string' || !/^[A-Z0-9_]{1,40}$/.test(item))
     || new Set(positionCodes).size !== positionCodes.length
     || !Array.isArray(exceptions) || exceptions.length > 500) {
     throw new BadRequestException('允许借用的身份、组别、职务或个人名单无效');
@@ -91,6 +91,12 @@ function normalizePolicy(input: PolicyInput, saving: boolean) {
     exceptions: input.mode === 'INHERIT' ? [] : exceptions,
     reason: typeof input.reason === 'string' ? input.reason.trim() || null : null,
   };
+}
+
+async function validatePositionCodes(client: PoolClient, codes: string[]) {
+  if (!codes.length) return;
+  const result = await client.query('SELECT code FROM organization_positions WHERE code=ANY($1::varchar[]) FOR SHARE',[codes]);
+  if (result.rows.length !== codes.length) throw new BadRequestException('部分职务已不存在，请重新选择。');
 }
 
 function validateExceptionMembers(exceptions: Array<{ userId: string }>, members: BorrowMember[]) {
@@ -249,6 +255,7 @@ export class AssetBorrowPolicyController {
     await this.policy.assertCanManage(user);
     const next = normalizePolicy(input, false);
     return this.db.transaction(async (client) => {
+      await validatePositionCodes(client,next.positionCodes);
       const category = await client.query<{ tracking_mode: string }>(
         'SELECT tracking_mode FROM asset_categories WHERE id = $1 AND is_active = TRUE', [input.categoryId],
       );
@@ -305,6 +312,7 @@ export class AssetBorrowPolicyController {
     await this.policy.assertCanManage(user);
     const next = normalizePolicy(input, true);
     await this.db.transaction(async (client) => {
+      await validatePositionCodes(client,next.positionCodes);
       const category = await client.query<{ tracking_mode: string }>(
         'SELECT tracking_mode FROM asset_categories WHERE id = $1 AND is_active = TRUE FOR UPDATE',
         [input.categoryId],

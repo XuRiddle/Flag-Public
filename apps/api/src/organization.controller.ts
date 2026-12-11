@@ -31,7 +31,7 @@ import type { DatabaseError } from 'pg';
 import { AppAuthGuard, CurrentUser } from './auth';
 import { RequireCapabilities } from './authorization';
 import { DatabaseService } from './database.service';
-import { endIneligibleSquadAssignments } from './member-organization';
+import { endIneligibleSquadAssignments, replaceMemberPositions } from './member-organization';
 import {
   DUTY_GROUPS,
   POSITION_CODES,
@@ -41,6 +41,9 @@ import {
   type PositionCode,
 } from './organization-policy';
 import type { AuthUser, MemberType, UserRole } from './types';
+import { OrganizationAccessService } from './organization-access';
+import { isSystemDeveloper } from './system-access';
+import { resolveOrganizationSelection, syncMemberDepartmentSelection, assertOrganizationSelectionDelegable, loadOrganizationDepartments } from './organization-directory';
 
 const memberTypes = ['reserve_first', 'reserve_second', 'formal', 'retained', 'retired'] as const;
 const squadronStatuses = ['ACTIVE', 'ARCHIVED'] as const;
@@ -74,10 +77,11 @@ class UpdateOrganizationProfileDto {
   @IsOptional() @IsIn(DUTY_GROUPS) dutyGroup?: DutyGroup | null;
   @IsOptional() @IsUUID() squadronId?: string | null;
   @IsArray()
-  @ArrayMaxSize(POSITION_CODES.length)
+  @ArrayMaxSize(100)
   @ArrayUnique()
-  @IsIn(POSITION_CODES, { each: true })
+  @IsString({ each: true }) @MinLength(1,{each:true}) @MaxLength(40,{each:true})
   positionCodes!: PositionCode[];
+  @IsOptional() @IsUUID() primaryDepartmentId?: string | null;
 }
 
 @Controller('organization')
@@ -97,6 +101,8 @@ export class OrganizationController {
     }>('SELECT id, name, status FROM semesters WHERE is_active = TRUE LIMIT 1');
     const semester = semesterResult.rows[0] ?? null;
 
+    const scope = semester ? isSystemDeveloper(user) ? null : await new OrganizationAccessService(this.db).managedUserIds(user, user.capabilities.includes('organization.structure.manage') ? 'organization.structure.manage' : 'organization.structure.read', semester.id) : [];
+    const departments = await loadOrganizationDepartments(this.db);
     const [squadronResult, positionResult, memberResult] = await Promise.all([
       this.db.query(
         `SELECT sq.id, sq.code, sq.name, sq.notes, sq.entry_year AS "entryYear", sq.status,
@@ -121,6 +127,7 @@ export class OrganizationController {
             `SELECT u.id, u.username, u.display_name AS "displayName", u.role, u.updated_at AS "updatedAt",
                     sm.member_type AS "memberType", sm.duty_group AS "dutyGroup",
                     sm.grade_label AS "gradeLabel", sm.org_unit AS "orgUnit",
+                    (SELECT department_id FROM member_department_memberships dm WHERE dm.user_id=u.id AND dm.semester_id=$1 AND dm.is_primary AND dm.ended_at IS NULL LIMIT 1) AS "primaryDepartmentId",
                     sq.id AS "squadronId", sq.code AS "squadronCode", sq.name AS "squadronName",
                     COALESCE(
                       ARRAY_AGG(mpa.position_code ORDER BY op.sort_order)
@@ -133,28 +140,25 @@ export class OrganizationController {
                ON sqm.user_id = u.id AND sqm.ended_at IS NULL
              LEFT JOIN squadrons sq ON sq.id = sqm.squadron_id
              LEFT JOIN member_position_assignments mpa
-               ON mpa.user_id = u.id AND mpa.semester_id = sm.semester_id AND mpa.ended_at IS NULL
+               ON mpa.user_id = u.id AND (mpa.semester_id = sm.semester_id OR mpa.semester_id IS NULL) AND mpa.ended_at IS NULL
              LEFT JOIN organization_positions op ON op.code = mpa.position_code
              WHERE sm.semester_id = $1 AND sm.is_active = TRUE AND u.is_active = TRUE
+               AND ($2::uuid[] IS NULL OR u.id=ANY($2::uuid[]))
              GROUP BY u.id, sm.member_type, sm.duty_group, sm.grade_label, sm.org_unit,
                       sq.id, sq.code, sq.name
              ORDER BY CASE sm.member_type
                         WHEN 'formal' THEN 0 WHEN 'reserve_second' THEN 1
                         WHEN 'reserve_first' THEN 2 WHEN 'retained' THEN 3 ELSE 4 END,
                       u.display_name`,
-            [semester.id],
+            [semester.id, scope],
           )
         : Promise.resolve({ rows: [] }),
     ]);
 
     return {
       semester,
-      dutyGroups: [
-        { code: 'TRAINING', name: '训练组' },
-        { code: 'LOGISTICS', name: '后勤组' },
-        { code: 'PUBLICITY', name: '活动宣教组' },
-        { code: 'PRESIDIUM', name: '主席团' },
-      ],
+      departments,
+      dutyGroups: departments.filter(department=>department.isActive&&department.legacyDutyGroup).map(department=>({code:department.legacyDutyGroup,name:department.name})),
       positionOptions: positionResult.rows,
       squadrons: squadronResult.rows,
       members: memberResult.rows,
@@ -367,10 +371,10 @@ export class OrganizationController {
     @Param('id') id: string,
     @Body() dto: UpdateOrganizationProfileDto,
   ) {
-    const desiredDutyGroup = dto.dutyGroup ?? null;
-    const desiredPositions = [...dto.positionCodes].sort();
+
 
     await this.db.transaction(async (client) => {
+      await client.query('SELECT revision FROM organization_schema_state WHERE id=TRUE FOR SHARE');
       const semesterResult = await client.query<{ id: string; status: string }>(
         `SELECT id, status FROM semesters
          WHERE is_active = TRUE AND status IN ('ACTIVE', 'REVIEW')
@@ -395,17 +399,19 @@ export class OrganizationController {
       );
       const member = memberResult.rows[0];
       if (!member?.is_active) throw new NotFoundException('当前学期的有效队员不存在');
+      if (!isSystemDeveloper(actor)) await new OrganizationAccessService(this.db).assertMemberScope(actor,'organization.structure.manage',id,semester.id,client);
 
       const dates=(await client.query<{joined_on:string|null;starts_on:string}>("SELECT TO_CHAR(u.joined_on,'YYYY-MM-DD') AS joined_on,TO_CHAR(s.starts_on,'YYYY-MM-DD') AS starts_on FROM users u CROSS JOIN semesters s WHERE u.id=$1 AND s.id=$2",[id,semester.id])).rows[0];
       dto.memberType=reserveTypeForSemester(dto.memberType,dates.joined_on,dates.starts_on);
-      const profileError = organizationProfileError(
-        member.role,
-        dto.memberType,
-        desiredDutyGroup,
-        desiredPositions,
-      );
+      const selection = await resolveOrganizationSelection(client,{memberType:dto.memberType,role:member.role,
+        dutyGroup:dto.dutyGroup,primaryDepartmentId:dto.primaryDepartmentId,positionCodes:dto.positionCodes},{semesterId:semester.id,userId:id});
+      const desiredDutyGroup = selection.dutyGroup;
+      const desiredPositions = selection.positionCodes;
+      const profileError = organizationProfileError(member.role,dto.memberType,desiredDutyGroup,desiredPositions,dto.primaryDepartmentId);
       if (profileError) throw new BadRequestException(profileError);
-
+      const changesRetirement = (member.member_type === 'retired') !== (dto.memberType === 'retired');
+      await assertOrganizationSelectionDelegable(client,actor,semester.id,selection,id,'organization.structure.manage',
+        { recheckRetainedPositions: changesRetirement });
       const currentSquadronResult = await client.query<{ squadron_id: string }>(
         `SELECT squadron_id FROM squadron_memberships
          WHERE user_id = $1 AND ended_at IS NULL FOR UPDATE`,
@@ -440,35 +446,13 @@ export class OrganizationController {
         }
       }
 
-      const currentPositionsResult = await client.query<{ position_code: PositionCode }>(
-        `SELECT position_code FROM member_position_assignments
-         WHERE semester_id = $1 AND user_id = $2 AND ended_at IS NULL
-         FOR UPDATE`,
-        [semester.id, id],
-      );
-      const currentPositions = currentPositionsResult.rows.map((row) => row.position_code);
-      const removedPositions = currentPositions.filter((code) => !desiredPositions.includes(code));
-      const addedPositions = desiredPositions.filter((code) => !currentPositions.includes(code));
+      const currentPositionsResult = await client.query<{position_code:string}>(`SELECT position_code FROM member_position_assignments
+        WHERE user_id=$1 AND (semester_id=$2 OR semester_id IS NULL) AND ended_at IS NULL FOR UPDATE`,[id,semester.id]);
+      const currentPositions = currentPositionsResult.rows.map(row=>row.position_code);
+      await replaceMemberPositions(client,semester.id,id,actor.id,desiredPositions,{replaceCustom:dto.primaryDepartmentId!==undefined});
 
-      if (removedPositions.length) {
-        await client.query(
-          `UPDATE member_position_assignments
-           SET ended_at = NOW(), ended_by = $3
-           WHERE semester_id = $1 AND user_id = $2 AND ended_at IS NULL
-             AND position_code = ANY($4::varchar[])`,
-          [semester.id, id, actor.id, removedPositions],
-        );
-      }
-      for (const positionCode of addedPositions) {
-        await client.query(
-          `INSERT INTO member_position_assignments(
-             semester_id, user_id, position_code, assigned_by
-           ) VALUES ($1, $2, $3, $4)`,
-          [semester.id, id, positionCode, actor.id],
-        );
-      }
-
-      const orgUnit = organizationUnitLabel(dto.memberType, desiredDutyGroup, member.org_unit);
+      await syncMemberDepartmentSelection(client,semester.id,id,actor.id,selection);
+      const orgUnit = selection.orgUnit;
       await client.query(
         `UPDATE semester_memberships
          SET member_type = $3, duty_group = $4, org_unit = $5, updated_at = NOW()

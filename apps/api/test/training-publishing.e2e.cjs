@@ -191,7 +191,7 @@ test('新请假必须关联真实有效场次，允许补交并拒绝日期伪�
   assert.deepEqual((await db.query('SELECT to_jsonb(lr) AS record FROM leave_requests lr WHERE id=ANY($1::uuid[]) ORDER BY id',[originalLeaves.map((row) => row.record.id)])).rows, originalLeaves);
 });
 
-const deletionBody = (preview) => ({ revision: preview.revision, confirmation: '删除训练' });
+const deletionBody = (preview) => ({ revision: preview.revision, confirmation: preview.sessionType === 'TASK' ? '删除任务' : '删除训练' });
 const deletionPreview = (id, actor = 'command001') => request(`/attendance/sessions/${id}/deletion-preview`, actor);
 const removeTraining = (id, preview, actor = 'command001', expected = 200) => request(`/attendance/sessions/${id}`, actor, 'DELETE', deletionBody(preview), expected);
 async function createTraining(offset) {
@@ -212,27 +212,66 @@ async function rawDelete(id, preview) {
   return { status: response.status, body: await response.json() };
 }
 
-test('删除训练沿用实时训练管理权限，拒绝未确认、非法编号和任务场次', async () => {
+test('删除训练沿用实时训练管理权限，拒绝未确认、错误场次类型和非法编号', async () => {
   const value = await config(); value.penalties.WEEKEND_LEAVE = { reserve: 6.5, other: 3.5 }; await saveConfig(value);
   const training = await createTraining(50), preview = await deletionPreview(training.id, 'saber001');
   for (const actor of ['reserve001', 'captain001', 'logistics001', 'visitor001']) {
     await request(`/attendance/sessions/${training.id}/deletion-preview`, actor, 'GET', undefined, 403);
     await removeTraining(training.id, preview, actor, 403);
   }
-  for (const body of [{}, { revision: preview.revision }, { ...deletionBody(preview), confirmation: '删除' }, { ...deletionBody(preview), revision: 'invalid' }]) {
+  for (const body of [{}, { revision: preview.revision }, { ...deletionBody(preview), confirmation: '删除' },
+    { ...deletionBody(preview), confirmation: '删除任务' }, { ...deletionBody(preview), revision: 'invalid' }]) {
     await request(`/attendance/sessions/${training.id}`, 'command001', 'DELETE', body, 400);
   }
   await request('/attendance/sessions/not-a-uuid/deletion-preview', 'command001', 'GET', undefined, 400);
   await request('/attendance/sessions/not-a-uuid', 'command001', 'DELETE', deletionBody(preview), 400);
-  const task = await request('/attendance/sessions', 'command001', 'POST', { name: '任务删除保护', sessionType: 'TASK', taskSize:'SMALL',participantIds:[ids.reserve001],sessionDate: day(50),scheduledTime:'07:00', endTime: '08:00' });
-  await request(`/attendance/sessions/${task.id}/deletion-preview`, 'command001', 'GET', undefined, 400);
-  await removeTraining(task.id, preview, 'command001', 400);
   await db.query("UPDATE member_position_assignments SET ended_at=NOW() WHERE user_id=$1 AND semester_id=$2 AND position_code='SABER_BEARER' AND ended_at IS NULL", [ids.saber001, semesterId]);
   try { await removeTraining(training.id, preview, 'saber001', 403); }
   finally { await db.query("UPDATE member_position_assignments SET ended_at=NULL WHERE user_id=$1 AND semester_id=$2 AND position_code='SABER_BEARER'", [ids.saber001, semesterId]); }
   const result = await removeTraining(training.id, preview, 'saber001');
   assert.equal(result.deletedLeaves, 0); assert.equal(result.leaveRefundPoints, undefined);
   await removeTraining(training.id, preview, 'saber001', 404);
+});
+
+test('彻底抹除未封账任务清理发布名单、考勤和已读标记，保留同日旧版训练请假', async () => {
+  const training = await createTraining(13);
+  const leaveId = await createLeave(training.id);
+  await db.query('UPDATE leave_requests SET training_session_id=NULL WHERE id=$1', [leaveId]);
+  const task = await request('/attendance/sessions', 'command001', 'POST', {
+    name: '任务抹除隔离验收', sessionType: 'TASK', taskSize: 'SMALL', sessionDate: day(13),
+    participantIds: [ids.reserve001, ids.logistics001], scheduledTime: '07:00', endTime: '08:00',
+  });
+  const endpoint = `/attendance/sessions/${task.id}`;
+  const records = [{ userId: ids.reserve001, status: 'PRESENT' }, { userId: ids.logistics001, status: 'ABSENT' }];
+  await saveRecords(task.id, records, { closeSession: true });
+  const attendance = (await db.query('SELECT id FROM attendance_records WHERE session_id=$1', [task.id])).rows;
+  const marker = `attendance:${attendance[0].id}:recorded-PRESENT:test`;
+  await db.query('INSERT INTO notification_reads(user_id,item_key) VALUES($1,$2)', [ids.reserve001, marker]);
+  const preview = await deletionPreview(task.id);
+  assert.equal(preview.sessionType, 'TASK'); assert.equal(preview.taskSize, 'SMALL');
+  assert.equal(preview.participantCount, 2); assert.equal(preview.attendanceCount, 2); assert.equal(preview.leaveCount, 0);
+  assert.equal(preview.pendingReward, 1); assert.equal(preview.pendingDeduction, 1);
+  const limited = await deletionPreview(task.id, 'saber001');
+  assert.equal(limited.participantCount, 2);
+  assert.equal(limited.pendingReward, undefined); assert.equal(limited.pendingDeduction, undefined);
+  await request(`${endpoint}/deletion-preview`, 'reserve001', 'GET', undefined, 403);
+  await request(endpoint, 'reserve001', 'DELETE', deletionBody(preview), 403);
+  await request(endpoint, 'command001', 'DELETE', { ...deletionBody(preview), confirmation: '删除训练' }, 400);
+
+  await saveRecords(task.id, [{ ...records[0], notes: '已更新考勤备注' }]);
+  await request(endpoint, 'command001', 'DELETE', deletionBody(preview), 409);
+  const result = await request(endpoint, 'command001', 'DELETE', deletionBody(await deletionPreview(task.id)));
+  assert.equal(result.deletedParticipants, 2); assert.equal(result.deletedAttendance, 2);
+  await request(endpoint, 'command001', 'GET', undefined, 404);
+  await request(`${endpoint}/deletion-preview`, 'command001', 'GET', undefined, 404);
+  for (const table of ['training_session_participants', 'attendance_records']) {
+    assert.equal((await db.query(`SELECT 1 FROM ${table} WHERE session_id=$1`, [task.id])).rowCount, 0);
+  }
+  assert.equal((await db.query('SELECT 1 FROM notification_reads WHERE item_key=$1', [marker])).rowCount, 0);
+  assert.equal((await db.query('SELECT 1 FROM score_events WHERE source_id=ANY($1::uuid[])', [attendance.map((row) => row.id)])).rowCount, 0);
+  assert.equal((await db.query('SELECT 1 FROM leave_requests WHERE id=$1', [leaveId])).rowCount, 1);
+  const audit = (await db.query("SELECT details FROM audit_logs WHERE action='attendance.session.delete' AND entity_id=$1", [task.id])).rows;
+  assert.equal(audit.length, 1); assert.equal(audit[0].details.sessionType, 'TASK');
 });
 
 test('删除全部状态请假、销假及考勤，按原流水返分并保留其他训练和手工计分', async () => {
@@ -600,6 +639,10 @@ test('取消存档跨学期包含训练和任务，沿用考勤读取权限且�
   assert.ok(!(await request('/attendance/sessions')).some((row)=>[old,task].includes(row.id)));
   assert.ok(!(await request('/attendance/sessions/history')).some((row)=>[old,task].includes(row.id)));
   await request(`/attendance/sessions/${old}/deletion-preview`,'command001','GET',undefined,400);
+  const taskPreview = await deletionPreview(task);
+  assert.equal(taskPreview.taskSize, null); assert.equal(taskPreview.participantCount, 0);
+  await request(`/attendance/sessions/${task}`, 'command001', 'DELETE', deletionBody(taskPreview));
+  assert.ok(!(await request('/attendance/sessions/cancelled')).some((row) => row.id === task));
 });
 
 test('同日多场特殊训练与日常训练并存，独立请假、扣分、取消且不影响其他场次', async () => {
@@ -960,6 +1003,8 @@ test('任务关闭后仍可复核，封账后移入跨类型历史且查询不�
   assert.ok(archived.finalizedAt); assert.ok(archived.semesterName);
   const detail = await request(`/attendance/sessions/${task.id}`);
   assert.equal(detail.session.sessionType, 'TASK'); assert.equal(detail.members.length, 2);
+  await request(`/attendance/sessions/${task.id}/deletion-preview`, 'command001', 'GET', undefined, 400);
+  await request(`/attendance/sessions/${task.id}`, 'command001', 'DELETE', { revision: 'a'.repeat(64), confirmation: '删除任务' }, 400);
   assert.deepEqual(await snapshot(), beforeRead);
 });
 
@@ -1034,4 +1079,69 @@ test('历史未知结束时间不被推测，旧场次可在允许编辑时补�
     await assert.rejects(db.query('UPDATE training_sessions SET ends_at=$1 WHERE id=$2',[end,legacy.id]),error=>error.code==='23514');
   }
   await request('/attendance/sessions/'+legacy.id,'reserve001','PATCH',{endTime:'01:00'},403);
+});
+
+test('管理员调整自动处理等待时间后，已有训练按新期限关闭和封账', async () => {
+  const endpoint = '/attendance/automation-settings';
+  const initial = await request(endpoint, 'command001');
+  assert.equal(initial.closeAfterHours, 72);
+  assert.equal(initial.sealAfterHours, 168);
+  const update = (closeAfterHours, sealAfterHours, expectedRevision, status = 200) =>
+    request(endpoint, 'command001', 'PATCH', { closeAfterHours, sealAfterHours, expectedRevision }, status);
+  await request(endpoint, 'reserve001', 'PATCH', { closeAfterHours: 6, sealAfterHours: 12, expectedRevision: initial.revision }, 403);
+  await update(-1, 12, initial.revision, 400);
+
+  const runner = {
+    query: (...args) => db.query(...args),
+    transaction: async (handle) => {
+      const client = await db.connect();
+      try { await client.query('BEGIN'); const result = await handle(client); await client.query('COMMIT'); return result; }
+      catch (error) { await client.query('ROLLBACK'); throw error; }
+      finally { client.release(); }
+    },
+  };
+  const { TrainingLifecycleService } = require('../dist/training-lifecycle.service.js');
+  const { ScoringConfigService } = require('../dist/scoring-config.service.js');
+  const lifecycle = new TrainingLifecycleService(runner, new ScoringConfigService(runner));
+  const sessionDate = day(-2);
+  const endOfDay = Date.parse(`${day(-1)}T00:00:00+08:00`);
+  const make = async (name) => (await db.query(`INSERT INTO training_sessions
+    (semester_id,name,session_type,session_date,training_period,status,created_by)
+    VALUES ($1,$2,'TRAINING',$3,'WEEKDAY','OPEN',$4) RETURNING id`, [semesterId,name,sessionDate,ids.command001])).rows[0].id;
+  const ready = await make('自定义考勤时限');
+  const pending = await make('自定义时限等待审批');
+  const detail = async (id) => (await request(`/attendance/sessions/${id}`, 'command001')).session;
+  assert.equal(Date.parse((await detail(ready)).automaticCloseAt), endOfDay + 72 * 3600_000);
+  await lifecycle.runDue();
+  assert.equal((await detail(ready)).status, 'OPEN');
+
+  await db.query(`INSERT INTO leave_requests(user_id,semester_id,approver_id,leave_type,training_date,
+    training_period,reason,status,training_session_id) VALUES ($1,$2,$3,'PRIVATE',$4,'WEEKDAY','等待审批','PENDING',$5)`,
+  [ids.reserve001,semesterId,ids.command001,sessionDate,pending]);
+  try {
+    const first = await update(6,12,initial.revision);
+    assert.equal(Date.parse((await detail(ready)).automaticCloseAt), endOfDay + 6 * 3600_000);
+    await update(24,24,initial.revision,409);
+    await lifecycle.runDue();
+    assert.equal((await detail(ready)).status, 'CLOSED');
+    assert.equal((await detail(pending)).status, 'CLOSED');
+    const { rows: [timestamp] } = await db.query(`UPDATE training_sessions SET closed_at=NOW()-INTERVAL '3 hours'
+      WHERE id=ANY($1::uuid[]) RETURNING closed_at`, [[ready,pending]]);
+    assert.equal(Date.parse((await detail(ready)).automaticSealAt), timestamp.closed_at.getTime() + 12 * 3600_000);
+    await lifecycle.runDue();
+    assert.equal((await detail(ready)).finalizedAt, null);
+
+    await update(6,2,first.revision);
+    assert.equal(Date.parse((await detail(ready)).automaticSealAt), timestamp.closed_at.getTime() + 2 * 3600_000);
+    await lifecycle.runDue();
+    assert.ok((await detail(ready)).finalizedAt);
+    assert.equal((await detail(ready)).automaticSealAt, null);
+    assert.equal((await detail(pending)).finalizedAt, null);
+    await db.query("UPDATE leave_requests SET status='REJECTED' WHERE training_session_id=$1", [pending]);
+    await lifecycle.runDue();
+    assert.ok((await detail(pending)).finalizedAt);
+  } finally {
+    const current = await request(endpoint, 'command001');
+    await update(initial.closeAfterHours, initial.sealAfterHours, current.revision);
+  }
 });

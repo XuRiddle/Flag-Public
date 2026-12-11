@@ -1,3 +1,4 @@
+import { addLegacyTrainingReadPosition } from './member-organization';
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { compare, hash } from 'bcryptjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -6,6 +7,9 @@ import { AuthorizationService } from './authorization';
 import { DUMMY_PASSWORD_HASH, newPasswordPolicyError, nextFailedLoginState } from './auth-security';
 import { DatabaseService } from './database.service';
 import { organizationUnitLabel } from './organization-policy';
+import { assertDepartmentOperation, assertOrganizationSelectionDelegable, ensureTeamAdminAppointment, loadOrganizationDepartments, resolveOrganizationSelection, syncMemberDepartmentSelection, type DirectoryDepartment } from './organization-directory';
+import { OrganizationAccessService, assertGlobalCapability, isGlobalCapability } from './organization-access';
+import { isSystemDeveloper } from './system-access';
 import { REGISTRATION_CATEGORIES, registrationCategory, registrationCategoryLabels, registrationProfileError, registrationRevisionError, type RegistrationCategory } from './registration-policy';
 import type { ApprovedRegistrationProfileDto, RegistrationCredentialsDto, RegistrationListDto, RegistrationProfileDto, RegistrationSettingsDto, ReviewRegistrationDto, ReviseRegistrationDto, SubmitRegistrationDto } from './registration.dto';
 import type { AuthUser } from './types';
@@ -24,6 +28,7 @@ interface ApplicationRow {
   semester_id: string;
   member_type: RegistrationProfileDto['memberType'];
   duty_group: RegistrationProfileDto['dutyGroup'];
+  department_id?: string | null;
   grade_label: string | null;
   college: string | null;
   position_codes: RegistrationProfileDto['positionCodes'];
@@ -50,7 +55,7 @@ interface ApplicationRow {
 
 const publicProfile = (row: ApplicationRow) => ({
   ...personalInfoValues(row.personal_info),
-  displayName: row.display_name, memberType: row.member_type, dutyGroup: row.duty_group,
+  displayName: row.display_name, memberType: row.member_type, dutyGroup: row.duty_group, primaryDepartmentId: row.department_id ?? null,
   college: row.college, gradeLabel: row.grade_label, positionCodes: row.position_codes,
   organizationNote: row.organization_note, notes: row.notes,
 });
@@ -85,7 +90,7 @@ export class RegistrationService {
     };
   }
 
-  async adminContext() {
+  async adminContext(_actor?: AuthUser) {
     const options = await this.options();
     const [squadrons, squads] = await Promise.all([
       this.db.query<{ id: string; name: string }>("SELECT id, name FROM squadrons WHERE status = 'ACTIVE' ORDER BY entry_year DESC, name"),
@@ -98,6 +103,7 @@ export class RegistrationService {
   }
 
   async setSettings(actor: AuthUser, dto: RegistrationSettingsDto) {
+    assertGlobalCapability(actor,'member.manage');
     if (dto.isOpen === undefined && dto.allowedCategories === undefined) throw new BadRequestException('请提供注册开关或允许注册的账号类别');
     const allowedCategories = dto.allowedCategories === undefined ? null : REGISTRATION_CATEGORIES.filter((category) => dto.allowedCategories!.includes(category));
     const setting = await this.db.transaction(async (client) => {
@@ -147,10 +153,13 @@ export class RegistrationService {
   private async acceptingSemester(client: PoolClient, profile: RegistrationProfileDto) {
     const setting = await client.query<SettingsRow>('SELECT is_open, allowed_categories FROM registration_settings WHERE id = TRUE FOR SHARE');
     if (!setting.rows[0]?.is_open) throw new ForbiddenException('注册暂未开放，请联系管理员');
-    const category = registrationCategory(profile);
-    if (!setting.rows[0].allowed_categories.includes(category)) throw new ForbiddenException(`${registrationCategoryLabels[category]}账号注册暂未开放，请调整申报身份或联系管理员`);
     const semester = await client.query<{ id: string }>("SELECT id FROM semesters WHERE is_active = TRUE AND status = 'ACTIVE' FOR SHARE");
     if (!semester.rows[0]) throw new BadRequestException('当前没有开放注册的进行中学期');
+    const selection=await resolveOrganizationSelection(client,profile,{semesterId:semester.rows[0].id,preserveExisting:false});
+    profile.primaryDepartmentId=selection.primaryDepartmentId;profile.dutyGroup=selection.dutyGroup;profile.positionCodes=selection.positionCodes;
+    this.validateProfile(profile);
+    const category = registrationCategory(profile);
+    if (!setting.rows[0].allowed_categories.includes(category)) throw new ForbiddenException(`${registrationCategoryLabels[category]}账号注册暂未开放，请调整申报身份或联系管理员`);
     return semester.rows[0].id;
   }
 
@@ -171,10 +180,10 @@ export class RegistrationService {
         await this.assertNoAccount(client, dto.studentNo);
         const result = await client.query<ApplicationRow>(
           `INSERT INTO registration_applications(student_no, password_hash, display_name, semester_id,
-             member_type, duty_group, grade_label, position_codes, organization_note, notes, college, personal_info)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING *`,
+             member_type, duty_group, grade_label, position_codes, organization_note, notes, college, personal_info, department_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13) RETURNING *`,
           [dto.studentNo, passwordHash, dto.displayName, semesterId, dto.memberType, dto.dutyGroup ?? null,
-            dto.gradeLabel || null, dto.positionCodes, dto.organizationNote || null, dto.notes || null, dto.college, JSON.stringify(personalInfoValues(dto))],
+            dto.gradeLabel || null, dto.positionCodes, dto.organizationNote || null, dto.notes || null, dto.college, JSON.stringify(personalInfoValues(dto)),dto.primaryDepartmentId??null],
         );
         const row = result.rows[0];
         await this.audit(client, null, 'registration.submit', row.id, { studentNo: row.student_no, ...publicProfile(row) });
@@ -236,11 +245,11 @@ export class RegistrationService {
         `UPDATE registration_applications SET display_name=$2, member_type=$3, duty_group=$4, grade_label=$5,
            position_codes=$6, organization_note=$7, notes=$8, semester_id=$9, password_hash=$10,
            must_change_password=$11, college=$12, personal_info=personal_info || $13::jsonb, status='PENDING', revision=revision+1,
-           review_note=NULL, reviewed_by=NULL, reviewed_at=NULL, updated_at=NOW()
+           review_note=NULL, reviewed_by=NULL, reviewed_at=NULL, department_id=$14, updated_at=NOW()
          WHERE id=$1 RETURNING *`,
         [row.id, profile.displayName, profile.memberType, profile.dutyGroup ?? null, profile.gradeLabel || null,
           profile.positionCodes, profile.organizationNote || null, profile.notes || null, semesterId, passwordHash,
-          dto.newPassword ? false : row.must_change_password, profile.college, JSON.stringify(personalInfoValues(profile))],
+          dto.newPassword ? false : row.must_change_password, profile.college, JSON.stringify(personalInfoValues(profile)),profile.primaryDepartmentId??null],
       );
       await this.audit(client, null, 'registration.resubmit', row.id,
         { studentNo: row.student_no, previousStatus: row.status, before: publicProfile(row), after: publicProfile(result.rows[0]) });
@@ -248,7 +257,9 @@ export class RegistrationService {
     });
   }
 
-  async list(dto: RegistrationListDto) {
+  async list(dto: RegistrationListDto, actor: AuthUser) {
+    if(!actor)throw new ForbiddenException('请先核对管理权限');
+    const departmentScope=await this.readDepartmentScope(actor);
     const status = dto.status ?? 'PENDING';
     const search = dto.search || null;
     const [result, counts] = await Promise.all([
@@ -256,12 +267,25 @@ export class RegistrationService {
         `SELECT r.*, COUNT(*) OVER() AS total_count FROM registration_applications r
          WHERE ($1 = 'ALL' OR status = $1)
            AND ($2::text IS NULL OR student_no ILIKE '%' || $2 || '%' OR display_name ILIKE '%' || $2 || '%')
-         ORDER BY updated_at DESC, id LIMIT 30 OFFSET $3`, [status, search, (dto.page - 1) * 30],
+           AND ($4::uuid[] IS NULL OR r.department_id=ANY($4::uuid[]))
+         ORDER BY updated_at DESC, id LIMIT 30 OFFSET $3`, [status, search, (dto.page - 1) * 30,departmentScope],
       ),
-      this.db.query<{ status: string; count: string }>('SELECT status, COUNT(*) AS count FROM registration_applications GROUP BY status'),
+      this.db.query<{ status: string; count: string }>('SELECT status, COUNT(*) AS count FROM registration_applications WHERE ($1::uuid[] IS NULL OR department_id=ANY($1::uuid[])) GROUP BY status',[departmentScope]),
     ]);
     return { items: result.rows.map(applicationView), total: Number(result.rows[0]?.total_count ?? 0),
       counts: Object.fromEntries(counts.rows.map((row) => [row.status, Number(row.count)])) };
+  }
+
+  private async readDepartmentScope(actor:AuthUser):Promise<string[]|null>{
+    if(isGlobalCapability(actor,'member.read.managed')||isGlobalCapability(actor,'member.manage'))return null;
+    const departments=await loadOrganizationDepartments(this.db);
+    return departments.filter(department=>{
+      if(!department.isActive)return false;
+      for(const capability of ['member.read.managed','member.manage'] as const){
+        try{assertDepartmentOperation(actor,capability,department.id,departments);return true;}catch(error){if(!(error instanceof ForbiddenException))throw error;}
+      }
+      return false;
+    }).map(department=>department.id);
   }
 
   private async lockApplication(client: PoolClient, id: string, expectedRevision: number) {
@@ -278,7 +302,7 @@ export class RegistrationService {
     if (dto.decision === 'APPROVED') this.validateProfile(dto.profile, dto.profile.role);
     // 被收回部分能力的管理员不能通过此入口创建新的全权管理员。
     if (dto.decision === 'APPROVED' && dto.profile.role === 'admin'
-      && !(await this.authorization.hasFullAdministratorPermissions(actor))) {
+      && !isSystemDeveloper(actor) && !(await this.authorization.hasFullAdministratorPermissions(actor))) {
       throw new ForbiddenException('只有拥有完整管理权限的管理员可以批准管理员级账号');
     }
     try {
@@ -288,6 +312,8 @@ export class RegistrationService {
           : null;
         const row = await this.lockApplication(client, id, dto.expectedRevision);
         if (row.status !== 'PENDING') throw new ConflictException('申请不在待审核状态，请等待申请人重新提交');
+        const departments=await loadOrganizationDepartments(client);
+        assertDepartmentOperation(actor,'member.manage',row.department_id??departments.find(d=>d.legacyDutyGroup===row.duty_group)?.id??null,departments);
         let userId: string | null = null;
         let approvedProfile: Record<string, unknown> | null = null;
         if (dto.decision === 'APPROVED') {
@@ -296,8 +322,13 @@ export class RegistrationService {
           // DTO instances contain undefined optional properties; only explicit values override the application.
           const profile = { ...dto.profile, ...personalInfoValues(row.personal_info), ...personalInfoValues(dto.profile) };
           assertMeasurementFormats(profile, row.personal_info);
-          approvedProfile = await this.validateAssignments(client, semester.id, profile);
-          const orgUnit = organizationUnitLabel(profile.memberType, profile.dutyGroup ?? null, null);
+          const selection=await resolveOrganizationSelection(client,profile,{semesterId:semester.id,preserveExisting:false});
+          profile.primaryDepartmentId=selection.primaryDepartmentId;profile.dutyGroup=selection.dutyGroup;profile.positionCodes=selection.positionCodes;
+          this.validateProfile(profile,profile.role);
+          await assertOrganizationSelectionDelegable(client,actor,semester.id,selection,undefined,'member.manage');
+          if(selection.positionCodes.length)await assertOrganizationSelectionDelegable(client,actor,semester.id,selection,undefined,'organization.structure.manage');
+          approvedProfile = await this.validateAssignments(client, semester.id, profile,actor);
+          const orgUnit = selection.orgUnit;
           const inserted = await client.query<{ id: string }>(
             `INSERT INTO users(username, student_no, password_hash, display_name, role, member_type, grade_label,
                org_unit, notes, must_change_password, college)
@@ -312,12 +343,22 @@ export class RegistrationService {
              VALUES ($1,$2,$3,$4,$5,$6,$7)`,
             [semester.id, userId, profile.memberType, profile.gradeLabel || null, orgUnit, profile.dutyGroup ?? null, profile.role],
           );
+          await syncMemberDepartmentSelection(client,semester.id,userId,actor.id,selection);
+          await assertOrganizationSelectionDelegable(client,actor,semester.id,selection,userId,'member.manage');
+          if(profile.role==='admin')await ensureTeamAdminAppointment(client,userId,actor);
           if (profile.squadronId) await client.query('INSERT INTO squadron_memberships(squadron_id,user_id,assigned_by) VALUES ($1,$2,$3)', [profile.squadronId, userId, actor.id]);
           for (const position of profile.positionCodes) {
             await client.query('INSERT INTO member_position_assignments(semester_id,user_id,position_code,assigned_by) VALUES ($1,$2,$3,$4)', [semester.id, userId, position, actor.id]);
           }
+          if (dto.profile.primaryDepartmentId===undefined && !profile.positionCodes.length && profile.memberType==='formal' && profile.dutyGroup==='TRAINING') {
+            await addLegacyTrainingReadPosition(client,semester.id,userId,actor.id);
+          }
           if (profile.squadId) await client.query("INSERT INTO training_squad_memberships(semester_id,squad_id,user_id,source) VALUES ($1,$2,$3,'ADMIN')", [semester.id, profile.squadId, userId]);
           for (const squadId of profile.captainSquadIds) await client.query('INSERT INTO training_squad_captains(squad_id,user_id,assigned_by) VALUES ($1,$2,$3)', [squadId, userId, actor.id]);
+          for(const squadId of profile.captainSquadIds){
+            const allowed=(await client.query<{allowed:boolean}>("SELECT organization_squad_allows($1,'organization.squad.manage',$2,$3) AS allowed",[userId,squadId,semester.id])).rows[0];
+            if(!allowed?.allowed)throw new BadRequestException('所选职务权限不足以管理该分队，请调整职务或管理范围');
+          }
         }
         const result = await client.query<ApplicationRow>(
           `UPDATE registration_applications SET status=$2::varchar, review_note=$3, reviewed_by=$4, reviewed_at=NOW(),
@@ -336,9 +377,15 @@ export class RegistrationService {
     }
   }
 
-  private async validateAssignments(client: PoolClient, semesterId: string, profile: ApprovedRegistrationProfileDto) {
-    const captain = profile.positionCodes.some((code) => code === 'SQUAD_CAPTAIN' || code === 'SABER_BEARER');
-    if (!captain && profile.captainSquadIds.length) throw new BadRequestException('只有训练组分队长或刀手可以分配管理的分队');
+  private async validateAssignments(client: PoolClient, semesterId: string, profile: ApprovedRegistrationProfileDto, actor: AuthUser) {
+    const managerGrants=profile.positionCodes.length?(await client.query(`SELECT 1 FROM organization_position_grants WHERE position_code=ANY($1::varchar[]) AND capability_code='organization.squad.manage'`,[profile.positionCodes])).rows:[];
+    const captain=profile.role==='admin'||managerGrants.length>0;
+    if(profile.captainSquadIds.length&&profile.memberType!=='formal')throw new BadRequestException('管理训练分队的任命需要正式役身份');
+    if(profile.captainSquadIds.length&&!isGlobalCapability(actor,'organization.squad.manage')){
+      const managed=await new OrganizationAccessService(this.db).managedSquadIds(actor,'organization.squad.manage',semesterId,client);
+      if(managed!==null&&profile.captainSquadIds.some(id=>!managed.includes(id)))throw new ForbiddenException('所选分队超出本人的管理范围');
+    }
+    if (!captain && profile.captainSquadIds.length) throw new BadRequestException('所选职务未配置管理分队权限，不能任命分队管理关系');
     if (profile.squadId && !profile.memberType.startsWith('reserve')) throw new BadRequestException('只有预备役队员可以作为成员加入训练分队');
     let squadronName: string | null = null;
     if (profile.squadronId) {
@@ -362,6 +409,7 @@ export class RegistrationService {
   }
 
   async resetPassword(actor: AuthUser, id: string, expectedRevision: number) {
+    assertGlobalCapability(actor,'member.manage');
     const temporaryPassword = `Fg8@${randomBytes(9).toString('base64url')}`;
     const passwordHash = await hash(temporaryPassword, 12);
     await this.db.transaction(async (client) => {

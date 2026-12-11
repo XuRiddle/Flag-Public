@@ -221,7 +221,6 @@ onBeforeRouteUpdate(() => publishingBusy.value !== 'create');
   :global(.calendar-route .topbar > div:first-child) { flex: 1 1 auto; min-width: 0; }
   :global(.calendar-route .topbar h1) { white-space: nowrap; font-size: 20px; }
   :global(.calendar-route .topbar p) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  :global(html[data-theme] .calendar-route .topbar-actions) { flex: 0 0 148px; max-width: 148px; flex-wrap: wrap; gap: 6px; }
   .calendar-month-day { min-height: 60px; }
   .calendar-month-events .calendar-event { min-height: 22px; }
   .calendar-month-events .calendar-event strong { font-size: 11px; }

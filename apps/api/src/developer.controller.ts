@@ -1,11 +1,13 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
-import { AppAuthGuard, CurrentUser, RequireSystemDeveloper } from './auth';
+import { AppAuthGuard, CurrentUser, RequireDeveloperCapability } from './auth';
+import { DEVELOPER_SETTINGS_MANAGE } from './authorization';
 import { DatabaseService } from './database.service';
+import { isSystemDeveloper } from './system-access';
 import type { AuthUser } from './types';
 
 @Controller('developer')
 @UseGuards(AppAuthGuard)
-@RequireSystemDeveloper()
+@RequireDeveloperCapability(DEVELOPER_SETTINGS_MANAGE)
 export class DeveloperController {
   constructor(private readonly db: DatabaseService) {}
 
@@ -19,7 +21,7 @@ export class DeveloperController {
           AND ts.session_date BETWEEN s.starts_on AND s.ends_on
           AND ts.session_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date`),
     ]);
-    return { title: '平台开发者', systemAccessLevel: user.systemAccessLevel, service: 'flag-guard-api', status: 'ok',
+    return { title: isSystemDeveloper(user) ? '平台开发者' : '开发者设置', systemAccessLevel: user.systemAccessLevel, service: 'flag-guard-api', status: 'ok',
       serverTime: new Date().toISOString(), semester: semester.rows[0] ?? null, migrations: migration.rows[0],
       upcomingSessions: schedule.rows[0].count, capabilityCount: user.capabilities.length };
   }

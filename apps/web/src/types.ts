@@ -1,6 +1,6 @@
 export type UserRole = 'member' | 'leader' | 'admin' | 'observer';
 export type UiTheme = 'crimson-documentary' | 'dawn-formation' | 'minimal';
-export type UiColorMode = 'light' | 'dark';
+export type UiColorMode = 'light' | 'dark' | 'auto' | 'system';
 export type MemberType =
   | 'reserve_first'
   | 'reserve_second'
@@ -9,6 +9,11 @@ export type MemberType =
   | 'retired';
 
 export interface User {
+  accountRole?: UserRole;
+  globalCapabilities?: string[];
+  capabilityOverrides?: { capabilityCode: string; effect: 'ALLOW' | 'DENY' }[];
+  organizationPositions?: { code: string; name: string; departmentId: string; departmentName: string }[];
+  organizationDepartments?: { id: string; name: string; parentId: string | null }[];
   id: string;
   username: string;
   displayName: string;

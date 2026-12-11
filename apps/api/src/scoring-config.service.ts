@@ -6,6 +6,7 @@ import { CURRENT_POLICY_VERSION } from './scoring-policy';
 import { defaultVolunteerPolicy, validateVolunteerPolicy, type VolunteerPolicy } from './volunteer-policy';
 import { defaultTrainingInfo } from './training-policy';
 import { defaultTaskRewards } from './task-policy';
+import { awardSpecialTrainingAttendance } from './special-training-reward';
 
 @Injectable()
 export class ScoringConfigService {
@@ -19,7 +20,8 @@ export class ScoringConfigService {
     const saved = (await runner.query<{ version: string; config: VolunteerPolicy }>(
       'SELECT version,config FROM semester_scoring_policies WHERE semester_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1', [semesterId])).rows[0];
     const config = saved ? { ...saved.config, trainingDefaults: saved.config.trainingDefaults ?? defaultTrainingInfo(),
-      taskRewards: saved.config.taskRewards ?? defaultTaskRewards() } : defaultVolunteerPolicy(semester.baseHours);
+      taskRewards: saved.config.taskRewards ?? defaultTaskRewards(),
+      specialTrainingReward: saved.config.specialTrainingReward ?? null } : defaultVolunteerPolicy(semester.baseHours);
     return { semester, version: saved?.version ?? CURRENT_POLICY_VERSION, config };
   }
 
@@ -49,13 +51,20 @@ export class ScoringConfigService {
       if (previous.version !== expectedVersion) throw new ConflictException('配置已被其他主席团成员修改，请刷新后再保存');
       let config: VolunteerPolicy;
       const candidate = value && typeof value === 'object' && !Array.isArray(value)
-        ? { trainingDefaults: previous.config.trainingDefaults, taskRewards: previous.config.taskRewards, ...value } : value;
+        ? { trainingDefaults: previous.config.trainingDefaults, taskRewards: previous.config.taskRewards,
+          specialTrainingReward: previous.config.specialTrainingReward, ...value } : value;
       try { config = validateVolunteerPolicy(candidate); } catch (error) { throw new BadRequestException((error as Error).message); }
       const version = await this.insert(client, semesterId, config, actorId);
       await client.query('UPDATE semesters SET base_volunteer_hours=$2 WHERE id=$1', [semesterId, config.fullHours]);
+      const awardedSpecialAttendances = await awardSpecialTrainingAttendance(client, {
+        semesterId, actorId, points: config.specialTrainingReward, version,
+      });
       await client.query(`INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details)
-        VALUES ($1,'scoring.policy.update','semester',$2,$3::jsonb)`, [actorId, semesterId, JSON.stringify({ previousVersion: previous.version, version, config })]);
-      return { version, message: '配置已生效；已登记的分值和已封账结果保留原记录' };
+        VALUES ($1,'scoring.policy.update','semester',$2,$3::jsonb)`, [actorId, semesterId, JSON.stringify({
+          previousVersion: previous.version, version, config, awardedSpecialAttendances,
+        })]);
+      return { version, message: awardedSpecialAttendances
+        ? `配置已生效，已为 ${awardedSpecialAttendances} 条特殊训练正常出勤补记加分` : '志愿时长配置已生效' };
     });
   }
 

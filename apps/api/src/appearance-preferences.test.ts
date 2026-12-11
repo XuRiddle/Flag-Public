@@ -47,7 +47,7 @@ test('只更新日夜模式时保留皮肤', async () => {
 test('三种皮肤分别接受白昼与暗夜组合', async () => {
   const f = fixture();
   for (const uiTheme of ['crimson-documentary', 'dawn-formation', 'minimal'] as const) {
-    for (const uiColorMode of ['light', 'dark'] as const) {
+    for (const uiColorMode of ['light', 'dark', 'auto', 'system'] as const) {
       const result = await f.service.updatePreferences(actor(), { uiTheme, uiColorMode });
       assert.equal(result.uiTheme, uiTheme); assert.equal(result.uiColorMode, uiColorMode);
     }
@@ -55,7 +55,7 @@ test('三种皮肤分别接受白昼与暗夜组合', async () => {
 });
 test('空请求、未知值和 null 均拒绝且不写入', async () => {
   const f = fixture();
-  for (const body of [{}, { uiTheme: 'unknown' }, { uiColorMode: 'system' }, { uiTheme: null }, { uiColorMode: null }]) {
+  for (const body of [{}, { uiTheme: 'unknown' }, { uiColorMode: 'solar' }, { uiTheme: null }, { uiColorMode: null }]) {
     await assert.rejects(f.service.updatePreferences(actor(), body as UpdatePreferencesDto));
   }
   assert.equal(f.audits.length, 0); assert.equal(f.users.get('a')?.ui_theme, 'dawn-formation');

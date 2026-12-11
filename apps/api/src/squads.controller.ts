@@ -95,10 +95,8 @@ export class SquadsController {
          LEFT JOIN squadrons captain_sq ON captain_sq.id = captain_sqm.squadron_id
          LEFT JOIN training_squad_memberships tsm ON tsm.squad_id = ts.id
          WHERE ts.semester_id = $1
-           AND ($2::boolean OR EXISTS (
-             SELECT 1 FROM eligible_training_squad_captains own
-             WHERE own.squad_id = ts.id AND own.user_id = $3 AND own.ended_at IS NULL
-           ))
+           AND ($2::boolean OR organization_squad_allows($3,'organization.squad.read.managed',ts.id,ts.semester_id)
+             OR organization_squad_allows($3,'organization.squad.manage',ts.id,ts.semester_id))
          GROUP BY ts.id, sq.id
          ORDER BY CASE ts.status WHEN 'ACTIVE' THEN 0 ELSE 1 END, ts.created_at, ts.name`,
         [semester.id, canConfigure || canReadTeam(user), user.id],
@@ -208,10 +206,7 @@ export class SquadsController {
         const squadResult = await client.query<{ id: string }>(
           `SELECT ts.id FROM training_squads ts
            WHERE ts.id = $1 AND ts.semester_id = $2
-             AND ($3::boolean OR EXISTS (
-               SELECT 1 FROM eligible_training_squad_captains own
-               WHERE own.squad_id = ts.id AND own.user_id = $4 AND own.ended_at IS NULL
-             ))
+             AND ($3::boolean OR organization_squad_allows($4,'organization.squad.manage',ts.id,ts.semester_id))
            FOR UPDATE`,
           [id, semesterId, canConfigure, actor.id],
         );
@@ -270,7 +265,7 @@ export class SquadsController {
     const semester = await client.query<{ id: string }>(
       `SELECT id FROM semesters
        WHERE is_active = TRUE AND status IN ('ACTIVE', 'REVIEW')
-       LIMIT 1`,
+       LIMIT 1 FOR SHARE`,
     );
     if (!semester.rows[0]) throw new BadRequestException('当前没有可维护分队的学期');
     return semester.rows[0].id;

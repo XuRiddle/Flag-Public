@@ -32,6 +32,7 @@ test('普通队员优先显示个人流程，预备役额外显示我的分队',
   assert.equal(normal.kind, 'member');
   assert.deepEqual(dailyIds(normal), ['leave', 'uniform-apply']);
   assert.deepEqual(ids(normal), ['loans', 'score']);
+  assert.equal(normal.personalActions.find((item) => item.id === 'score').to, '/scoring?tab=attendance');
   assert.ok(!ids(normal).some((id) => ['attendance', 'uniform-review', 'stock', 'squads'].includes(id)));
   assert.ok(ids(buildWorkbench(user(['organization.squad.join'], { memberType: 'reserve_first' }))).includes('my-squad'));
 });
@@ -51,14 +52,14 @@ test('刀手独立保留日常事务，并增加排期、考勤和审批按钮�
 
 test('刀手拥有志愿计分查看权限后，工作台的个人考勤仍直达个人记录', () => {
   const profile = buildWorkbench(user(['leave.review.formal', 'score.workspace.read']));
-  assert.equal(profile.personalActions.find((item) => item.id === 'score').to, '/my-attendance');
-  assert.equal(profile.actions.find((item) => item.id === 'team-score').to, '/my-attendance');
+  assert.equal(profile.personalActions.find((item) => item.id === 'score').to, '/scoring?tab=attendance');
+  assert.equal(profile.actions.find((item) => item.id === 'team-score').to, '/scoring?tab=attendance');
 });
 
-test('分队长的个人考勤快捷入口与分队计分页面分开', () => {
+test('分队长从主页快捷入口直接打开志愿计分的我的考勤页签', () => {
   const profile = buildWorkbench(user(['organization.squad.manage', 'organization.squad.read.managed', 'score.workspace.read.squad']));
-  assert.equal(profile.personalActions.find((item) => item.id === 'score').to, '/my-attendance');
-  assert.equal(profile.actions.find((item) => item.id === 'team-score').to, '/my-attendance');
+  assert.equal(profile.personalActions.find((item) => item.id === 'score').to, '/scoring?tab=attendance');
+  assert.equal(profile.actions.find((item) => item.id === 'team-score').to, '/scoring?tab=attendance');
 });
 
 test('分队长仅显示已有管理功能，不开放训练或新建分队', () => {
@@ -67,6 +68,14 @@ test('分队长仅显示已有管理功能，不开放训练或新建分队', ()
   assert.ok(ids(profile).includes('leave-review'));
   assert.ok(ids(profile).includes('squads'));
   assert.ok(!ids(profile).some((id) => ['schedule', 'attendance', 'organization'].includes(id)));
+});
+
+test('有分队考勤权限时主页提供两个考勤入口，排期仍需要场次管理权限', () => {
+  const profile = buildWorkbench(user(['organization.squad.manage', 'organization.squad.read.managed', 'attendance.records.manage.squad']));
+  assert.equal(profile.kind, 'squad');
+  assert.equal(profile.actions.find(item => item.id === 'attendance').to, '/training-attendance');
+  assert.equal(profile.actions.find(item => item.id === 'task-attendance').to, '/task-attendance');
+  assert.ok(!ids(profile).some(id => ['schedule', 'schedule-task'].includes(id)));
 });
 
 test('后勤组员可审批但不维护库存，只有组长显示库存维护与礼服出库', () => {

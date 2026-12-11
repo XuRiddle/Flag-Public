@@ -12,9 +12,11 @@
       try {
         const skin = localStorage.getItem('flag-guard-ui-theme');
         const mode = localStorage.getItem('flag-guard-ui-color-mode');
+        const dark = mode === 'dark' || (mode === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+          || (mode === 'auto' && localStorage.getItem('flag-guard-ui-color-mode-resolved') === 'dark');
         if (['crimson-documentary', 'dawn-formation', 'minimal'].includes(skin)) document.documentElement.dataset.theme = skin;
-        document.documentElement.dataset.colorMode = mode === 'dark' ? 'dark' : 'light';
-        document.documentElement.style.colorScheme = mode === 'dark' ? 'dark' : 'light';
+        document.documentElement.dataset.colorMode = dark ? 'dark' : 'light';
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
       } catch { /* Storage may be disabled; the normal light appearance remains usable. */ }
     </script>
   </head>

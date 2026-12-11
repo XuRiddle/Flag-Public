@@ -8,6 +8,7 @@ import { maskEmail, notificationMailConfig, REMINDER_COOLDOWN_HOURS, type Remind
 import type { AuthUser } from './types';
 import type { SessionReminderSummary } from './session-notification-audience';
 import { notificationMailContent, notificationMailSenderName, notificationRecipientPath, sessionReminderKey } from './notification-mail-content';
+import { checkNotificationImageSizes, MAX_NOTIFICATION_IMAGES, MAX_NOTIFICATION_IMAGE_MIB, type DraftNotificationImage, type NotificationImage, type NotificationImageLimits, type NotificationImageSummary } from './notification-images';
 import { personalAttendancePath } from './scoring-access';
 
 export interface NotificationDraft {
@@ -17,6 +18,8 @@ export interface NotificationDraft {
 }
 export interface SubmitNotification extends NotificationDraft { requestId: string; previewHash: string }
 export interface NotificationTemplate { name: string; title: string; body: string }
+interface NotificationImageSettings extends NotificationImageLimits { revision: number }
+const imageSettingsColumns = 'max_image_mib AS "maxImageMiB",max_total_mib AS "maxTotalMiB",revision';
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 // Only fixed table/key names from the queries below enter this SQL fragment.
 const reminderItemsSql = (table: string, key: string, owner: string, outstanding = false) => `(
@@ -54,8 +57,35 @@ export class TeamNotificationsService {
     return { semester, canCompose: members.length > 0,
       canNotifySessions: actor.capabilities.includes('attendance.manage') && all.some((m) => m.id === actor.id),
       mailEnabled: mail.enabled, from: mail.from,
+      imageLimits: await this.imageSettings(),
       dailyLimit: mail.dailyLimit, cooldownHours: REMINDER_COOLDOWN_HOURS,
       members: members.map(({ email, role: _role, ...member }) => ({ ...member, email: maskEmail(email), hasEmail: Boolean(usableEmail(email)) })), groups };
+  }
+
+  async imageSettings(db: Pick<DatabaseService, 'query'> = this.db, lock = false) {
+    const { rows: [settings] } = await db.query<NotificationImageSettings>(
+      `SELECT ${imageSettingsColumns} FROM notification_image_settings WHERE id = TRUE${lock ? ' FOR SHARE' : ''}`,
+    );
+    if (!settings) throw new ServiceUnavailableException('邮件图片限制暂时不可用');
+    return { ...settings, maxConfigurableMiB: MAX_NOTIFICATION_IMAGE_MIB };
+  }
+
+  async saveImageSettings(actor: AuthUser, { maxImageMiB, maxTotalMiB, expectedRevision }: NotificationImageLimits & { expectedRevision: number }) {
+    if (maxImageMiB > maxTotalMiB) throw new BadRequestException('单张图片上限不能超过每封邮件的图片总上限。');
+    return this.db.transaction(async (db) => {
+      const { rows: [saved] } = await db.query<NotificationImageSettings>(
+        `UPDATE notification_image_settings SET max_image_mib = $1, max_total_mib = $2, revision = revision + 1
+         WHERE id = TRUE AND revision = $3 RETURNING ${imageSettingsColumns}`,
+        [maxImageMiB, maxTotalMiB, expectedRevision],
+      );
+      if (!saved) throw new ConflictException('邮件图片限制已被其他操作修改，请重新读取后保存。');
+      await db.query(
+        `INSERT INTO audit_logs(actor_id,action,entity_type,details)
+         VALUES($1,'notification.image_settings.update','notification_image_settings',$2::jsonb)`,
+        [actor.id, JSON.stringify({ maxImageMiB, maxTotalMiB })],
+      );
+      return { ...saved, maxConfigurableMiB: MAX_NOTIFICATION_IMAGE_MIB, message: '邮件图片限制已保存。' };
+    });
   }
 
   async remindable(actor: AuthUser, sessionId?: string) {
@@ -128,25 +158,27 @@ export class TeamNotificationsService {
     return { message: '个人模板已删除' };
   }
 
-  private normalize(draft: NotificationDraft) {
+  private normalize(draft: NotificationDraft, images: DraftNotificationImage[]) {
     if (Boolean(draft.sourceType) !== Boolean(draft.sourceId)) throw new BadRequestException('催办事项类型与编号必须同时提供');
     if (draft.sourceType && draft.recipientIds?.length) throw new BadRequestException('催办收件人由当前负责人自动确定');
     const title = draft.title?.trim() ?? '';
     const body = draft.body?.trim() ?? '';
     const customTitle = draft.customTitle?.trim();
     const supplement = draft.supplement?.trim();
-    if (!draft.sourceType && (!title || !body)) throw new BadRequestException('请填写通知标题和正文');
+    if (!draft.sourceType && !title) throw new BadRequestException('请填写通知标题');
+    if (!draft.sourceType && !body && !images.length) throw new BadRequestException('请填写通知正文或添加图片');
     const dueAt = draft.dueAt ? new Date(draft.dueAt).toISOString() : null;
     return { title, body, dueAt, urgent: false, email: true,
       sourceType: draft.sourceType ?? null, sourceId: draft.sourceId ?? null, recipientIds: [...new Set(draft.recipientIds ?? [])].sort(),
       ...(draft.sourceType && customTitle ? { customTitle } : {}),
       ...(draft.sourceType && supplement ? { supplement } : {}),
+      ...(images.length ? { images: images.map(({ filename, contentType, sha256 }) => ({ filename, contentType, sha256 })) } : {}),
     };
   }
 
-  private async prepare(actor: AuthUser, draft: NotificationDraft, db: Pick<DatabaseService, 'query'> = this.db) {
+  private async prepare(actor: AuthUser, draft: NotificationDraft, images: DraftNotificationImage[], db: Pick<DatabaseService, 'query'> = this.db) {
     if (actor.role === 'observer') throw new ForbiddenException('参观者不能发送通知');
-    const normalized = this.normalize(draft);
+    const normalized = this.normalize(draft, images);
     const semester = await this.semester(db);
     const all = await activeNotificationMembers(db, semester.id);
     if (!all.some((m) => m.id === actor.id)) throw new ForbiddenException('发送人不属于当前有效队员');
@@ -196,8 +228,9 @@ export class TeamNotificationsService {
     return { normalized, semester, targets, title, body, previewHash, cooling, sessionSummary, reminderKey };
   }
 
-  async preview(actor: AuthUser, draft: NotificationDraft) {
-    const p = await this.prepare(actor, draft);
+  async preview(actor: AuthUser, draft: NotificationDraft, images: DraftNotificationImage[] = []) {
+    if (images.length) checkNotificationImageSizes(images, await this.imageSettings());
+    const p = await this.prepare(actor, draft, images);
     const mail = notificationMailConfig();
     const recipient = p.targets.find((member) => usableEmail(member.email))!;
     const capabilities = draft.sourceType === 'SESSION' ? await this.auth.getGlobalCapabilities(recipient.id, recipient.role) : [];
@@ -206,6 +239,7 @@ export class TeamNotificationsService {
       recipientPath: notificationRecipientPath(draft.sourceType ?? null, draft.sourceId ?? null,
         capabilities.includes('attendance.read.managed'), personalAttendancePath({ role: recipient.role, capabilities })) });
     return { previewHash: p.previewHash, title: p.title, body: p.body, dueAt: p.normalized.dueAt,
+      images: images.map(({ position, filename, contentType, content }): NotificationImageSummary => ({ position, filename, contentType, size: content.length })),
       urgent: false, email: true, coolingUntil: p.cooling, semester: p.semester,
       emailPreview: { ...content, fromName: notificationMailSenderName, fromAddress: mail.from,
         recipientName: recipient.displayName, personalizedLinks: draft.sourceType === 'SESSION' },
@@ -213,8 +247,8 @@ export class TeamNotificationsService {
       recipients: p.targets.map((m) => ({ id: m.id, displayName: m.displayName, email: maskEmail(m.email), hasEmail: Boolean(usableEmail(m.email)) })) };
   }
 
-  async send(actor: AuthUser, dto: SubmitNotification) {
-    const payloadHash = digest(this.normalize(dto));
+  async send(actor: AuthUser, dto: SubmitNotification, images: DraftNotificationImage[] = []) {
+    const payloadHash = digest(this.normalize(dto, images));
     return this.db.transaction(async (db) => {
       await db.query("SELECT pg_advisory_xact_lock(hashtext('team-notification-sender'),hashtext($1))", [actor.id]);
       const existing = (await db.query<{ id: string; payload_hash: string }>(
@@ -224,12 +258,13 @@ export class TeamNotificationsService {
         if (existing.payload_hash !== payloadHash) throw new ConflictException('此发送编号已用于不同内容，请重新预览');
         return { id: existing.id, duplicate: true, message: '已恢复先前的发送记录，没有重复发送' };
       }
+      if (images.length) checkNotificationImageSizes(images, await this.imageSettings(db, true));
       if (dto.sourceId) await db.query("SELECT pg_advisory_xact_lock(hashtext('team-notification-source'),hashtext($1))", [dto.sourceId]);
       // Lock the semester before reading scope so a transition cannot interleave
       // notification creation with switching the active roster.
       await db.query("SELECT id FROM semesters WHERE is_active=TRUE FOR SHARE");
-      const p = await this.prepare(actor, dto, db);
-      if (p.previewHash !== dto.previewHash) throw new ConflictException('收件人、邮箱或事项状态已变化，请重新预览后发送');
+      const p = await this.prepare(actor, dto, images, db);
+      if (p.previewHash !== dto.previewHash) throw new ConflictException('邮件内容、收件人或事项状态已变化，请重新预览后发送');
       if (p.cooling) throw new ConflictException('该事项的收件人已在 24 小时内收到催办，请稍后再试');
       const rate = (await db.query<{ count: number; repeated: boolean }>(
         `SELECT COUNT(*)::int AS count,COALESCE(BOOL_OR(payload_hash=$2 AND created_at>NOW()-INTERVAL '10 minutes'
@@ -244,6 +279,10 @@ export class TeamNotificationsService {
         [p.semester.id, actor.id, dto.requestId, payloadHash, p.title, p.body, false, p.normalized.dueAt,
           dto.sourceType ?? null, dto.sourceId ?? null, true, p.reminderKey],
       )).rows[0];
+      for (const { position, filename, contentType, content } of images) {
+        await db.query(`INSERT INTO notification_images(notification_id,position,filename,content_type,content)
+          VALUES($1,$2,$3,$4,$5)`, [id, position, filename, contentType, content]);
+      }
       for (const member of p.targets) {
         const email = usableEmail(member.email);
         await db.query(`INSERT INTO team_notification_recipients(notification_id,user_id,email_address,email_status,email_reason)
@@ -289,7 +328,24 @@ export class TeamNotificationsService {
        FROM team_notification_recipients r JOIN users u ON u.id=r.user_id WHERE r.notification_id=$1
         AND ($2::boolean OR r.user_id=$3) ORDER BY u.display_name,u.id`, [id, isSender, actor.id],
     )).rows.map((r) => ({ ...r, email: maskEmail(r.email) }));
-    return { ...notification, isSender, recipients };
+    const images = (await this.db.query<NotificationImageSummary>(
+      `SELECT position,filename,content_type AS "contentType",octet_length(content) AS size
+       FROM notification_images WHERE notification_id=$1 ORDER BY position`, [id],
+    )).rows;
+    return { ...notification, isSender, recipients, images };
+  }
+
+  async image(actor: AuthUser, id: string, position: number) {
+    if (actor.role === 'observer' || position < 1 || position > MAX_NOTIFICATION_IMAGES) {
+      throw new NotFoundException('图片不存在或无权查看');
+    }
+    const image = (await this.db.query<Pick<NotificationImage, 'content' | 'contentType'>>(
+      `SELECT i.content,i.content_type AS "contentType" FROM notification_images i
+       JOIN team_notifications n ON n.id=i.notification_id
+       WHERE i.notification_id=$1 AND i.position=$2 AND n.sender_id=$3`, [id, position, actor.id],
+    )).rows[0];
+    if (!image) throw new NotFoundException('图片不存在或无权查看');
+    return image;
   }
 
   async acknowledge(actor: AuthUser, id: string) {

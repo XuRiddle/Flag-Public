@@ -25,22 +25,22 @@ export interface TutorialStep {
 
 const catalog: Record<TutorialModuleCode, Omit<TutorialStep, 'moduleCode'>[]> = {
   BASICS: [
-    { route: '/', selector: '[data-tutorial="dashboard-overview"]', title: '这是你的工作台', description: '队员在这里查看本学期出勤、请假和未归还物资，主席团可查看计分与时长，参观者可浏览队伍建设总览及训练、组织、物资和学期回顾。' },
+    { route: '/', selector: '[data-tutorial="dashboard-overview"]', title: '这是你的主页', description: '队员在这里查看本学期出勤、请假和未归还物资，主席团可查看计分与时长，参观者可浏览队伍建设总览及训练、组织、物资和学期回顾。' },
     { route: '/', selector: '[data-tutorial="nav-inbox"]', title: '先看消息与待办', description: '需要你审批、归还或确认的事项会统一出现在这里；红色数字表示尚未阅读的消息。' },
     { route: '/', selector: '[data-tutorial="tutorial-restart"]', title: '按需打开新手教程', description: '新账号登录后不会自动开始教程。需要学习或复习时，点击电脑左下角或手机页面顶部的“新手教程”，按当前岗位权限查看指引。' },
   ],
   SELF_SERVICE: [
-    { route: '/account', selector: '[data-tutorial="personal-measurements"]', title: '完善你的基础信息', description: '身份与住宿、身体尺寸、服装与鞋码全部选填。宿舍写明门牌号，政治面貌选择选项，民族按本人信息填写；身体尺寸使用厘米，体重使用千克，最多一位小数，袖长不分左右。衣服尺码同时显示身高与字母参考，鞋码使用欧码。基础信息与书院均可本人直接保存，无需审批。' },
+    { route: '/account', selector: '[data-tutorial="personal-measurements"]', title: '完善你的基础信息', description: '身份与住宿、身体尺寸、服装与鞋码全部选填。宿舍写明门牌号，政治面貌选择选项，民族按本人信息填写；身体尺寸使用厘米，体重使用千克，最多一位小数，袖长不分左右。衣服尺码同时显示身高与字母参考，鞋码使用欧码。基础信息可本人保存，选中书院后自动保存，两者均无需审批。' },
     { route: '/', selector: '[data-tutorial="dashboard-leave"]', title: '在线请假与补交', description: '从常规训练请假或备赛训练请假分别选择本人名单内已发布且仍开放的场次。训练开始后或日期已过仍可补交，关闭、封账或取消后停止提交。预备役无需先加入分队：常规训练已入分队交给分队长，未入分队交给刀手；备赛请假与销假均由主席团级别账号审批。暂缺有效审批人也可先提交等待处理。' },
     { route: '/', selector: '[data-tutorial="dashboard-asset-request"]', title: '按资格申请借用物资', description: '普通申请限礼服，有效特殊授权内可申请其他可借物资。归还日期默认不设置，也不自动催还；勾选设置日期后默认填入 30 天后，可调整。借用后可自行提交归还申请。' },
     { route: '/asset-return', selector: '[data-tutorial="asset-return-panel"]', title: '从物资归还办理自主归还', description: '物资汇总用于查库存，物资借用用于申请与查询审批进度。领取后的物资在物资归还中查看，点击“申请归还”提交数量；全部归还后可在“归还历史”查询。' },
-    { route: '/', selector: '[data-tutorial="nav-scoring"]', title: '查看本人任务安排与考勤', description: '我的考勤显示本人所属备赛小组和已登记记录。“我的任务安排”列出本人未封账任务的类别、日期、集合时间、地点和说明；只有发布时被勾选的队员进入本场任务名单。任务不使用训练请假流程，已取消场次不计入统计。' },
+    { route: '/', selector: '[data-tutorial="nav-scoring"]', title: '查看本人任务安排与考勤', description: '在“志愿计分”中选择“我的考勤”，查看本人所属备赛小组和已登记记录。“我的任务安排”列出本人未封账任务的类别、日期、集合时间、地点和说明；只有发布时被勾选的队员进入本场任务名单。任务不使用训练请假流程，已取消场次不计入统计。' },
   ],
   SQUAD_MEMBER: [
-    { route: '/', selector: '[data-tutorial="nav-squads"]', title: '进入“我的分队”', description: '预备役仍可主动申请入队及提交退队申请。队长直接配置后立即入队，无论原申请目标是否相同，待处理入队申请都会结束；同一学期只能保留一个有效分队。' },
+    { route: '/', selector: '[data-tutorial="nav-team-management"]', title: '从队伍管理进入我的分队', description: '在“我的分队”可申请入队或退队。队长直接配置后立即入队，待处理入队申请会一并结束。同一学期只能保留一个有效分队。' },
   ],
   SQUAD_CAPTAIN: [
-    { route: '/', selector: '[data-tutorial="nav-squads"]', title: '直接配置分队成员', description: '点击“添加预备役”，搜索并直接拉人入队，无需确认；已有分队的队员可直接调整到目标分队。分队长只配置本人分队，刀手和主席团可配置全队分队。仍可审批入队、退队申请并查看队员状态。' },
+    { route: '/', selector: '[data-tutorial="nav-team-management"]', title: '直接配置分队成员', description: '在“队伍管理 → 分队管理”点“添加预备役”，可把有权限管理的队员加入目标分队。分队长管理本人分队，刀手和主席团可配置全队分队。入队、退队申请和队员状态也在这里查看。' },
     { route: '/squads', selector: '[data-tutorial="squad-directory"]', title: '分队范围自动隔离', description: '普通分队长只看到本人带领的分队；多名并列分队长拥有相同的分队管理地位。' },
   ],
   LEAVE_APPROVAL: [
@@ -49,11 +49,11 @@ const catalog: Record<TutorialModuleCode, Omit<TutorialStep, 'moduleCode'>[]> = 
   ],
   TRAINING_MANAGEMENT: [
     { route: '/', selector: '[data-tutorial="nav-calendar"]', title: '在日程中心发布训练和任务', description: '日程中心有“新建训练”和“新建任务”两个入口。发布后的出勤分别从“训练考勤”和“任务考勤”核对。' },
-    { route: '/', selector: '[data-tutorial="nav-training-groups"]', title: '在组织中统一管理备赛小组', description: '备赛小组页面支持搜索、按状态筛选、选人和归档恢复。归档后可封存或删除，点击后有 3 秒灰色撤销按钮，倒计时结束生效；封存后只读且不可删除，删除退出目录并保留已发布训练历史。' },
+    { route: '/', selector: '[data-tutorial="nav-team-management"]', title: '从队伍管理进入备赛小组', description: '在“备赛小组”可以搜索、按状态筛选、调整成员及归档恢复。归档后可封存或删除，按钮提供 3 秒撤销时间。封存后只读，删除小组时保留已发布训练历史。' },
     { route: '/training-groups', selector: '[data-tutorial="training-group-overview"]', title: '查看小组与成员，再发布训练', description: '使用中小组的队员人数会去重。支持跨中队、跨组别选人，队员可加入多个小组。卡片的“发布特殊训练”会打开日程中心的新建窗口并预选该小组。小组调整用于新场次，已有未开始场次仍在训练考勤中先预览再调整。' },
     { route: '/calendar', selector: '[data-tutorial="calendar-new-publication"]', title: '按类型填写和预览', description: '“新建训练”默认批量，也可选择单日。“新建任务”单独设置任务类型和人员。点击时间格可先选训练或任务，再带入该时段。确认发布前，请预览名单和冲突。' },
     { route: '/task-attendance', selector: '.session-layout', title: '完整登记任务名单后封账', description: '默认大任务正常出任务 +3 分、小任务 +1 分；迟到、早退、缺勤等异常分别扣 3 分或 1 分，不分身份或岗位。保存考勤只形成待入账加减分，全部出任务人员完成登记后才能封账并正式入账。任务由管理人员关闭和封账，不参加训练自动处理；取消未封账任务会清除待入账分值。' },
-    { route: '/training-attendance', selector: '[data-tutorial="training-history"]', title: '核对训练场次与封账历史', description: '训练日结束满 3 天后自动保存并关闭，关闭满 7 天后自动封账；待审批请假或销假会暂缓封账。手动封账有 3 秒整按钮撤销，封账后可在这里筛选历史。' },
+    { route: '/training-attendance', selector: '[data-tutorial="training-history"]', title: '核对训练场次与封账历史', description: '考勤详情显示自动关闭和封账的到期时间。管理员可在「系统设置 → 考勤自动处理」调整等待时长。待审批请假或销假会暂缓封账。手动封账有 3 秒整按钮撤销，封账后可在这里筛选历史。' },
     { route: '/', selector: '[data-tutorial="nav-scoring"]', title: '考勤与纪律登记', description: '按本人岗位权限登记职责范围内的扣分。场次考勤封账后正式入账，分数与时长结果由主席团查看。' },
   ],
   UNIFORM_REVIEW: [
@@ -80,16 +80,16 @@ const catalog: Record<TutorialModuleCode, Omit<TutorialStep, 'moduleCode'>[]> = 
     { route: '/asset-borrow', selector: '[data-tutorial="asset-actions"]', title: '在物资借用经办活动物资', description: '活动宣教组可从物资借用批量登记非礼服借出；经办归还在物资归还办理，消耗品在物资汇总登记消耗。礼服仍必须走申请与后勤审批流程。' },
   ],
   MEMBER_MANAGEMENT: [
-    { route: '/', selector: '[data-tutorial="nav-members"]', title: '队员管理独立使用', description: '在队员管理查看账号与身份统计、队员名录，新增队员或导入 Excel 花名册。队伍架构用于纵览全队，中队档案另在中队管理维护。' },
+    { route: '/', selector: '[data-tutorial="nav-members"]', title: '队员管理独立使用', description: '在队员管理查看账号与身份统计、队员名录，新增队员或导入 Excel 花名册。架构设置用于纵览全队，中队档案另在中队管理维护。' },
     { route: '/members', selector: '[data-tutorial="member-actions"]', title: 'Excel 自动匹配基础信息', description: '先选择本批队员类型，再上传含姓名和学号的花名册。自动识别性别、联系方式、书院和尺码等选填列；衣服与裤子尺码匹配165至195预设；裤子支持L、175/80A和L / 32 / 175/80A，旧表头“裤码”仍可识别。预检核对匹配结果与留空原因；错误内容不影响其他有效资料，已有账号的空白或错误选填值保留原记录。' },
     { route: '/members', selector: '[data-tutorial="member-actions"]', title: '分开维护资料与职务', description: '“编辑资料”修改账号、书院、联系方式和基础信息。数值按厘米与千克填写，衣服与裤子尺码选择预设、鞋码选择欧码；旧记录可原样保留。“设置归属与职务”按当前学期调整身份、中队、组别及兼任职务。停用账号不会删除历史业务。' },
     { route: '/members', selector: '[data-tutorial="member-export"]', title: '按范围统计与导出人员信息', description: '勾选要导出的字段，选择全员、中队、分队或备赛小组和账号状态；查看人数与填写进度后，一键下载只含所选列的 Excel。' },
   ],
   ORGANIZATION_MANAGEMENT: [
-    { route: '/organization', selector: '[data-tutorial="organization-overview"]', title: '先纵览全队组成', description: '队伍架构是只读看板，展示当前学期人数、身份组成、主席团、职能组和中队下属训练分队。同一队员可同时属于中队和职能组，兼任职务不会重复计人。' },
+    { route: '/organization', selector: '[data-tutorial="organization-overview"]', title: '先纵览全队组成', description: '架构设置展示当前学期人数、身份组成、主席团、职能组和中队下属训练分队。同一队员可同时属于中队和职能组，兼任职务只计一人。' },
     { route: '/squadrons', selector: '[data-tutorial="squadron-overview"]', title: '中队管理维护届别档案', description: '查看现役中队、当前架构人数和职务人数，搜索中队并查看成员。队伍配置维护名称、备注和当前归属；归档只停止新的归属，保留历史记录。' },
     { route: '/members', selector: '[data-tutorial="member-actions"]', title: '队员管理维护归属与职务', description: '在名单中使用“设置归属与职务”调整身份、中队、组别和兼任职务；保留按组别、身份和账号等级限制职务的选择方式。' },
-    { route: '/', selector: '[data-tutorial="nav-squads"]', title: '再建立训练分队', description: '分队隶属于目标预备役中队，可设置多名并列分队长。系统管理员可以查看全部分队。' },
+    { route: '/', selector: '[data-tutorial="nav-team-management"]', title: '再建立训练分队', description: '在“队伍管理 → 分队管理”建立训练分队。分队隶属于目标预备役中队，可设置多名并列分队长。系统管理员可以查看全部分队。' },
   ],
   REPORT_EXPORT: [
     { route: '/', selector: '[data-tutorial="nav-reports"]', title: '按学期统计与导出', description: '期末可导出请假、考勤、计分、志愿时长和物资等 Excel 工作簿，历史学期数据保持不变。' },
@@ -98,7 +98,7 @@ const catalog: Record<TutorialModuleCode, Omit<TutorialStep, 'moduleCode'>[]> = 
   ],
   SEMESTER_MANAGEMENT: [
     { route: '/', selector: '[data-tutorial="nav-transition"]', title: '换届使用专用安全向导', description: '晋升、退队、降职、组别和岗位分配会先生成预览，再原子写入待启用的新学期。' },
-    { route: '/settings', selector: '[data-tutorial="task-scoring-settings"]', title: '调整大小任务分值', description: '主席团系统管理员可在“志愿时长配置 → 大任务与小任务计分”分别设置加分，默认大任务 3 分、小任务 1 分；异常扣同样分值。保存后用于新发布任务，已发布任务保留原分值，已封账流水不改写。' },
+    { route: '/settings/volunteer-policy', selector: '[data-tutorial="task-scoring-settings"]', title: '调整大小任务分值', description: '主席团系统管理员可在“志愿时长设置 → 大任务与小任务计分”分别设置加分，默认大任务 3 分、小任务 1 分；异常扣同样分值。保存后用于新发布任务，已发布任务保留原分值，已封账流水不改写。' },
     { route: '/', selector: '[data-tutorial="nav-settings"]', title: '结算与封账在系统设置中完成', description: '先进入结算复核，确认结果后封账；封账后的学期只读，防止历史数据被误改。' },
   ],
   AUDIT_REVIEW: [

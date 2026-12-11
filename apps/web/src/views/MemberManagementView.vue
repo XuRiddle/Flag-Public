@@ -2,11 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { api, isObserver, hasCapability, session } from '../api';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { registrationPositionDisabled, groupPositions, presidiumPositions, type RegistrationDutyGroup as DutyGroup, type RegistrationPosition as PositionCode } from '../registration';
+import type { RegistrationDutyGroup as DutyGroup, RegistrationPosition as PositionCode } from '../registration';
 import { organizationSemesterMutable, type OrganizationData, type OrganizationMember } from '../organization-types';
 import type { MemberType, UserRole } from '../types';
 import MemberTypeSelect from '../components/MemberTypeSelect.vue';
 import MembersView from './MembersView.vue';
+import OrganizationDepartmentSelect from '../components/OrganizationDepartmentSelect.vue';
+import OrganizationPositionSelect from '../components/OrganizationPositionSelect.vue';
+import { registrationDepartmentGroup } from '../registration';
 const data = ref<OrganizationData | null>(null);
 const route = useRoute();
 const router = useRouter();
@@ -31,8 +34,8 @@ const stopImportRequest = watch([() => route.query.action, memberDirectory, load
   void router.replace({ name: 'members', query, hash: route.hash });
 }, { flush: 'post', immediate: true });
 onBeforeUnmount(stopImportRequest);
-const profileForm = reactive<{ memberType: MemberType; dutyGroup: DutyGroup | null; squadronId: string; positionCodes: PositionCode[] }>({ memberType: 'reserve_first', dutyGroup: null, squadronId: '', positionCodes: [] });
-const roleLabels: Record<UserRole, string> = { observer: '参观者', member: '队员账号', leader: '历史角色（已停用）', admin: '系统管理员' };
+const profileForm = reactive<{ memberType: MemberType; dutyGroup: DutyGroup | null; squadronId: string; primaryDepartmentId?: string | null; positionCodes: PositionCode[] }>({ memberType: 'reserve_first', dutyGroup: null, squadronId: '', positionCodes: [] });
+const roleLabels: Record<UserRole, string> = { observer: '参观者', member: '队员账号', leader: '历史角色（已停用）', admin: '队员账号' };
 let requestVersion = 0;
 async function load() {
   const request = ++requestVersion;
@@ -52,22 +55,13 @@ function openMember(memberId: string) {
   editingMember.value = member;
   profileForm.memberType = member.memberType;
   profileForm.dutyGroup = member.dutyGroup;
+  profileForm.primaryDepartmentId = member.primaryDepartmentId;
   profileForm.squadronId = member.squadronId ?? '';
   profileForm.positionCodes = [...member.positionCodes];
 }
 function profileMemberTypeChanged() { profileGroupChanged(); }
 function profileGroupChanged() {
-  profileForm.positionCodes=profileForm.positionCodes.filter((code)=>!positionDisabled(code));
-}
-function positionDisabled(code:PositionCode) {
-  return registrationPositionDisabled(code,profileForm) || (presidiumPositions.includes(code) && editingMember.value?.role!=='admin');
-}
-function togglePosition(code: PositionCode, checked: boolean) {
-  if (checked) {
-    if (!profileForm.positionCodes.includes(code)) profileForm.positionCodes.push(code);
-  } else {
-    profileForm.positionCodes = profileForm.positionCodes.filter((item) => item !== code);
-  }
+  if (profileForm.primaryDepartmentId) profileForm.dutyGroup = registrationDepartmentGroup(profileForm.primaryDepartmentId);
 }
 async function saveMemberProfile() {
   if (!editingMember.value || saving.value || departureOpen.value || !canManageOrganization.value) return;
@@ -79,6 +73,7 @@ async function saveMemberProfile() {
       body: JSON.stringify({
         memberType: profileForm.memberType,
         dutyGroup: profileForm.dutyGroup,
+        primaryDepartmentId: profileForm.primaryDepartmentId,
         squadronId: profileForm.squadronId || null,
         positionCodes: profileForm.positionCodes,
       }),
@@ -151,7 +146,7 @@ onMounted(() => { window.addEventListener('pagehide', clearDepartureCountdown); 
   <section class="page-heading-row">
     <div><p class="eyebrow">组织管理</p><h2>队员管理</h2><p>查看队员统计与名录，维护资料、账号和当前学期的身份、组别及兼任职务。</p></div>
     <div v-if="!loading && data" class="heading-actions" data-tutorial="member-actions">
-      <RouterLink class="secondary-button" to="/organization">查看队伍架构</RouterLink>
+      <RouterLink class="secondary-button" to="/organization">查看架构设置</RouterLink>
       <button class="secondary-button" type="button" :disabled="!canManageOrganization" @click="openImportMembers">导入 Excel</button>
       <button class="primary-button" type="button" :disabled="!canManageOrganization" @click="openCreateMember">＋ 新增队员</button>
     </div>
@@ -172,15 +167,9 @@ onMounted(() => { window.addEventListener('pagehide', clearDepartureCountdown); 
         <label class="field-label"><span>当前身份</span><MemberTypeSelect v-model="profileForm.memberType" @change="profileMemberTypeChanged" /></label>
         <label class="field-label"><span>所属中队</span><select v-model="profileForm.squadronId"><option value="">暂未分配</option><option v-for="squadron in data?.squadrons.filter((item) => item.status === 'ACTIVE' || item.id === editingMember?.squadronId)" :key="squadron.id" :value="squadron.id">{{ squadron.name }}{{ squadron.status === 'ARCHIVED' ? '（已归档）' : '' }}</option></select></label>
       </div>
-      <label class="field-label"><span>所属组别</span><select v-model="profileForm.dutyGroup"  @change="profileGroupChanged"><option :value="null">请选择</option><option v-for="group in data?.dutyGroups" :key="group.code" :value="group.code">{{ group.name }}</option></select></label>
-      <div class="position-selector">
-        <span>兼任职务</span>
-        <label v-for="position in data?.positionOptions.filter((item)=>profileForm.dutyGroup && groupPositions[profileForm.dutyGroup].includes(item.code))" :key="position.code" :class="{ disabled: positionDisabled(position.code) }">
-          <input :checked="profileForm.positionCodes.includes(position.code)" type="checkbox" :disabled="positionDisabled(position.code)" @change="togglePosition(position.code, ($event.target as HTMLInputElement).checked)" />
-          <span><strong>{{ position.name }}</strong><small>{{ position.description }}</small></span>
-        </label>
-      </div>
-      <div class="form-note">刀手必须是正式役；后勤组组长必须属于后勤组；大队长和教练员须先在同页的“编辑资料”中设置为系统管理员级账号。本次调整只更新当前学期，旧记录会保留。</div>
+      <label class="field-label"><span>主部门</span><OrganizationDepartmentSelect v-model="profileForm.primaryDepartmentId" :legacy-group="profileForm.dutyGroup" @group-change="profileForm.dutyGroup = $event; profileGroupChanged()" /></label>
+      <section class="position-selector"><h4>兼任职务</h4><OrganizationPositionSelect v-model="profileForm.positionCodes" :member-type="profileForm.memberType" /></section>
+      <div class="form-note">当前表单保留已有兼任。完整的多部门归属与任职设置可在“架构设置 → 成员任职”维护；本次调整只影响当前学期，历史记录保留。</div>
       </fieldset>
       <section v-if="canDepart" class="member-departure" aria-labelledby="member-departure-title">
         <h4 id="member-departure-title">退队与账号归档</h4>

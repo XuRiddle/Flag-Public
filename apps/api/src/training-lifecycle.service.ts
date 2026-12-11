@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import { automaticCloseAt, automaticSealAt, automaticallyClosable, automaticallySealable, automationSettingsJoin } from './attendance-automation';
 import { assertNoManualIncident } from './deduction-duplicates';
 import { DatabaseService } from './database.service';
 import { ScoringConfigService } from './scoring-config.service';
@@ -22,8 +23,10 @@ interface UnrecordedMember {
   leave_rule_snapshot: TrainingLeaveRule | null; reviewed_by: string | null;
 }
 
-const endOfTrainingDay = "((ts.session_date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')";
-const autoCloseAt = "((ts.session_date + 4)::timestamp AT TIME ZONE 'Asia/Shanghai')";
+const dueConditions = {
+  close: `${automaticallyClosable} AND ${automaticCloseAt} <= NOW()`,
+  seal: `${automaticallySealable} AND ${automaticSealAt} <= NOW()`,
+};
 
 @Injectable()
 export class TrainingLifecycleService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -55,13 +58,11 @@ export class TrainingLifecycleService implements OnApplicationBootstrap, OnModul
         while (true) {
           const rows: { rows: { id: string }[] } = await this.db.query<{ id: string }>(
             `SELECT ts.id FROM training_sessions ts JOIN semesters s ON s.id = ts.semester_id
+             ${automationSettingsJoin}
              WHERE ts.session_type = 'TRAINING' AND ts.finalized_at IS NULL
                AND s.status IN ('ACTIVE', 'REVIEW')
                AND ($1::uuid IS NULL OR ts.id > $1::uuid)
-               AND ${mode === 'close'
-                ? `ts.status IN ('PLANNED', 'OPEN') AND ${autoCloseAt} <= NOW()`
-                : `ts.status = 'CLOSED' AND ts.closed_at <= NOW() - INTERVAL '7 days'
-                   AND ${endOfTrainingDay} <= NOW()`}
+               AND ${dueConditions[mode]}
              ORDER BY ts.id LIMIT 100`, [cursor],
           );
           if (!rows.rows.length) break;
@@ -91,18 +92,16 @@ export class TrainingLifecycleService implements OnApplicationBootstrap, OnModul
         )).rows[0];
         if (!session || session.session_type !== 'TRAINING' || session.finalized_at
           || !['ACTIVE', 'REVIEW'].includes(session.semester_status)) return false;
-        const due = await client.query<{ due: boolean }>(
-          mode === 'close'
-            ? `SELECT ${autoCloseAt} <= NOW() AS due FROM training_sessions ts WHERE ts.id = $1`
-            : `SELECT ts.closed_at <= NOW() - INTERVAL '7 days'
-                AND ${endOfTrainingDay} <= NOW() AS due FROM training_sessions ts WHERE ts.id = $1`, [id],
+        // Recheck the live wait time under a lock before changing the session.
+        const due = await client.query(
+          `SELECT 1 FROM training_sessions ts ${automationSettingsJoin}
+           WHERE ts.id=$1 AND ${dueConditions[mode]} FOR SHARE OF automation`, [id],
         );
-        if (!due.rows[0]?.due) return false;
+        if (!due.rowCount) return false;
         if (mode === 'close') {
-          if (!['PLANNED', 'OPEN'].includes(session.status)) return false;
           await this.close(client, session);
         } else {
-          if (session.status !== 'CLOSED' || !session.closed_at || await hasPendingSessionLeaves(client, id)) return false;
+          if (await hasPendingSessionLeaves(client, id)) return false;
           await settleSession(client, id, null);
           await client.query(`INSERT INTO audit_logs(actor_id, action, entity_type, entity_id, details)
             VALUES (NULL, 'attendance.session.auto_finalize', 'training_session', $1, $2::jsonb)`,

@@ -51,7 +51,7 @@ export function buildWorkbench(user: User | null, context?: WorkbenchContext): W
   const positions = context?.positionCodes ?? [];
   const actions: WorkbenchAction[] = [];
   const duties: string[] = [];
-  const scorePath = !admin && (has('score.workspace.read') || has('score.workspace.read.squad')) ? '/my-attendance' : '/scoring';
+  const scorePath = admin ? '/scoring' : '/scoring?tab=attendance';
   const inbox = action('inbox', observer ? '消息与记录' : '消息待办', '查看申请进度、处理结果和提醒', '/inbox', 'inbox');
   const score = action('score', admin ? '志愿计分' : '我的考勤', admin ? '查看本学期分数、时长与计分明细' : '查看本人出勤、请假次数与记录', scorePath, 'score');
   const handbook = action('manual', '用户手册', '查询职责范围和各项操作流程', '/manual', 'book');
@@ -63,14 +63,15 @@ export function buildWorkbench(user: User | null, context?: WorkbenchContext): W
       actions: [
         action('attendance-read', '训练安排', '查看本学期训练与任务安排', '/attendance', 'attendance'),
         action('members-read', '队员名录', '查看姓名、在队身份、组别和职务', '/members', 'members'),
-        action('organization-read', '队伍架构', '查看组别和中队概况', '/organization', 'squad'),
+        action('organization-read', '架构设置', '查看组别和中队概况', '/organization', 'squad'),
         action('squads-read', '分队概况', '查看分队设置与人数', '/squads', 'squad'),
       ], dailyActions: [], personalActions: [handbook],
     };
   }
 
   const training = has('attendance.manage') && has('attendance.read.managed');
-  const leaveReview = ['leave.review.assigned', 'leave.review.squad', 'leave.review.formal'].some(has);
+  const squadAttendance = has('attendance.records.manage.squad');
+  const leaveReview = ['leave.review.assigned', 'leave.review.squad', 'leave.review.formal', 'leave.review.unassigned_reserve', 'leave.review.competition'].some(has);
   const squad = has('organization.squad.manage') && has('organization.squad.read.managed');
   const logistics = has('asset.uniform.review') || has('asset.uniform.dispatch') || has('asset.stock.manage');
   const publicity = has('asset.non_uniform.issue') || has('asset.non_uniform.consume');
@@ -83,7 +84,7 @@ export function buildWorkbench(user: User | null, context?: WorkbenchContext): W
       action('all-todos', '集中处理待办', '请假、注册与物资审批', '/inbox?filter=action', 'inbox'),
       action('registrations', '注册审核', '逐人核验新队员资料与申报职务', '/registrations', 'members'),
       action('organization', '队员管理', '维护队员资料、账号和当前学期职务', '/members', 'members'),
-      action('organization-overview', '队伍架构', '纵览主席团、职能组和中队分队组成', '/organization', 'squad'),
+      action('organization-overview', '架构设置', '纵览主席团、职能组和中队分队组成', '/organization', 'squad'),
       action('squadrons', '中队管理', '查看中队概况，维护档案和成员归属', '/squadrons', 'squad'),
     );
   } else {
@@ -97,8 +98,10 @@ export function buildWorkbench(user: User | null, context?: WorkbenchContext): W
   if (training) actions.push(
     action('schedule', '新建训练', '安排单日或批量训练，先预览参训名单', '/calendar?action=schedule', 'calendar'),
     action('schedule-task', '新建任务', '选择任务类型和出任务人员，先预览安排', '/calendar?action=schedule-task', 'calendar'),
-    action('attendance', '训练考勤', '按训练场次核对出勤、请假和异常', '/training-attendance', 'attendance'),
-    action('task-attendance', '任务考勤', '按任务场次核对出任务人员与考勤', '/task-attendance', 'attendance'),
+  );
+  if (training || squadAttendance) actions.push(
+    action('attendance', '训练考勤', training ? '按训练场次核对出勤、请假和异常' : '登记本分队队员的训练考勤', '/training-attendance', 'attendance'),
+    action('task-attendance', '任务考勤', training ? '按任务场次核对出任务人员与考勤' : '登记本分队队员的任务考勤', '/task-attendance', 'attendance'),
   );
   if (leaveReview) actions.push(action('leave-review', '请假与销假审批', '处理当前分配给你的请假和销假申请', '/inbox?filter=action&type=LEAVE', 'leave'));
   if (squad) actions.push(action('squads', admin ? '分队管理' : '我的分队管理', '处理入退队申请，维护负责的分队', '/squads', 'squad'));
@@ -107,10 +110,20 @@ export function buildWorkbench(user: User | null, context?: WorkbenchContext): W
   if (has('asset.stock.manage') || has('asset.catalog.manage')) actions.push(action('stock', '库存台账维护', '采购入库、维修、报废与规格维护', '/assets?action=stock', 'stock'));
   if (has('asset.non_uniform.issue') && !logistics && !admin) actions.push(action('issue', '活动物资借出', '登记非礼服物资的借用人和归还期限', '/asset-borrow?action=issue', 'stock'));
   if (has('asset.non_uniform.consume') && !logistics && !admin) actions.push(action('consume', '活动物资消耗', '登记活动使用的消耗品及用途', '/assets?action=consume', 'stock'));
-  if (has('asset.loan.return.manage')) actions.push(action('returns', '归还跟进', publicity && !logistics && !admin ? '跟进本人经办的非礼服借用与归还' : '跟进未归还物资，登记归还与异常', '/asset-return', 'return'));
+  if (has('asset.loan.return.manage') || has('asset.non_uniform.return_issued')) actions.push(action('returns', '归还跟进', publicity && !logistics && !admin ? '跟进本人经办的非礼服借用与归还' : '跟进未归还物资，登记归还与异常', '/asset-return', 'return'));
   if (logistics) actions.push(action('overdue', '逾期借用', '核对超期借用，联系借用人跟进归还', '/asset-return?loanStatus=OVERDUE', 'return'));
   if (saber || squad || has('asset.uniform.dispatch') || admin) actions.push(action('team-score', admin ? '职责范围内计分' : '考勤与纪律登记', admin ? '查看队员计分，按实际权限登记扣分' : '查看本人考勤，办理职责范围内登记', scorePath, 'score'));
   if (admin) actions.push(action('reports', '学期统计导出', '核对学期数据和志愿时长', '/reports', 'report'));
+
+  if (!admin) {
+    if (has('member.read.managed') || has('member.manage')) actions.push(action('organization','队员管理','查看或维护职责范围内的队员','/members','members'));
+    if (has('member.manage')) actions.push(action('registrations','注册审核','核验职责范围内的注册申请','/registrations','members'));
+    if (has('organization.structure.read') || has('organization.structure.manage')) actions.push(action('organization-overview','架构设置','查看部门与职务','/organization','squad'));
+    if (has('organization.squadron.manage')) actions.push(action('squadrons','中队管理','维护中队与成员归属','/squadrons','squad'));
+    if (has('report.export') || has('business.snapshot.export')) actions.push(action('reports','统计导出','查看可导出的业务数据','/reports','report'));
+  }
+  const actualDuties = user?.organizationPositions && [...new Set(user.organizationPositions.map(position => position.name))];
+  if (actualDuties) duties.splice(0, duties.length, ...actualDuties);
 
   const personalActions = [
     ...(has('leave.submit') ? [action('leave', '请假与销假', '提交训练请假，跟进审批或办理销假', '/leaves', 'leave', 'dashboard-leave')] : []),
@@ -136,7 +149,7 @@ export function buildWorkbench(user: User | null, context?: WorkbenchContext): W
     member: '常用的请假、礼服借用和个人考勤已整理在这里。',
     observer: '查看全队运行情况。',
   };
-  return { kind, title: titles[kind], description: descriptions[kind], duties, dailyActions, actions, personalActions };
+  return { kind, title: actualDuties?.length && !admin ? '我的工作台' : titles[kind], description: descriptions[kind], duties, dailyActions, actions, personalActions };
 }
 
 export function pendingWorkbenchItems(items: WorkbenchInboxItem[]) {

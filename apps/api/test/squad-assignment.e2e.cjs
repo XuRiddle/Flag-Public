@@ -171,11 +171,54 @@ test('跨中队、无效身份、停用账号和归档分队仍受保护，撤�
   for (const user of [formal, inactive, mismatch]) await request(`/squad-memberships/squads/${squadA}/members`, 'captain001', 'POST', { userId: user.id }, 400);
   const archived = (await request('/squads', 'saber001', 'POST', { name: '归档分队验收', traineeSquadronId: squadronId, captainIds: [] })).id;
   await request('/squads/' + archived, 'saber001', 'PATCH', { status: 'ARCHIVED' });
+  const ownSquad = (await request('/squads', 'command001', 'POST', {
+    name: '兼任刀手验收分队', traineeSquadronId: squadronId, captainIds: [ids.saber001],
+  })).id;
   const user = await member(); await request(`/squad-memberships/squads/${archived}/members`, 'saber001', 'POST', { userId: user.id }, 403);
   const deny = (await db.query(`INSERT INTO user_capability_overrides(user_id,capability_code,effect,scope_type)
     VALUES($1,'organization.squad.configure.all','DENY','GLOBAL') RETURNING id`, [ids.saber001])).rows[0].id;
-  try { await request(`/squad-memberships/squads/${squadB}/members`, 'saber001', 'POST', { userId: user.id }, 403); }
+  try {
+    const overview = await request('/squads', 'saber001');
+    assert.equal(overview.canConfigure, false);
+    assert.ok(overview.squads.some(squad => squad.id === squadB), '独立的分队查看权限仍生效');
+    const context = await request('/squad-memberships/context', 'saber001');
+    assert.ok(!context.managedSquads.some(squad => squad.id === squadB));
+    assert.ok(context.managedSquads.some(squad => squad.id === ownSquad));
+    await request(`/squad-memberships/squads/${squadB}/candidates`, 'saber001', 'GET', undefined, 403);
+    await request(`/squads/${squadB}`, 'saber001', 'PATCH', { name: '撤销全队权限后不得改名' }, 404);
+    await request(`/squad-memberships/squads/${squadB}/members`, 'saber001', 'POST', { userId: user.id }, 403);
+    assert.equal((await active(user)).length, 0);
+    await assign(ownSquad, user, 'saber001');
+    assert.equal((await active(user))[0].squad_id, ownSquad);
+  }
   finally { await db.query('DELETE FROM user_capability_overrides WHERE id=$1', [deny]); }
+});
+
+test('撤销刀手的全队分队配置不撤销独立职务授予的部门管理范围', async () => {
+  const inDepartment = await member(), anotherMember = await member();
+  const departmentId = (await db.query(`INSERT INTO organization_departments(code,name) VALUES('QA_SQUAD_DEPT','分队权限验收部门') RETURNING id`)).rows[0].id;
+  const roleCode = 'QA_SQUAD_DEPT_POSITION';
+  await db.query(`INSERT INTO organization_positions(code,name,description,department_id) VALUES($1,'分队部门管理验收职务','隔离测试职务',$2)`, [roleCode,departmentId]);
+  await db.query(`INSERT INTO organization_position_grants(position_code,capability_code,scope_type) VALUES($1,'organization.squad.manage','DEPARTMENT')`, [roleCode]);
+  const appointment = (await db.query(`INSERT INTO member_position_assignments(semester_id,user_id,position_code) VALUES($1,$2,$3) RETURNING id`, [semesterId,ids.saber001,roleCode])).rows[0].id;
+  await db.query(`INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary) VALUES($1,$2,$3,TRUE)`, [semesterId,inDepartment.id,departmentId]);
+  const managedSquad = (await request('/squads','command001','POST',{
+    name:'部门授权验收分队',traineeSquadronId:squadronId,captainIds:[],
+  })).id;
+  await assign(managedSquad,inDepartment,'command001');
+  const denial = (await db.query(`INSERT INTO user_capability_overrides(user_id,capability_code,effect,scope_type)
+    VALUES($1,'organization.squad.configure.all','DENY','GLOBAL') RETURNING id`, [ids.saber001])).rows[0].id;
+  try {
+    const context = await request('/squad-memberships/context','saber001');
+    assert.equal(context.canConfigure,false);
+    assert.ok(context.managedSquads.some(squad=>squad.id===managedSquad));
+    await request(`/squads/${managedSquad}`,'saber001','PATCH',{name:'部门管理权限仍然有效'});
+    await request(`/squad-memberships/squads/${managedSquad}/members`,'saber001','POST',{userId:anotherMember.id},403);
+    assert.equal((await active(anotherMember)).length,0);
+  } finally {
+    await db.query('UPDATE member_position_assignments SET ended_at=NOW() WHERE id=$1',[appointment]);
+    await db.query('DELETE FROM user_capability_overrides WHERE id=$1',[denial]);
+  }
 });
 
 test('审计失败时归属调整、申请结束和新关系整体回滚', async () => {

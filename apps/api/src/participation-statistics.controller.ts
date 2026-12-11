@@ -1,9 +1,10 @@
+import { OrganizationAccessService, isGlobalCapability } from './organization-access';
 import { Controller, ForbiddenException, Get, Header, NotFoundException, Query, UseGuards } from '@nestjs/common';
 import { IsOptional, IsUUID } from 'class-validator';
 import { AppAuthGuard, CurrentUser } from './auth';
 import { ATTENDANCE_ABSENT_STATUSES, ATTENDANCE_LEAVE_STATUSES, ATTENDANCE_PRESENT_STATUSES } from './attendance-statistics';
 import { DatabaseService } from './database.service';
-import { currentSquadScoringMemberIds, participationScope } from './scoring-access';
+import { currentSquadScoringMemberIds, participationScope, scoreReadCapability } from './scoring-access';
 import { outsideDeparturePeriodSql } from './member-departure';
 import { taskAssignmentReference } from './task-assignment-reference';
 import type { AuthUser, MemberType } from './types';
@@ -41,18 +42,25 @@ export class ParticipationStatisticsController {
     const scope = participationScope(actor);
     if (!scope) throw new ForbiddenException('当前账号没有查看队员统计的权限');
 
+    const configured = actor.globalCapabilities !== undefined;
+    const capability = scoreReadCapability(actor);
+    const developerRead = actor.systemAccessLevel==='DEVELOPER' && !actor.capabilities.includes(capability);
+    const currentOnly = configured ? !developerRead && !isGlobalCapability(actor,capability) : scope==='squad';
     const { rows: semesters } = await this.db.query<SemesterOption>(
       `SELECT id, name, is_active AS "isActive"
        FROM semesters WHERE status <> 'DRAFT' AND (NOT $1::boolean OR is_active)
        ORDER BY is_active DESC, starts_on DESC, id`,
-      [scope === 'squad'],
+      [currentOnly],
     );
     const requestedId = semesterId?.toLowerCase();
     const semester = requestedId ? semesters.find((item) => item.id === requestedId) : semesters[0];
     if (requestedId && !semester) throw new NotFoundException('未找到可查看的学期');
-    const memberIds = scope === 'squad' && semester
-      ? await currentSquadScoringMemberIds(this.db, actor.id, semester.id)
-      : null;
+    let memberIds: string[] | null = null;
+    if (semester && configured && !developerRead) {
+      memberIds = await new OrganizationAccessService(this.db).managedUserIds(actor,capability,semester.id);
+    } else if (scope==='squad' && semester) {
+      memberIds = await currentSquadScoringMemberIds(this.db,actor.id,semester.id);
+    }
     return { semesters, semester, memberIds };
   }
 
@@ -116,7 +124,8 @@ export class ParticipationStatisticsController {
   @Header('Cache-Control', 'no-store')
   async taskAssignment(@CurrentUser() actor: AuthUser, @Query() query: ParticipationStatisticsQuery) {
     const { semesters, semester, memberIds } = await this.readSemester(actor, query.semesterId);
-    const members = semester ? await taskAssignmentReference(this.db, semester.id, semester.isActive, memberIds) : [];
-    return { semesters, semesterId: semester?.id ?? null, members };
+    if (!semester) return { semesters, semesterId: null, members: [], sessions: [] };
+    const report = await taskAssignmentReference(this.db, semester.id, semester.isActive, memberIds);
+    return { semesters, semesterId: semester.id, ...report };
   }
 }

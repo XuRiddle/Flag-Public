@@ -65,13 +65,15 @@ test('只开放主席团时仍可选择主席团身份，但不能借此申报�
   assert.equal(registration.registrationPositionDisabled('CAPTAIN', { memberType: 'retained', dutyGroup: 'PRESIDIUM' }, ['PRESIDIUM']), false);
 });
 
-test('分类变更清除已失效职务，切换身份和组别后可继续填写；年级推荐不选中关闭身份', async () => {
+test('分类关闭阻止提交但保留职务草稿，切换身份和部门后可继续填写；年级推荐不选中关闭身份', async () => {
   const state = fields({ memberType: 'formal', dutyGroup: 'PRESIDIUM', positionCodes: ['CAPTAIN'] });
   state.props.allowedCategories = ['RESERVE'];
   await vue.nextTick();
-  assert.equal(state.categoryUnavailable.value, true); assert.deepEqual(plain(state.profile.value.positionCodes), []);
+  assert.equal(state.categoryUnavailable.value, true); assert.deepEqual(plain(state.profile.value.positionCodes), ['CAPTAIN']);
   assert.ok(!state.disabledMemberTypes.value.includes('reserve_first'), 'A previously selected closed group must not trap the form');
   state.profile.value.memberType = 'reserve_first'; state.profile.value.dutyGroup = 'TRAINING'; state.normalize();
+  assert.equal(state.categoryUnavailable.value, true, 'A retained command appointment must still respect its closed category');
+  state.profile.value.positionCodes = []; state.normalize();
   assert.equal(state.categoryUnavailable.value, false);
   state.gradeChanged('大二'); assert.equal(state.profile.value.memberType, 'reserve_first');
   state.props.allowedCategories = ['FORMAL']; await vue.nextTick();
@@ -80,6 +82,28 @@ test('分类变更清除已失效职务，切换身份和组别后可继续填�
   const reviewing = fields({ memberType: 'retained', dutyGroup: 'PRESIDIUM', positionCodes: ['CAPTAIN'] }, undefined);
   assert.equal(reviewing.categoryUnavailable.value, false);
   assert.deepEqual(plain(reviewing.profile.value.positionCodes), ['CAPTAIN']);
+});
+
+test('动态目录名称、父级部门映射和自定义职务可用，切换部门不清除跨部门兼任', () => {
+  const directory = { revision: 1, departments: [
+    { id: 'training-root', parentId: null, code: 'TRAINING', name: '军事训练部', legacyDutyGroup: 'TRAINING', sortOrder: 0, isActive: true },
+    { id: 'media', parentId: 'training-root', code: 'D_MEDIA', name: '影像科', legacyDutyGroup: null, sortOrder: 1, isActive: true },
+  ], positions: [{ code: 'P_NEW', departmentId: 'media', name: '影像干事', description: '', sortOrder: 0, isActive: true },
+    { code: 'P_ARCHIVED', departmentId: 'media', name: '原影像负责人', description: '', sortOrder: 1, isActive: false }] };
+  registration.configureRegistrationDirectoryResolver(() => directory);
+  try {
+    assert.equal(registration.registrationGroupLabels.TRAINING, '军事训练部');
+    assert.equal(registration.registrationPositionLabels.P_NEW, '影像干事');
+    assert.equal(registration.registrationDepartmentGroup('media'), 'TRAINING');
+    assert.equal(registration.registrationDepartmentName('media'), '军事训练部 / 影像科');
+    const state = fields({ memberType: 'formal', dutyGroup: 'TRAINING', primaryDepartmentId: 'media', positionCodes: ['P_NEW', 'P_ARCHIVED', 'TEAM_ADMIN'] });
+    state.normalize();
+    assert.deepEqual(plain(state.profile.value.positionCodes), ['P_NEW', 'P_ARCHIVED', 'TEAM_ADMIN']);
+    assert.equal(state.profile.value.primaryDepartmentId, 'media');
+    assert.equal(registration.registrationPositionDisabled('P_NEW', state.profile.value, all), false);
+    assert.equal(registration.registrationPositionDisabled('P_ARCHIVED', state.profile.value, all), false, 'Existing archived assignments remain explicitly removable');
+    assert.equal(registration.registrationPositionDisabled('P_ARCHIVED', { memberType: 'formal', dutyGroup: 'TRAINING', positionCodes: [] }, all), true);
+  } finally { registration.configureRegistrationDirectoryResolver(() => null); }
 });
 
 function publicPage(respond) {

@@ -72,7 +72,17 @@ export async function inspectSessionPriority(runner: Runner, scope: PublicationS
     FROM training_sessions other WHERE other.semester_id=$1 AND other.session_date=$2::date
       AND other.scheduled_at=$3::timestamptz AND other.status<>'CANCELLED' ORDER BY other.id`,
   [scope.semesterId, scope.sessionDate, scope.scheduledAt])).rows;
-  const sourceIds = overlaps.filter(row => sessionPriority(row.session_type, row.target_group_id) < priority).map(row => row.id);
+  const sourceIds: string[] = [];
+  const overlapsByMember = new Map<string, { session: Overlap; priority: number }[]>();
+  for (const session of overlaps) {
+    const entry = { session, priority: sessionPriority(session.session_type, session.target_group_id) };
+    if (entry.priority < priority) sourceIds.push(session.id);
+    for (const id of session.memberIds) {
+      const existing = overlapsByMember.get(id);
+      if (existing) existing.push(entry);
+      else overlapsByMember.set(id, [entry]);
+    }
+  }
   const leaves = sourceIds.length ? (await runner.query<MovingLeave>(`SELECT lr.id,lr.user_id,source.id AS source_id,
     lr.training_session_id,lr.status,lr.leave_type,lr.updated_at,lr.training_period,lr.leave_rule_snapshot,lr.reviewed_by,lr.reviewed_at,
     COALESCE(sm.member_type,u.member_type) AS member_type,
@@ -87,17 +97,32 @@ export async function inspectSessionPriority(runner: Runner, scope: PublicationS
     FROM attendance_records WHERE session_id=ANY($1::uuid[]) ORDER BY id`, [sourceIds])).rows : [];
   const cancellations = leaves.length ? (await runner.query(`SELECT id,status,updated_at FROM leave_cancellation_requests
     WHERE leave_request_id=ANY($1::uuid[]) ORDER BY id`, [leaves.map(leave => leave.id)])).rows : [];
+  const leavesByMember = new Map<string, MovingLeave[]>();
+  for (const leave of leaves) {
+    const existing = leavesByMember.get(leave.user_id);
+    if (existing) existing.push(leave);
+    else leavesByMember.set(leave.user_id, [leave]);
+  }
+  const membersWithManualAttendance = new Set<string>();
+  for (const row of records) {
+    const memberLeaves = leavesByMember.get(row.user_id);
+    if (row.status !== 'LEAVE_APPROVED' || row.notes !== '请假审批自动同步' || row.score_event_id
+      || !memberLeaves?.some(leave => leave.source_id === row.session_id && leave.status === 'APPROVED')) {
+      membersWithManualAttendance.add(row.user_id);
+    }
+  }
   const requested = new Set(requestedIds);
   const members = candidates.map(member => {
-    const existing = overlaps.filter(row => row.memberIds.includes(member.id));
-    const higher = existing.filter(row => sessionPriority(row.session_type, row.target_group_id) > priority);
-    const equal = existing.filter(row => sessionPriority(row.session_type, row.target_group_id) === priority);
-    const lower = existing.filter(row => sessionPriority(row.session_type, row.target_group_id) < priority);
-    const memberLeaves = leaves.filter(leave => leave.user_id === member.id);
-    const manual = records.some(row => row.user_id === member.id && (row.status !== 'LEAVE_APPROVED'
-      || row.notes !== '请假审批自动同步' || row.score_event_id
-      || !memberLeaves.some(leave => leave.source_id === row.session_id && leave.status === 'APPROVED')));
-    const protectedRecord = existing.some(row => row.finalized_at || row.status === 'CLOSED');
+    const higher: Overlap[] = [], equal: Overlap[] = [], lower: Overlap[] = [];
+    let protectedRecord = false;
+    for (const entry of overlapsByMember.get(member.id) ?? []) {
+      if (entry.priority > priority) higher.push(entry.session);
+      else if (entry.priority === priority) equal.push(entry.session);
+      else lower.push(entry.session);
+      if (entry.session.finalized_at || entry.session.status === 'CLOSED') protectedRecord = true;
+    }
+    const memberLeaves = leavesByMember.get(member.id) ?? [];
+    const manual = membersWithManualAttendance.has(member.id);
     const ambiguous = memberLeaves.length > 1 || memberLeaves.some(leave => !leave.training_session_id && leave.legacyOwners !== 1);
     const selectable = !higher.length && !protectedRecord && !manual && !ambiguous;
     const selected = requested.has(member.id) && selectable;
@@ -112,14 +137,15 @@ export async function inspectSessionPriority(runner: Runner, scope: PublicationS
       transferFrom: lower.map(row => ({ id: row.id, name: row.name })), leaveCount: memberLeaves.length };
   });
   const participantIds = members.filter(member => member.selected).map(member => member.id).sort();
+  const selectedIds = new Set(participantIds);
   const conflicts = members.filter(member => member.selected && member.conflict).map(member => `${member.displayName}：${member.reason}`);
   const transferring = members.filter(member => member.selected && member.transferFrom.length > 0);
-  const movingLeaves = leaves.filter(leave => participantIds.includes(leave.user_id));
+  const movingLeaves = leaves.filter(leave => selectedIds.has(leave.user_id));
   const revision = createHash('sha256').update(JSON.stringify({ scope: { ...scope, participantIds: undefined, defaultMemberIds: undefined },
     candidates, participantIds, overlaps, leaves, records, cancellations })).digest('hex');
   return { overlaps, leaves: movingLeaves, records, participantIds, revision,
     preview: { revision, priority, priorityLabel: priorityLabel(priority), members, participantIds,
-      selectedCount: participantIds.length, excludedCount: requestedIds.filter(id => !participantIds.includes(id)).length,
+      selectedCount: participantIds.length, excludedCount: requestedIds.length - selectedIds.size,
       transferCount: transferring.length, transferLeaveCount: movingLeaves.length,
       conflict: conflicts.length > 0 || !participantIds.length,
       messages: conflicts.length ? conflicts : participantIds.length ? [] : ['没有可参训成员，请调整人员或集合时间'] } };
@@ -136,8 +162,9 @@ export async function applySessionPriority(client: PoolClient, policies: Scoring
   const destination = (await client.query<{ semester_id: string; session_date: string; session_type: 'TRAINING' | 'TASK'; training_period: TrainingPeriod;
     leave_rule_snapshot: TrainingLeaveRule | null; task_rule_snapshot: { version: string; points: number } | null }>(
     `SELECT *,TO_CHAR(session_date,'YYYY-MM-DD') AS session_date FROM training_sessions WHERE id=$1`, [destinationId])).rows[0];
+  const selectedIds = new Set(plan.participantIds);
   for (const source of plan.overlaps) {
-    const removed = source.memberIds.filter(id => plan.participantIds.includes(id));
+    const removed = source.memberIds.filter(id => selectedIds.has(id));
     if (!removed.length) continue;
     // The inspection already rejected equal/higher priority and protected history.
     if (!source.roster_frozen) await saveTrainingParticipants(client, source.id, source.memberIds);

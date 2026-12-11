@@ -3,7 +3,7 @@ import ChineseDateInput from '../components/ChineseDateInput.vue';
 import { formatChineseDate, formatChineseDateTime } from '../date-display';
 import { isObserver } from '../api';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { IconSearch } from '@tabler/icons-vue';
+import { IconArchive, IconArrowBack, IconHandMove, IconSearch } from '@tabler/icons-vue';
 import { useRoute } from 'vue-router';
 import { api, ApiError, session } from '../api';
 import { displayAccountId, displayAccountText } from '../account-display';
@@ -1625,8 +1625,10 @@ onBeforeUnmount(() => {
     </div>
   </section>
 
-  <nav class="asset-page-nav" aria-label="物资功能导航">
-    <RouterLink v-for="item in assetPages" :key="item.page" :to="item.path" class="secondary-button" :class="{ 'asset-page-active': props.page === item.page }" :aria-current="props.page === item.page ? 'page' : undefined">{{ item.label }}</RouterLink>
+  <nav class="section-tabs section-tabs-three-columns" aria-label="物资功能导航">
+    <RouterLink v-for="item in assetPages" :key="item.page" :to="item.path" :aria-current="props.page === item.page ? 'page' : undefined">
+      <component :is="{ summary: IconArchive, borrow: IconHandMove, return: IconArrowBack }[item.page]" :size="18" :stroke-width="1.7" aria-hidden="true" />{{ item.label }}
+    </RouterLink>
   </nav>
 
   <div v-if="notice" class="alert success">{{ notice }}<button @click="notice = ''">×</button></div>

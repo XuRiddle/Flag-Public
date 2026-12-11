@@ -20,6 +20,8 @@ function dialog(filename, names, extraProps = {}) {
     defineProps: () => props, defineEmits: () => (...event) => events.push(event),
     onBeforeUnmount: () => {},
     groupPositions: { TRAINING: ['SABER_BEARER'] }, registrationPositionLabels: { SABER_BEARER: '刀手' },
+    registrationGroupLabels: { TRAINING: '训练组', LOGISTICS: '后勤组', PUBLICITY: '活动宣教组', PRESIDIUM: '主席团' },
+    organizationDirectory: vue.ref(null), loadOrganizationDirectory: async () => null,
     api(endpoint, options) {
       return new Promise((resolve, reject) => calls.push({ endpoint, options, resolve, reject }));
     },

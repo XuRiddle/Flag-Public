@@ -47,3 +47,12 @@ test('旧版组织文字可以安全转换为结构化正式役组别', () => {
   assert.equal(dutyGroupFromOrganizationUnit('活动组'), 'PUBLICITY');
   assert.equal(dutyGroupFromOrganizationUnit('预备役'), null);
 });
+
+test('明确动态主部门后允许自定义及跨部门兼任，但不推导管理员或放开退队参观保护', () => {
+  const department='10000000-0000-4000-8000-000000000001';
+  assert.equal(organizationProfileError('member','formal',null,['P_TECH_SUPPORT'],department),null);
+  assert.equal(organizationProfileError('member','formal','TRAINING',['LOGISTICS_MEMBER','PUBLICITY_LEAD'],department),null);
+  assert.equal(organizationProfileError('member','retained','PRESIDIUM',['CAPTAIN'],department),null);
+  assert.match(organizationProfileError('member','retired',null,['P_TECH_SUPPORT'],department)??'',/退队/);
+  assert.match(organizationProfileError('observer','retired',null,['P_TECH_SUPPORT'],department)??'',/参观者/);
+});

@@ -202,3 +202,45 @@ test('已驳回申请保留结果随本人转移，已撤销历史不被重新�
   assert.equal(rows.find(row=>row.id===rejected.id).review_note,'原审批结果保留');
   assert.equal(rows.find(row=>row.id===cancelled.id).training_session_id,lower.id);assert.equal(rows.find(row=>row.id===cancelled.id).status,'CANCELLED');
 });
+
+test('设置特殊训练奖励会补记既有封账场次，待封账场次入账时使用生效分值', async () => {
+  const historical = await publish(await group(34));
+  const pending = await publish(await group(35, ['reserve001']));
+  const historicalRecords = [
+    { userId: ids.reserve001, status: 'PRESENT' },
+    { userId: ids.logistics001, status: 'ABSENT' },
+  ];
+  const pendingRecords = [{ userId: ids.reserve001, status: 'PRESENT' }];
+  const save = (id, body) => request(`/attendance/sessions/${id}/records`, 'command001', 'PUT', body);
+  const finalize = async (id, records) => {
+    const { session } = await detail(id);
+    return save(id, { records, finalizeSession: true, expectedRevision: session.revision });
+  };
+  await save(historical.id, { records: historicalRecords, closeSession: true });
+  await finalize(historical.id, historicalRecords);
+  await save(pending.id, { records: pendingRecords, closeSession: true });
+
+  const bonuses = async () => (await db.query(`SELECT ar.session_id,e.event_type,e.points::float8 AS points,
+    e.source_id=ar.id AND ar.score_event_id=e.id AS linked,ar.score_points::float8 AS attendance_points,
+    ar.policy_version=e.policy_version AS matches_version
+    FROM attendance_records ar JOIN score_events e ON e.source_id=ar.id
+    WHERE ar.session_id=ANY($1::uuid[]) AND e.event_type='SPECIAL_TRAINING_PRESENT' ORDER BY e.created_at`,
+  [[historical.id,pending.id]])).rows;
+  assert.deepEqual(await bonuses(), []);
+
+  const policy = await request('/scoring/config', 'command001');
+  assert.equal(policy.config.specialTrainingReward, null);
+  const setPolicy = (config, expectedVersion) => request(`/scoring/config/${semesterId}`, 'command001', 'PATCH', { config,expectedVersion });
+  const first = await setPolicy({ ...policy.config, specialTrainingReward: 2.5 }, policy.version);
+  assert.match(first.message, /补记加分/);
+  const expected = (sessionId, points) => ({ session_id:sessionId,event_type:'SPECIAL_TRAINING_PRESENT',points,
+    linked:true,attendance_points:points,matches_version:true });
+  assert.deepEqual(await bonuses(), [expected(historical.id,2.5)]);
+
+  const second = await setPolicy({ ...policy.config, specialTrainingReward: 3 }, first.version);
+  const { specialTrainingReward, ...legacyConfig } = policy.config;
+  await setPolicy(legacyConfig, second.version);
+  assert.equal((await request('/scoring/config', 'command001')).config.specialTrainingReward,3);
+  await finalize(pending.id, pendingRecords);
+  assert.deepEqual(await bonuses(), [expected(historical.id,2.5),expected(pending.id,3)]);
+});

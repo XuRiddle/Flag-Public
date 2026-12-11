@@ -168,6 +168,21 @@ test('队员管理的归属与职务只提交当前学期的身份、中队、�
   assert.equal(refreshed, true);
 });
 
+test('动态主部门与跨部门任职可保留，修改普通资料不重传旧管理员类别或恢复已撤职职位', async () => {
+  const calls = [];
+  const source = { ...member, role: 'admin', primaryDepartmentId: 'custom-department', positionCodes: ['P_NEW'] };
+  const state = setup('views/MembersView.vue', 'form,openEdit,save', {
+    defineProps: () => ({ embedded: true, semesterActive: true, organizationMembers: [], positionOptions: [] }), withDefaults: value => value,
+    defineEmits: () => () => {}, session: { user: { id: 'manager', role: 'member', capabilities: ['member.manage'] } },
+    api: async (endpoint, options) => { if (options?.method) { calls.push(JSON.parse(options.body)); return { message: '已保存' }; } return [source]; },
+  });
+  state.openEdit(source); state.form.phone = '13800000000';
+  await state.save();
+  assert.deepEqual(calls, [{ phone: '13800000000' }]);
+  assert.equal(state.form.primaryDepartmentId, 'custom-department');
+  assert.deepEqual(Array.from(state.form.positionCodes), ['P_NEW']);
+});
+
 function organizationFixture(status = 'ACTIVE') {
   return {
     semester: { id: 'semester-a', name: '当前学期', status },
@@ -432,18 +447,20 @@ test('管理员编辑尺码只提交变更字段，清空尺码写入 null 并�
   assert.deepEqual(calls, [{ clothingSize: null, shoeSize: '43' }]);
 });
 
+function accountSettings(api) {
+  return setup('views/AccountSettingsView.vue', 'profile,contacts,contactStatus,selectedCollege,fieldFeedback,saving,measurements,load,saveContact,saveMeasurements,changeCollege', {
+    currentUiTheme: () => 'crimson-documentary', colleges: ['第一书院', '第二书院', '第五书院', '第四书院'],
+    IconUser: {}, IconPalette: {}, IconKey: {}, api,
+  });
+}
+
 test('队员保存尺码只修改本人资料，零改动不请求且可独立清空尺码', async () => {
   const calls = [];
   const ownProfile = { ...member, heightCm: 175, headCircumferenceCm: 57.5, collegeRevision: 0, requests: [] };
-  const state = setup('views/AccountSettingsView.vue', 'measurements,load,saveMeasurements', {
-    isObserver: vue.ref(false), currentUiTheme: () => 'crimson-documentary', session: { user: { role: 'member' } },
-    colleges: [], IconUser: {}, IconPalette: {}, IconKey: {},
-    crimsonPreview: '', formationPreview: '',
-    api: async (endpoint, options) => {
-      assert.equal(endpoint, '/profile');
-      if (options?.method === 'PATCH') { calls.push(JSON.parse(options.body)); return { message: '已保存' }; }
-      return ownProfile;
-    },
+  const state = accountSettings(async (endpoint, options) => {
+    assert.equal(endpoint, '/profile');
+    if (options?.method === 'PATCH') { calls.push(JSON.parse(options.body)); return { message: '已保存' }; }
+    return ownProfile;
   });
   await state.load(); await state.saveMeasurements();
   assert.equal(calls.length, 0);
@@ -451,6 +468,83 @@ test('队员保存尺码只修改本人资料，零改动不请求且可独立�
   state.measurements.headCircumferenceCm = '';
   await state.saveMeasurements();
   assert.deepEqual(calls, [{ heightCm: 176.5, headCircumferenceCm: null }]);
+});
+
+test('手机号和邮箱独立保存，保留其他草稿，错误时可重试并可单独清空一栏', async () => {
+  const calls = [];
+  const current = { ...member, phone: '13800138000', email: 'previous@example.test', collegeRevision: 0, requests: [] };
+  const state = accountSettings(async (endpoint, options) => {
+    assert.equal(endpoint, '/profile');
+    if (!options) return { ...current };
+    assert.equal(options.method, 'PATCH');
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    if (body.email === 'draft@example.test') throw new Error('保存暂时失败');
+    Object.assign(current, body);
+    return { message: '已保存' };
+  });
+  await state.load();
+  await state.saveContact('phone');
+  assert.deepEqual(calls, []);
+  state.contacts.phone = ' 13900139000 ';
+  state.contacts.email = 'draft@example.test';
+  state.measurements.heightCm = 177;
+  assert.equal(state.contactStatus('phone'), '修改未保存');
+  await state.saveContact('phone');
+  assert.deepEqual(calls, [{ phone: '13900139000' }]);
+  assert.equal(state.contactStatus('phone'), '已保存');
+  assert.equal(state.contacts.email, 'draft@example.test');
+  assert.equal(current.email, 'previous@example.test');
+  assert.equal(state.measurements.heightCm, 177);
+  await state.saveContact('email');
+  assert.equal(state.contacts.email, 'draft@example.test');
+  assert.equal(state.contactStatus('email'), '保存暂时失败');
+  state.contacts.email = '';
+  await state.saveContact('email');
+  assert.deepEqual(calls.slice(1), [{ email: 'draft@example.test' }, { email: null }]);
+  assert.equal(current.phone, '13900139000');
+  assert.equal(current.email, null);
+  assert.equal(state.contactStatus('email'), '已保存');
+});
+
+test('书院选择后自动保存，版本冲突时恢复为服务器书院并保留联系方式草稿', async () => {
+  const calls = [];
+  const current = { ...member, college: '第二书院', collegeRevision: 4, requests: [] };
+  const state = accountSettings(async (endpoint, options) => {
+    assert.equal(endpoint, '/profile');
+    if (!options) return { ...current };
+    assert.equal(options.method, 'PATCH');
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    if (body.expectedRevision !== current.collegeRevision) throw Object.assign(new Error('书院信息已变更，请刷新个人资料'), { status: 409 });
+    current.college = body.college;
+    current.collegeRevision++;
+    return { message: '已保存' };
+  });
+  await state.load();
+  await state.changeCollege(''); await state.changeCollege('第二书院');
+  assert.deepEqual(calls, []);
+  state.contacts.phone = '13900139000';
+  const changed = state.changeCollege('第五书院');
+  assert.equal(state.selectedCollege.value, '第五书院');
+  assert.equal(state.saving.value, 'college');
+  await state.changeCollege('第一书院');
+  await changed;
+  assert.deepEqual(calls, [{ college: '第五书院', expectedRevision: 4 }]);
+  assert.equal(state.profile.value.college, '第五书院');
+  assert.equal(state.fieldFeedback.college.saved, true);
+
+  current.college = '第四书院';
+  current.collegeRevision = 6;
+  await state.changeCollege('第一书院');
+  assert.equal(state.selectedCollege.value, '第四书院');
+  assert.equal(state.fieldFeedback.college.saved, false);
+  assert.match(state.fieldFeedback.college.error, /书院信息已变更/);
+  assert.equal(state.contacts.phone, '13900139000');
+  await state.changeCollege('第一书院');
+  assert.deepEqual(calls.slice(1), [{ college: '第一书院', expectedRevision: 5 }, { college: '第一书院', expectedRevision: 6 }]);
+  assert.equal(state.profile.value.college, '第一书院');
+  assert.equal(state.fieldFeedback.college.saved, true);
 });
 
 function importSetup(api) {

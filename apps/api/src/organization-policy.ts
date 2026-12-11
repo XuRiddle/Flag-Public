@@ -15,7 +15,9 @@ export const POSITION_CODES = [
   'SECRETARY_GENERAL',
   'POLITICAL_COMMISSAR',
 ] as const;
-export type PositionCode = (typeof POSITION_CODES)[number];
+// Codes are stable directory keys. The built-in list remains a compatibility
+// vocabulary, never the allow-list for a newly configured appointment.
+export type PositionCode = string;
 export const PRESIDIUM_POSITIONS: readonly PositionCode[] = ['CAPTAIN', 'COACH', 'SECRETARY_GENERAL', 'POLITICAL_COMMISSAR'];
 
 const groupLabels: Record<DutyGroup, string> = {
@@ -41,17 +43,22 @@ export function organizationProfileError(
   memberType: MemberType,
   dutyGroup: DutyGroup | null,
   positionCodes: readonly PositionCode[],
+  primaryDepartmentId?: string | null,
 ): string | null {
   if (role === 'observer') {
     return memberType !== 'retired' || dutyGroup || positionCodes.length
       ? '参观者账号为非在役身份，不能分配组别或职务' : null;
   }
-  if (memberType === 'formal' && !dutyGroup) return '正式役队员必须选择所属组别';
+  if (memberType === 'formal' && !dutyGroup && !primaryDepartmentId) return '正式役队员必须选择所属组别或主部门';
   if (memberType === 'retired' && positionCodes.length) return '已退队人员不能任命职务';
+  if (primaryDepartmentId) return null;
   if (positionCodes.some((code) => code === 'SQUAD_CAPTAIN' || code === 'SABER_BEARER')
     && (memberType !== 'formal' || dutyGroup !== 'TRAINING')) {
     return '分队长和刀手必须是训练组正式役队员';
   }
+  // Dynamic selections have already been checked against their actual active
+  // departments. Cross-department appointments must not be coerced into one
+  // legacy duty_group or infer a technical admin account from a title.
   if (
     positionCodes.some((code) => code === 'LOGISTICS_LEAD' || code === 'LOGISTICS_MEMBER')
     && (memberType !== 'formal' || dutyGroup !== 'LOGISTICS')
@@ -66,10 +73,10 @@ export function organizationProfileError(
     || (positionCodes.includes('PUBLICITY_LEAD') && positionCodes.includes('PUBLICITY_MEMBER'))) {
     return '同一组的组长和组员身份不能同时选择';
   }
-  if (
-    positionCodes.some((code) => PRESIDIUM_POSITIONS.includes(code))
-    && role !== 'admin'
-  ) {
+  // Legacy clients have no dynamic department selection and keep their old
+  // account/category validation. New directory-aware callers returned above;
+  // their actual privileges are checked from grants before an appointment.
+  if (positionCodes.some(code=>PRESIDIUM_POSITIONS.includes(code)) && role!=='admin') {
     return '大队长、教练员、政委和秘书长必须使用系统管理员级账号';
   }
   if (positionCodes.some((code) => PRESIDIUM_POSITIONS.includes(code)) && dutyGroup !== 'PRESIDIUM') {
@@ -82,7 +89,9 @@ export function organizationUnitLabel(
   memberType: MemberType,
   dutyGroup: DutyGroup | null,
   previousLabel: string | null,
+  departmentName?: string | null,
 ): string | null {
+  if (departmentName) return departmentName;
   if (dutyGroup) return groupLabels[dutyGroup];
   if (memberType === 'reserve_first' || memberType === 'reserve_second') return '预备役';
   if (memberType === 'retired') return '已退队';

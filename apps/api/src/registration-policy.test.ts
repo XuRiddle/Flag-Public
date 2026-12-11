@@ -36,3 +36,9 @@ test('主席团按组别或任一主席团职务识别，不能借正式役或�
     assert.equal(registrationCategory({ memberType, positionCodes: [] }), 'RESERVE');
   }
 });
+
+test('动态注册使用已选择主部门，不按职务名称提升技术账号类别',()=>{
+  const primaryDepartmentId='10000000-0000-4000-8000-000000000001';
+  assert.equal(registrationProfileError({memberType:'formal',dutyGroup:null,positionCodes:['P_NEW_DEPARTMENT_JOB'],primaryDepartmentId},'member'),null);
+  assert.equal(registrationProfileError({memberType:'retained',dutyGroup:'PRESIDIUM',positionCodes:['CAPTAIN'],primaryDepartmentId},'member'),null);
+});

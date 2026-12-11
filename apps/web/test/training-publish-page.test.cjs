@@ -8,10 +8,10 @@ const vue = require('vue');
 const read = (file) => readFileSync(path.join(__dirname, '../src', file), 'utf8');
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const utilities = {};
-for (const file of ['training-planner.ts', 'task-planner.ts', 'view-access.ts', 'asset-navigation.ts']) {
+for (const file of ['training-planner.ts', 'task-planner.ts', 'view-access.ts', 'asset-navigation.ts', 'system-settings-navigation.ts', 'team-management-navigation.ts']) {
   const module = { exports: {} };
   vm.runInNewContext(ts.transpileModule(read(file), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText,
-    { module, exports: module.exports });
+    { module, exports: module.exports, require: (name) => { assert.equal(name, './view-access'); return utilities; } });
   Object.assign(utilities, module.exports);
 }
 
@@ -40,16 +40,80 @@ function setup(file, names, globals = {}) {
   return { ...context.subject, mount: async () => { for (const fn of mounted) await fn(); }, unmount: () => unmounted.forEach((fn) => fn()) };
 }
 
-function routeFixture(capabilities, role = 'member') {
+function routeFixture(capabilities, role = 'member', profile = {}) {
   const available = new Set(capabilities);
   let routes, guard;
   const router = { beforeEach: (fn) => { guard = fn; } };
   const app = { use: () => app, mount: () => {} };
   setup('main.ts', '', { createRouter: (options) => { routes = options.routes[2].children; return router; }, createWebHistory: () => {},
     createApp: () => app, defineComponent: () => ({}), hasToken: () => true, refreshSession: async () => {},
-    hasCapability: (code) => available.has(code), session: { user: { role } } });
-  return { routes, enter: (name, query = {}, hash = '') => { const record = routes.find((item) => item.name === name); return guard({ ...record, path: '/' + record.path, query, hash, meta: record.meta ?? {} }); } };
+    hasCapability: (code) => available.has(code), session: { user: { role, capabilities, ...profile } } });
+  return { routes, enter: (name, query = {}, hash = '') => {
+    const parent = routes.find((item) => item.children?.some((child) => child.name === name));
+    const record = (parent?.children ?? routes).find((item) => item.name === name);
+    const routePath = record.path.startsWith('/') ? record.path : '/' + [parent?.path, record.path].filter(Boolean).join('/');
+    return guard({ ...record, path: routePath, query, hash, meta: { ...parent?.meta, ...record.meta } });
+  } };
 }
+
+test('按职务授权显示开发者设置或操作日志菜单，直达路由进行同样的校验', () => {
+  const settings = 'developer.settings.manage';
+  const logs = 'audit.logs.read';
+  for (const { grants, paths, profile = {}, role = 'member' } of [
+    { grants: [], paths: [], role: 'admin' },
+    { grants: [settings], paths: ['/developer'] },
+    { grants: [logs], paths: ['/audit'] },
+    { grants: [settings, logs], paths: ['/developer', '/audit'] },
+    { grants: [settings, logs], paths: [], role: 'observer' },
+    { grants: [settings], paths: [], profile: { globalCapabilities: [] } },
+    { grants: [logs], paths: [], profile: { capabilityOverrides: [{ capabilityCode: logs, effect: 'DENY' }] } },
+    { grants: [], paths: ['/developer', '/audit'], profile: { systemAccessLevel: 'DEVELOPER' } },
+  ]) {
+    const actor = routeFixture(grants, role, profile);
+    const { visibleNavItems } = setup('components/AppShell.vue', 'visibleNavItems', {
+      session: { user: { role, capabilities: grants, ...profile } }, isObserver: vue.ref(role === 'observer'),
+    });
+    assert.deepEqual(Array.from(visibleNavItems.value, item => item.to).filter(path => ['/developer', '/audit'].includes(path)), paths);
+    for (const route of ['developer', 'audit']) {
+      assert.deepEqual(plain(actor.enter(route)), paths.includes(`/${route}`) ? true : { name: 'dashboard' });
+    }
+  }
+});
+
+test('志愿计分页签依据身份和查看权限显示', () => {
+  const { accessibleScoringTabs } = utilities;
+  const all = ['attendance', 'details', 'participation', 'task-assignment'];
+  for (const memberType of ['reserve_first', 'reserve_second']) {
+    const reserve = { role: 'member', memberType, capabilities: ['score.workspace.read.squad'] };
+    assert.deepEqual(plain(accessibleScoringTabs(reserve)), ['attendance']);
+  }
+  assert.deepEqual(plain(accessibleScoringTabs({ role: 'member', memberType: 'formal' })), ['attendance']);
+  for (const capability of ['score.workspace.read.squad', 'score.workspace.read']) {
+    assert.deepEqual(plain(accessibleScoringTabs({ role: 'member', memberType: 'formal', capabilities: [capability] })), all);
+  }
+  assert.deepEqual(plain(accessibleScoringTabs({ role: 'admin', memberType: 'formal' })), all);
+  assert.deepEqual(plain(accessibleScoringTabs({ role: 'member', memberType: 'retired', systemAccessLevel: 'DEVELOPER' })),
+    ['attendance', 'participation', 'task-assignment']);
+  assert.deepEqual(plain(accessibleScoringTabs({ role: 'observer' })), []);
+});
+
+test('旧个人考勤地址进入新页签，直接打开受限志愿计分页签会返回默认页', () => {
+  const squadGrant = ['score.workspace.read.squad'];
+  const reserve = routeFixture(squadGrant, 'member', { memberType: 'reserve_first' });
+  const oldPage = reserve.routes.find(({ path }) => path === 'my-attendance');
+  assert.deepEqual(plain(oldPage.redirect({ query: { from: 'dashboard' }, hash: '#records' })),
+    { name: 'scoring', query: { from: 'dashboard', tab: 'attendance' }, hash: '#records' });
+  assert.equal(reserve.enter('scoring', { tab: 'attendance' }), true);
+  for (const tab of ['details', 'participation', 'task-assignment', ['attendance', 'details']]) {
+    assert.deepEqual(plain(reserve.enter('scoring', { tab, from: 'dashboard' }, '#records')),
+      { name: 'scoring', query: { from: 'dashboard' }, hash: '#records', replace: true });
+  }
+  const captain = routeFixture(squadGrant, 'member', { memberType: 'formal' });
+  for (const tab of ['attendance', 'details', 'participation', 'task-assignment']) {
+    assert.equal(captain.enter('scoring', { tab }), true);
+  }
+  assert.deepEqual(plain(routeFixture([], 'observer').enter('scoring', { tab: 'attendance' })), { name: 'dashboard' });
+});
 
 test('旧发布链接重定向到有权限保护的日程中心，并保留备赛小组参数', () => {
   const manager = routeFixture(['attendance.manage', 'attendance.read.managed']);
@@ -88,6 +152,42 @@ test('考勤管理侧栏拆成训练和任务，参观者仍只看训练安排',
   assert.ok(!items().some((item) => ['/calendar', '/training-attendance', '/task-attendance'].includes(item.to)));
   assert.equal(state.navLabel(items().find((item) => item.to === '/attendance')), '训练安排');
   assert.deepEqual(plain(routeFixture(['attendance.read.managed'], 'observer').enter('task-attendance')), { name: 'dashboard' });
+});
+
+test('分队长的考勤管理能力可访问训练和任务考勤入口', () => {
+  const capabilities = ['attendance.records.manage.squad'];
+  const actor = routeFixture(capabilities);
+  assert.equal(actor.enter('training-attendance'), true);
+  assert.equal(actor.enter('task-attendance'), true);
+  assert.deepEqual(plain(actor.enter('calendar')), { name: 'dashboard' });
+  const { visibleNavItems } = setup('components/AppShell.vue', 'visibleNavItems', {
+    hasCapability: code => capabilities.includes(code),
+  });
+  const paths = Array.from(visibleNavItems.value, item => item.to);
+  assert.ok(paths.includes('/training-attendance') && paths.includes('/task-attendance'));
+  assert.ok(!paths.includes('/calendar'));
+});
+
+test('队伍管理打开有权访问的第一个栏目，旧直达链接继续校验各自权限', () => {
+  const fullTeam = routeFixture(['organization.squadron.manage', 'organization.squad.read.managed', 'attendance.read.managed'], 'admin');
+  assert.deepEqual(plain(fullTeam.enter('team-management', { from: 'dashboard' }, '#members')),
+    { name: 'squadrons', query: { from: 'dashboard' }, hash: '#members', replace: true });
+  const parent = fullTeam.routes.find((record) => record.name === 'team-management');
+  assert.deepEqual(plain(parent.children.map((record) => record.path)), ['/squadrons', '/squads', '/training-groups']);
+  for (const child of parent.children) assert.equal(fullTeam.enter(child.name), true);
+
+  const squadMember = routeFixture(['organization.squad.join']);
+  const observer = routeFixture(['organization.squad.read.managed', 'attendance.read.managed'], 'observer');
+  for (const account of [squadMember, observer]) {
+    assert.deepEqual(plain(account.enter('team-management')), { name: 'squads', query: {}, hash: '', replace: true });
+    assert.equal(account.enter('squads'), true);
+    for (const restricted of ['squadrons', 'training-groups']) {
+      assert.deepEqual(plain(account.enter(restricted)), { name: 'dashboard' });
+    }
+  }
+  assert.deepEqual(plain(routeFixture(['attendance.read.managed']).enter('team-management')),
+    { name: 'training-groups', query: {}, hash: '', replace: true });
+  assert.deepEqual(plain(routeFixture([]).enter('team-management')), { name: 'dashboard' });
 });
 
 test('保留的独立发布页组件仍可回溯，保留发布结果和场次链接', async () => {

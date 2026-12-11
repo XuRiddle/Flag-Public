@@ -35,19 +35,18 @@ export class RegistrationController {
 
 @Controller('registration/admin')
 @UseGuards(AppAuthGuard)
-@Roles('admin', 'observer')
 @RequireCapabilities('member.manage', 'organization.structure.manage')
 export class RegistrationAdminController {
   constructor(private readonly registration: RegistrationService) {}
 
   @Get('context')
   @RequireCapabilities('member.read.managed')
-  context() { return this.registration.adminContext(); }
+  context(@CurrentUser() actor:AuthUser) { return this.registration.adminContext(actor); }
 
   @Get()
   @RequireCapabilities('member.read.managed')
   @Header('Cache-Control', 'no-store')
-  list(@Query() dto: RegistrationListDto) { return this.registration.list(dto); }
+  list(@CurrentUser() actor:AuthUser,@Query() dto: RegistrationListDto) { return this.registration.list(dto,actor); }
 
   @Patch('settings')
   settings(@CurrentUser() actor: AuthUser, @Body() dto: RegistrationSettingsDto) {

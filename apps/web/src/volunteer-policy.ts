@@ -2,6 +2,7 @@ import type { TrainingDefaults } from './training-planner';
 export interface VolunteerPolicy {
   trainingDefaults: TrainingDefaults;
   taskRewards: { LARGE: number; SMALL: number };
+  specialTrainingReward: number | null;
   baseScore: number; fullHours: number; decimals: number; capAtFullHours: boolean;
   coefficients: Record<string, number>; fixedHours: { retained: boolean; retired: boolean };
   penalties: Record<string, { reserve: number; other: number }>;

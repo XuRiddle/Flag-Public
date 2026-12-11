@@ -1,3 +1,4 @@
+import { assertGlobalCapability, isGlobalCapability } from './organization-access';
 import { canReadTeam } from './observer-policy';
 import {
   BadRequestException,
@@ -35,7 +36,6 @@ class CreateSemesterDto {
 
 @Controller('semesters')
 @UseGuards(AppAuthGuard)
-@Roles('admin', 'observer')
 export class SemestersController {
   constructor(private readonly db: DatabaseService, private readonly summaries: ScoringSummaryService, private readonly policies: ScoringConfigService) {}
 
@@ -58,7 +58,8 @@ export class SemestersController {
   }
 
   @Get()
-  async list() {
+  async list(@CurrentUser() actor: AuthUser) {
+    if (actor.role !== 'admin') assertGlobalCapability(actor,'report.export');
     const result = await this.db.query(
       `SELECT s.id, s.name, TO_CHAR(s.starts_on, 'YYYY-MM-DD') AS "startsOn",
               TO_CHAR(s.ends_on, 'YYYY-MM-DD') AS "endsOn",
@@ -88,11 +89,11 @@ export class SemestersController {
   }
 
   @Get(':id/results')
-  @Roles('admin')
   async results(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    if (user.role !== 'admin') assertGlobalCapability(user,'report.export');
     const summary = await this.summaries.get(id);
     return { semester: summary.semester, finalized: summary.semester.status === 'CLOSED',
-      members: summary.members.filter((row) => row.semesterActive && (canReadTeam(user) || row.id === user.id)) };
+      members: summary.members.filter((row) => row.semesterActive && (canReadTeam(user) || isGlobalCapability(user,'report.export') || row.id === user.id)) };
   }
 
   @Post()

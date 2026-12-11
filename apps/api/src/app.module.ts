@@ -14,6 +14,7 @@ import { AssetBorrowSpecialAccessController } from './asset-borrow-special-acces
 import { AssetBorrowPolicyService } from './asset-borrow-policy.service';
 import { AdminController } from './admin.controller';
 import { AttendanceController } from './attendance.controller';
+import { AttendanceAutomationController } from './attendance-automation.controller';
 import { CompetitionGroupsController } from './competition-groups.controller';
 import { AppAuthGuard, AuthController, AuthService } from './auth';
 import { DashboardController } from './dashboard.controller';
@@ -42,6 +43,16 @@ import { TeamNotificationsService } from './team-notifications.service';
 import { MailDeliveryService } from './mail-delivery.service';
 import { TrainingScheduleController } from './training-schedule.controller';
 import { DeveloperController } from './developer.controller';
+import { LoginAppearancePublicController, LoginAppearanceDeveloperController } from './login-appearance.controller';
+import { LoginAppearanceService } from './login-appearance.service';
+import { SeasonalEffectsPublicController, SeasonalEffectsDeveloperController } from './seasonal-effects.controller';
+import { SeasonalEffectsService } from './seasonal-effects.service';
+import { ChristmasDecorDeveloperController, ChristmasDecorPublicController } from './christmas-decor.controller';
+import { ChristmasDecorService } from './christmas-decor.service';
+import { OrganizationCatalogPublicController, OrganizationCatalogController, OrganizationSchemaDeveloperController } from './organization-catalog.controller';
+import { OrganizationCatalogService } from './organization-catalog.service';
+import { OrganizationAccessService } from './organization-access';
+import { OrganizationAppointmentsController } from './organization-appointments.controller';
 import { CalendarController } from './calendar.controller';
 import { ParticipationStatisticsController } from './participation-statistics.controller';
 
@@ -58,6 +69,16 @@ import { ParticipationStatisticsController } from './participation-statistics.co
     ParticipationStatisticsController,
     TrainingScheduleController,
     DeveloperController,
+    LoginAppearancePublicController,
+    LoginAppearanceDeveloperController,
+    SeasonalEffectsPublicController,
+    SeasonalEffectsDeveloperController,
+    ChristmasDecorPublicController,
+    ChristmasDecorDeveloperController,
+    OrganizationCatalogPublicController,
+    OrganizationCatalogController,
+    OrganizationSchemaDeveloperController,
+    OrganizationAppointmentsController,
     TeamNotificationsController,
     VisitingController,
     ProfileController,
@@ -74,6 +95,7 @@ import { ParticipationStatisticsController } from './participation-statistics.co
     AssetBorrowSpecialAccessController,
     MembersController,
     AttendanceController,
+    AttendanceAutomationController,
     CompetitionGroupsController,
     ScoringController,
     SemestersController,
@@ -89,6 +111,6 @@ import { ParticipationStatisticsController } from './participation-statistics.co
     RegistrationController,
     RegistrationAdminController,
   ],
-  providers: [TeamNotificationsService, MailDeliveryService, ScoringConfigService, ScoringSummaryService, DeductionsService, DatabaseService, AuthorizationService, AuthService, AppAuthGuard, RegistrationService, TrainingLifecycleService, AssetBorrowPolicyService],
+  providers: [OrganizationCatalogService, OrganizationAccessService, SeasonalEffectsService, ChristmasDecorService, LoginAppearanceService, TeamNotificationsService, MailDeliveryService, ScoringConfigService, ScoringSummaryService, DeductionsService, DatabaseService, AuthorizationService, AuthService, AppAuthGuard, RegistrationService, TrainingLifecycleService, AssetBorrowPolicyService],
 })
 export class AppModule {}

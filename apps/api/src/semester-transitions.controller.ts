@@ -36,10 +36,8 @@ import { DatabaseService } from './database.service';
 import {
   DUTY_GROUPS,
   organizationUnitLabel,
-  POSITION_CODES,
   PRESIDIUM_POSITIONS,
   type DutyGroup,
-  type PositionCode,
 } from './organization-policy';
 import {
   transitionKind,
@@ -47,6 +45,8 @@ import {
   transitionSummary,
 } from './semester-transition-policy';
 import type { AuthUser, MemberType, UserRole } from './types';
+import { departmentIsUsable } from './organization-appointments.policy';
+import { loadOrganizationDepartments, legacyDepartmentGroup } from './organization-directory';
 
 const MEMBER_TYPES: MemberType[] = ['reserve_first', 'reserve_second', 'formal', 'retained', 'retired'];
 const USER_ROLES: UserRole[] = ['member', 'admin'];
@@ -57,8 +57,8 @@ class SemesterTransitionItemDto {
   @IsIn(USER_ROLES) targetRole!: UserRole;
   @IsOptional() @IsIn(DUTY_GROUPS) targetDutyGroup?: DutyGroup | null;
   @IsOptional() @IsString() @MaxLength(30) targetGradeLabel?: string | null;
-  @IsArray() @ArrayUnique() @ArrayMaxSize(POSITION_CODES.length)
-  @IsIn(POSITION_CODES, { each: true }) positionCodes!: PositionCode[];
+  @IsArray() @ArrayUnique() @ArrayMaxSize(100)
+  @IsString({ each: true }) @MaxLength(40, { each: true }) positionCodes!: string[];
   @IsBoolean() isActive!: boolean;
 }
 
@@ -102,7 +102,9 @@ interface SourceMemberRow {
   grade_label: string | null;
   duty_group: DutyGroup | null;
   org_unit: string | null;
-  position_codes: PositionCode[];
+  position_codes: string[];
+  primary_department_id: string | null;
+  department_ids: string[];
   squadron_name: string | null;
   open_loan_count: number;
   pending_leave_count: number;
@@ -115,7 +117,7 @@ interface NormalizedTransitionItem {
   targetRole: UserRole;
   targetDutyGroup: DutyGroup | null;
   targetGradeLabel: string | null;
-  positionCodes: PositionCode[];
+  positionCodes: string[];
   isActive: boolean;
 }
 
@@ -179,6 +181,8 @@ export class SemesterTransitionsController {
         dutyGroup: member.duty_group,
         orgUnit: member.org_unit,
         positionCodes: member.position_codes,
+        primaryDepartmentId: member.primary_department_id,
+        departmentIds: member.department_ids,
         squadronName: member.squadron_name,
         openLoanCount: member.open_loan_count,
         pendingLeaveCount: member.pending_leave_count,
@@ -219,9 +223,12 @@ export class SemesterTransitionsController {
         const sourceMembers = await this.sourceMembers(client, payload.sourceSemesterId);
         const sourceById = new Map(sourceMembers.map((member) => [member.id, member]));
 
+        const departments = await loadOrganizationDepartments(client);
         for (const item of payload.items) {
           const source = sourceById.get(item.userId)!;
-          const orgUnit = organizationUnitLabel(item.targetMemberType, item.targetDutyGroup, source.org_unit);
+          const primary = this.targetDepartment(item, source, departments);
+          const dutyGroup = legacyDepartmentGroup(departments,primary?.id ?? null);
+          const orgUnit = primary?.name ?? organizationUnitLabel(item.targetMemberType,dutyGroup,source.org_unit);
           await client.query(
             `INSERT INTO semester_memberships(
                semester_id, user_id, member_type, grade_label, org_unit,
@@ -229,10 +236,22 @@ export class SemesterTransitionsController {
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
             [
               targetSemesterId, item.userId, item.targetMemberType, item.targetGradeLabel,
-              orgUnit, item.isActive, item.targetDutyGroup, item.targetRole,
+              orgUnit, item.isActive, dutyGroup, item.targetRole,
             ],
           );
           if (item.isActive) {
+            const extraDepartments = (await client.query<{ department_id: string }>(
+              'SELECT department_id FROM organization_positions WHERE code=ANY($1::varchar[]) AND is_active', [item.positionCodes],
+            )).rows.map(row=>row.department_id);
+            const departmentIds = [...new Set([
+              ...(primary ? [primary.id] : []),
+              ...source.department_ids.filter(id => id !== source.primary_department_id && departmentIsUsable(departments,id)),
+              ...extraDepartments,
+            ])];
+            for (const departmentId of departmentIds) await client.query(
+              `INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary,assigned_by)
+               VALUES($1,$2,$3,$4,$5)`, [targetSemesterId,item.userId,departmentId,departmentId===primary?.id,actor.id],
+            );
             for (const positionCode of item.positionCodes) {
               await client.query(
                 `INSERT INTO member_position_assignments(
@@ -304,6 +323,16 @@ export class SemesterTransitionsController {
     };
   }
 
+  private targetDepartment(item: NormalizedTransitionItem, source: SourceMemberRow, departments: Awaited<ReturnType<typeof loadOrganizationDepartments>>) {
+    if (!item.isActive) return undefined;
+    const preserved = item.targetDutyGroup === source.duty_group && source.primary_department_id
+      ? departments.find(department => department.id===source.primary_department_id && departmentIsUsable(departments,department.id))
+      : undefined;
+    if (preserved) return preserved;
+    if (item.targetDutyGroup) return departments.find(department => department.legacyDutyGroup===item.targetDutyGroup && departmentIsUsable(departments,department.id));
+    return item.targetMemberType==='formal' ? undefined : departments.find(department => department.code==='TEAM' && department.isActive);
+  }
+
   private async buildPreview(runner: QueryRunner, payload: NormalizedTransitionPayload) {
     const sourceResult = await runner.query<SourceSemesterRow>(
       `SELECT id, name, TO_CHAR(starts_on, 'YYYY-MM-DD') AS starts_on,
@@ -320,6 +349,12 @@ export class SemesterTransitionsController {
     const sourceById = new Map(sourceMembers.map((member) => [member.id, member]));
     const errors: string[] = [];
     const warnings: string[] = [];
+    const departments = await loadOrganizationDepartments(runner);
+    const catalogRevision = (await runner.query<{revision:number}>('SELECT revision FROM organization_schema_state WHERE id=TRUE')).rows[0]?.revision;
+    const selectedCodes = [...new Set(payload.items.flatMap(item=>item.positionCodes))];
+    const activePositions = new Set((await runner.query<{code:string;department_id:string}>(
+      'SELECT code,department_id FROM organization_positions WHERE code=ANY($1::varchar[]) AND is_active', [selectedCodes],
+    )).rows.filter(position=>departmentIsUsable(departments,position.department_id)).map(position=>position.code));
 
     if (payload.targetEndsOn < payload.targetStartsOn) errors.push('新学期结束日期不能早于开始日期');
     if (payload.targetStartsOn <= sourceSemester.ends_on) errors.push('新学期开始日期必须晚于来源学期结束日期');
@@ -345,12 +380,15 @@ export class SemesterTransitionsController {
       if (!source) continue;
       const entry=(await runner.query<{joined_on:string|null}>("SELECT TO_CHAR(joined_on,'YYYY-MM-DD') AS joined_on FROM users WHERE id=$1",[item.userId])).rows[0];
       item.targetMemberType=reserveTypeForSemester(item.targetMemberType,entry?.joined_on,payload.targetStartsOn);
+      if (item.positionCodes.some(code=>!activePositions.has(code))) errors.push(`${source.display_name}：所选职务或部门已停用，请重新选择。`);
+      const primary = this.targetDepartment(item,source,departments);
       const profileError = transitionProfileError({
         memberType: item.targetMemberType,
         role: item.targetRole,
         dutyGroup: item.targetDutyGroup,
         positionCodes: item.positionCodes,
         isActive: item.isActive,
+        primaryDepartmentId: primary?.id ?? null,
       });
       if (profileError) errors.push(`${source.display_name}：${profileError}`);
       const changedFields: string[] = [];
@@ -412,10 +450,12 @@ export class SemesterTransitionsController {
       gradeLabel: member.grade_label,
       dutyGroup: member.duty_group,
       orgUnit: member.org_unit,
+      primaryDepartmentId: member.primary_department_id,
+      departmentIds: [...member.department_ids].sort(),
       positionCodes: [...member.position_codes].sort(),
     })))).digest('hex');
     const previewToken = errors.length ? null : createHash('sha256')
-      .update(JSON.stringify({ payload, sourceFingerprint }))
+      .update(JSON.stringify({ payload,sourceFingerprint,catalogRevision }))
       .digest('hex');
 
     return {
@@ -455,6 +495,10 @@ export class SemesterTransitionsController {
       `SELECT u.id, u.username, u.display_name, u.student_no,
               COALESCE(sm.account_role, u.role)::text AS source_role,
               sm.member_type, sm.grade_label, sm.duty_group, sm.org_unit,
+              (SELECT d.department_id FROM member_department_memberships d WHERE d.semester_id=sm.semester_id
+                AND d.user_id=sm.user_id AND d.ended_at IS NULL AND d.is_primary) AS primary_department_id,
+              ARRAY(SELECT d.department_id FROM member_department_memberships d WHERE d.semester_id=sm.semester_id
+                AND d.user_id=sm.user_id AND d.ended_at IS NULL ORDER BY d.department_id) AS department_ids,
               COALESCE((
                 SELECT JSONB_AGG(mpa.position_code ORDER BY mpa.position_code)
                 FROM member_position_assignments mpa

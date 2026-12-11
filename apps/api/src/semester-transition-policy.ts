@@ -2,7 +2,6 @@ import type { MemberType, UserRole } from './types';
 import {
   organizationProfileError,
   type DutyGroup,
-  type PositionCode,
 } from './organization-policy';
 
 export const TRANSITION_KINDS = ['CONTINUE', 'PROMOTE', 'DEMOTE', 'RETAIN', 'RETIRE'] as const;
@@ -12,8 +11,9 @@ export interface TransitionTargetProfile {
   memberType: MemberType;
   role: UserRole;
   dutyGroup: DutyGroup | null;
-  positionCodes: readonly PositionCode[];
+  positionCodes: readonly string[];
   isActive: boolean;
+  primaryDepartmentId?: string | null;
 }
 
 const memberRank: Record<MemberType, number> = {
@@ -46,6 +46,7 @@ export function transitionProfileError(profile: TransitionTargetProfile): string
     profile.memberType,
     profile.dutyGroup,
     profile.positionCodes,
+    profile.primaryDepartmentId,
   );
 }
 
@@ -54,7 +55,7 @@ export function transitionSummary(
     sourceMemberType: MemberType;
     target: TransitionTargetProfile;
     sourceRole: UserRole;
-    sourcePositionCodes: readonly PositionCode[];
+    sourcePositionCodes: readonly string[];
   }>,
 ) {
   const counts: Record<TransitionKind, number> = {

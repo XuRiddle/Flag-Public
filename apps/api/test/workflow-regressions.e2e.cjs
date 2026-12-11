@@ -58,6 +58,7 @@ async function adminFixture(username) {
     SELECT $1,$1,password_hash,'admin','retained','主席团',FALSE FROM users WHERE username='command001' RETURNING id`, [username])).rows[0].id;
   await db.query(`INSERT INTO semester_memberships(semester_id,user_id,member_type,org_unit,duty_group,account_role)
     VALUES($1,$2,'retained','主席团','PRESIDIUM','admin')`, [semesterId, ids[username]]);
+  await db.query("INSERT INTO member_position_assignments(user_id,position_code) VALUES($1,'TEAM_ADMIN')", [ids[username]]);
   tokens[username] = (await request('/auth/login', '', 'POST', { username, password: 'DemoOnly-1234' })).accessToken;
 }
 async function resetAdministrators() {

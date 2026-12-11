@@ -35,6 +35,7 @@ const endpoint = '/participation-statistics';
 const assignmentEndpoint = endpoint + '/task-assignment';
 const day = (offset) => new Date(Date.now() + 8 * 3600000 + offset * 86400000).toISOString().slice(0, 10);
 let db, server, base, activeId, historicalId, draftId, recordedId, zeroId, departedId, adminId;
+let mixedSessionId, outsideSessionId;
 let created = false;
 let logs = '';
 
@@ -162,9 +163,21 @@ before(async () => {
     [activeId, [recordedId, zeroId]],
   );
 
+  await db.query(
+    `INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary)
+     SELECT $1,member.id,department.id,TRUE FROM users member CROSS JOIN organization_departments department
+     WHERE member.id=ANY($2::uuid[]) AND department.code='TRAINING'`, [activeId,[recordedId,zeroId]],
+  );
+
   for (const status of ['PRESENT', 'EXPLAINED_LATE', 'UNEXCUSED_LATE', 'EARLY_LEAVE', 'ABSENT', 'LEAVE_PERSONAL', 'LEAVE_SICK']) {
-    await addSession({ name: `训练 ${status}`, attendance: status, withoutTime: status === 'PRESENT' });
+    const id = await addSession({ name: `训练 ${status}`, attendance: status, withoutTime: status === 'PRESENT' });
+    if (status === 'PRESENT') mixedSessionId = id;
+    if (status === 'ABSENT') outsideSessionId = id;
   }
+  await db.query(
+    "INSERT INTO attendance_records (session_id, user_id, status, recorded_by) SELECT $1, id, 'PRESENT', $2 FROM users WHERE username = 'reserve001'",
+    [mixedSessionId, adminId],
+  );
   const approved = await addSession({ name: '已批准且有考勤', attendance: 'LEAVE_APPROVED' });
   await addLeaveRequest(approved, 'APPROVED');
   const unrecorded = await addSession({ name: '只有待审批和冻结名单', frozen: true });
@@ -226,7 +239,8 @@ test('开发者中心和操作日志按系统级别授权，普通管理员的�
   const audit = '/admin/audit-logs';
   const overview = '/developer/overview';
   const { user: admin } = await request('/auth/me', { actor: 'command001' });
-  assert.ok(admin.capabilities.includes('audit.read'));
+  assert.ok(!admin.capabilities.includes('audit.read'));
+  assert.ok(!admin.capabilities.includes('audit.logs.read'));
   for (const route of [audit, overview]) {
     await request(route, { status: 401 });
     for (const actor of ['command001', 'reserve001', 'visitor001']) {
@@ -307,6 +321,14 @@ test('分队长只读有效分队的当前名单，转队、兼带分队和撤�
       if (route !== scoreEndpoint) {
         assert.equal(result.semesterId, activeId);
         assert.deepEqual(result.semesters.map((semester) => semester.id), [activeId]);
+      }
+      if (route === assignmentEndpoint) {
+        assert.equal(result.sessions.some(session => session.id === outsideSessionId), false);
+        for (const session of result.sessions) {
+          assert.ok(Object.keys(session.attendance).every(id => expected.includes(id)));
+        }
+        const mixed = result.sessions.find(session => session.id === mixedSessionId);
+        assert.deepEqual(mixed?.attendance, expected.includes(reserve.id) ? { [reserve.id]: 'PRESENT' } : undefined);
       }
     }
   }
@@ -426,6 +448,7 @@ test('任务参考按训练及任务类别区分实际、历史安排、待出�
   await addSession({ name: '仍开放的未来大任务', kind: 'TASK', taskSize: 'LARGE', frozen: true, date: day(4), status: 'OPEN' });
   await addSession({ name: '已取消的大任务', kind: 'TASK', taskSize: 'LARGE', frozen: true, date: day(5), status: 'CANCELLED' });
   await addSession({ name: '已关闭的未来大任务', kind: 'TASK', taskSize: 'LARGE', frozen: true, date: day(6), status: 'CLOSED' });
+  await addSession({ name: '已开始但尚未登记的小任务', kind: 'TASK', taskSize: 'SMALL', frozen: true });
 
   const result = await request(assignmentEndpoint, { actor });
   const row = result.members.find((member) => member.id === recordedId);
@@ -437,7 +460,7 @@ test('任务参考按训练及任务类别区分实际、历史安排、待出�
     COMPETITION: { recorded: 1, attended: 1, leave: 0, absent: 0 },
   });
   assert.deepEqual(row.task, {
-    SMALL: { assigned: 4, pending: 0, recorded: 4, attended: 2, lastAssignedOn: day(-5) },
+    SMALL: { assigned: 5, pending: 0, recorded: 4, attended: 2, lastAssignedOn: day(-5) },
     LARGE: { assigned: 3, pending: 2, recorded: 0, attended: 0, lastAssignedOn: null },
     UNSIZED: { assigned: 0, pending: 0, recorded: 1, attended: 1, lastAssignedOn: null },
   });
@@ -448,11 +471,42 @@ test('任务参考按训练及任务类别区分实际、历史安排、待出�
   assert.equal(result.members.some((member) => member.username === 'visitor001'), false);
   assert.deepEqual(Object.keys(row).sort(), ['displayName', 'id', 'memberType', 'orgUnit', 'task', 'taskCandidate', 'training', 'username']);
 
+  const sessions = new Map(result.sessions.map(session => [session.name, session]));
+  assert.deepEqual(result.sessions.map(session => session.date), result.sessions.map(session => session.date).sort().reverse());
+  const expectCell = (name, kind, category, state, pending = false) => {
+    const session = sessions.get(name);
+    assert.ok(session, name);
+    assert.equal(session.kind, kind, name);
+    assert.equal(session.category, category, name);
+    assert.equal(session.pending, pending, name);
+    assert.equal(session.attendance[recordedId], state, name);
+    assert.equal(Object.hasOwn(session.attendance, zeroId), false, name);
+  };
+  expectCell('分类小训练', 'TRAINING', 'WEEKDAY', 'PRESENT');
+  expectCell('分类大训练', 'TRAINING', 'WEEKEND', 'ABSENT');
+  expectCell('分类备赛训练', 'TRAINING', 'COMPETITION', 'PRESENT');
+  expectCell('已批准且有考勤', 'TRAINING', 'SPECIAL', 'LEAVE_APPROVED');
+  expectCell('小任务 TASK_LATE', 'TASK', 'SMALL', 'TASK_LATE');
+  expectCell('小任务 TASK_MISSED_DUE_TO_LATE', 'TASK', 'SMALL', 'TASK_MISSED_DUE_TO_LATE');
+  expectCell('已开始但尚未登记的小任务', 'TASK', 'SMALL', 'ASSIGNED');
+  expectCell('旧任务', 'TASK', 'UNSIZED', 'PRESENT');
+  expectCell('已安排且未开始的大任务', 'TASK', 'LARGE', 'PENDING', true);
+  expectCell('仍开放的未来大任务', 'TASK', 'LARGE', 'PENDING', true);
+  expectCell('已关闭的未来大任务', 'TASK', 'LARGE', 'ASSIGNED');
+  assert.equal(sessions.get('分类小训练').time, '10:00');
+  assert.equal(sessions.get('旧任务').time, null);
+  for (const name of ['取消训练', '已取消的大任务', '未来训练', '只有待审批和冻结名单', '今天无集合时间的旧训练']) {
+    assert.equal(sessions.has(name), false, name);
+  }
+  assert.doesNotMatch(JSON.stringify(result.sessions), /隔离样例考勤备注|隔离样例请假原因/);
+
   const historical = await request(assignmentEndpoint + '?semesterId=' + historicalId, { actor });
   const past = historical.members.find((member) => member.id === recordedId);
   assert.deepEqual(past.task, { UNSIZED: { assigned: 0, pending: 0, recorded: 1, attended: 1, lastAssignedOn: null } });
   assert.deepEqual(past.training, {});
   assert.equal(past.taskCandidate, false);
+  assert.equal(historical.sessions.length, 1);
+  assert.deepEqual(historical.sessions[0].attendance, { [recordedId]: 'PRESENT' });
   await request(assignmentEndpoint + '?semesterId=' + draftId, { actor, status: 404 });
 });
 

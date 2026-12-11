@@ -67,11 +67,9 @@ export class DashboardController {
       ? await this.db.query<{ count: string }>(
           `SELECT COUNT(*)::text AS count FROM asset_loan_requests request
            WHERE request.status IN ('PENDING', 'APPROVED')
-             AND ($1::boolean OR EXISTS (
-               SELECT 1 FROM asset_loan_request_approvers assigned
-               WHERE assigned.request_id = request.id AND assigned.approver_id = $2
-             ))`,
-          [canReadTeam(user), user.id],
+             AND (organization_position_allows($1,'asset.uniform.review',request.requester_id,request.semester_id)
+               OR organization_position_allows($1,'asset.uniform.dispatch',request.requester_id,request.semester_id))`,
+          [user.id],
         )
       : { rows: [{ count: '0' }] };
     const ownPendingAssetRequests = await this.db.query<{ count: string }>(
@@ -88,8 +86,11 @@ export class DashboardController {
     const overdueLoans = await this.db.query<{ count: string }>(
       `SELECT COUNT(*)::text AS count FROM asset_loans
        WHERE status <> 'RETURNED' AND due_at IS NOT NULL AND due_at < NOW()
-         AND ($1::boolean = TRUE OR borrower_id = $2)`,
-      [canReadTeam(user) || assetAccess.canManageReturns, user.id],
+         AND ($1::boolean OR borrower_id=$2
+           OR ($3::boolean AND issued_by=$2)
+           OR EXISTS (SELECT 1 FROM semesters semester WHERE semester.is_active
+             AND organization_position_allows($2,'asset.loan.return.manage',asset_loans.borrower_id,semester.id)))`,
+      [canReadTeam(user), user.id, user.capabilities.includes('asset.non_uniform.return_issued')],
     );
     const lowStock = canReadTeam(user) || assetAccess.canManageStock
       ? await this.db.query<{ count: string }>(

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@tabler/icons-vue": "3.46.0",
+    "suncalc": "2.1.4",
     "vue": "3.5.46",
     "vue-router": "4.6.3"
   },

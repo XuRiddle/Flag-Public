@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { loadOrganizationDirectory } from '../organization-directory';
+import { registrationDepartmentName } from '../registration';
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { RouterLink } from 'vue-router';
 import { IconSearch } from '@tabler/icons-vue';
@@ -110,11 +112,11 @@ async function toggleSquadronStatus(squadron: Squadron) {
   }
 }
 function closeSquadronForm() { if (!saving.value) showSquadronForm.value = false; }
-onMounted(load);
+onMounted(() => { void loadOrganizationDirectory(); void load(); });
 </script>
 
 <template>
-  <section class="page-heading-row"><div><p class="eyebrow">组织管理</p><h2>中队管理</h2><p>查看中队概况、人员构成与成员名册，维护中队档案及当前队员归属。</p></div><div class="heading-actions"><RouterLink class="secondary-button" to="/organization">查看队伍架构</RouterLink><button v-if="canManage" class="primary-button" type="button" :disabled="loading || saving" data-tutorial="squadron-create" @click="openCreateSquadron">＋ 创建中队</button></div></section>
+  <section class="page-heading-row"><div><p class="eyebrow">组织管理</p><h2>中队管理</h2><p>查看中队概况、人员构成与成员名册，维护中队档案及当前队员归属。</p></div><div class="heading-actions"><RouterLink class="secondary-button" to="/organization">查看架构设置</RouterLink><button v-if="canManage" class="primary-button" type="button" :disabled="loading || saving" data-tutorial="squadron-create" @click="openCreateSquadron">＋ 创建中队</button></div></section>
   <div v-if="notice" class="alert success">{{ notice }}<button @click="notice = ''">×</button></div>
   <div v-if="error" class="alert error" role="alert">{{ error }}<button type="button" :disabled="loading || saving" @click="load">重新加载</button></div>
   <div v-if="loading && !data" class="loading-panel">正在读取中队档案…</div>
@@ -175,7 +177,7 @@ onMounted(load);
     </form>
   </div>
   <div v-if="viewingSquadron" class="modal-backdrop" @click.self="viewingSquadronId = null" @keydown.esc.prevent="viewingSquadronId = null">
-    <section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="squadron-members-title"><div class="modal-heading"><div><p class="eyebrow">中队成员</p><h3 id="squadron-members-title">{{ viewingSquadron.name }}</h3><p class="modal-subtitle">本学期 {{ roster(viewingSquadron.id).length }} 人</p></div><button type="button" aria-label="关闭中队成员" @click="viewingSquadronId = null">×</button></div><EmptyState v-if="!roster(viewingSquadron.id).length" title="本学期暂无有效成员" description="可通过队伍配置或队员管理设置中队归属。" /><ul v-else class="squadron-member-list"><li v-for="member in roster(viewingSquadron.id)" :key="member.id"><strong>{{ member.displayName }}</strong><span>{{ memberTypeLabels[member.memberType] }} · {{ member.orgUnit || '未分组' }}</span><small>{{ member.positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '无兼任职务' }}</small></li></ul><div class="modal-actions"><RouterLink class="secondary-button" to="/members">前往队员管理</RouterLink><button class="primary-button" type="button" @click="viewingSquadronId = null">关闭</button></div></section>
+    <section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="squadron-members-title"><div class="modal-heading"><div><p class="eyebrow">中队成员</p><h3 id="squadron-members-title">{{ viewingSquadron.name }}</h3><p class="modal-subtitle">本学期 {{ roster(viewingSquadron.id).length }} 人</p></div><button type="button" aria-label="关闭中队成员" @click="viewingSquadronId = null">×</button></div><EmptyState v-if="!roster(viewingSquadron.id).length" title="本学期暂无有效成员" description="可通过队伍配置或队员管理设置中队归属。" /><ul v-else class="squadron-member-list"><li v-for="member in roster(viewingSquadron.id)" :key="member.id"><strong>{{ member.displayName }}</strong><span>{{ memberTypeLabels[member.memberType] }} · {{ registrationDepartmentName(member.primaryDepartmentId, member.dutyGroup) }}</span><small>{{ member.positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '无兼任职务' }}</small></li></ul><div class="modal-actions"><RouterLink class="secondary-button" to="/members">前往队员管理</RouterLink><button class="primary-button" type="button" @click="viewingSquadronId = null">关闭</button></div></section>
   </div>
 </template>
 <style scoped>

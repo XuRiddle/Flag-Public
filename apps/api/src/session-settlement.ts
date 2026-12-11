@@ -5,6 +5,7 @@ import { attendanceLabels, type AttendanceStatus } from './scoring-policy';
 import { trainingAudienceSql } from './training-audience';
 import { outsideDeparturePeriodSql } from './member-departure';
 import { taskSizeLabels, type TaskSize } from './task-policy';
+import { awardSpecialTrainingAttendance } from './special-training-reward';
 
 // Call after locking the semester, like all other attendance/leave mutations.
 export async function assertLeaveSessionMutable(client: PoolClient, leaveId: string) {
@@ -58,6 +59,17 @@ export async function settleSession(client: PoolClient, id: string, actorId: str
       record.session_date, actorId, JSON.stringify({ sessionType: record.session_type, taskSize: record.task_size, trainingSessionId: id })]);
     await client.query('UPDATE attendance_records SET score_event_id = $2 WHERE id = $1', [record.id, event.rows[0].id]);
   }
-  await client.query(`UPDATE training_sessions SET finalized_at = NOW(), finalized_by = $2,
-    updated_at = NOW(), revision = revision + 1 WHERE id = $1`, [id, actorId]);
+  const { rows: [session] } = await client.query<{ semester_id: string; session_type: string; training_period: string }>(
+    `UPDATE training_sessions SET finalized_at=NOW(),finalized_by=$2,updated_at=NOW(),revision=revision+1
+     WHERE id=$1 RETURNING semester_id,session_type,training_period`, [id, actorId],
+  );
+  if (session?.session_type === 'TRAINING' && session.training_period === 'SPECIAL') {
+    const { rows: [policy] } = await client.query<{ points: number | null; version: string }>(
+      `SELECT (config->>'specialTrainingReward')::float8 AS points,version FROM semester_scoring_policies
+       WHERE semester_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, [session.semester_id],
+    );
+    if (policy) await awardSpecialTrainingAttendance(client, {
+      semesterId: session.semester_id, sessionId: id, actorId, points: policy.points, version: policy.version,
+    });
+  }
 }

@@ -2,22 +2,16 @@ import { Controller, ForbiddenException, Get, NotFoundException, Param, ParseUUI
 import { AppAuthGuard, CurrentUser } from './auth';
 import { DatabaseService } from './database.service';
 import { canReadTrainingSchedule } from './system-access';
-import { frozenTrainingRosterSql, trainingAudienceSql } from './training-audience';
-import { outsideDeparturePeriodSql } from './member-departure';
+import { existingTrainingAttendanceSql, openTrainingRosterSql, trainingAudienceSql } from './training-audience';
 import type { AuthUser } from './types';
 
-// Match attendance's published roster, including frozen competition/task participants.
-const roster = `${outsideDeparturePeriodSql('ts', 'u.id', true)} AND ((${frozenTrainingRosterSql('ts')} AND ${trainingAudienceSql('ts', 'u.id')}) OR
-  (NOT ${frozenTrainingRosterSql('ts')} AND u.is_active=TRUE AND sm.is_active=TRUE
-    AND sm.member_type IN ('reserve_first','reserve_second','formal')
-    AND (u.joined_on IS NULL OR u.joined_on<=ts.session_date) AND (u.left_on IS NULL OR u.left_on>=ts.session_date)
-    AND (${trainingAudienceSql('ts', 'u.id')} OR EXISTS(SELECT 1 FROM attendance_records ar WHERE ar.session_id=ts.id AND ar.user_id=u.id))))`;
+const roster = openTrainingRosterSql('ts', 'u', 'sm', existingTrainingAttendanceSql('ts', 'u.id'));
 const upcoming = `s.is_active=TRUE AND ts.status IN ('PLANNED','OPEN') AND ts.finalized_at IS NULL
   AND ts.session_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date
   AND ts.session_date BETWEEN s.starts_on AND s.ends_on`;
 
 interface ScheduleRow {
-  id: string; sessionType: string; isParticipant: boolean; hasMembership: boolean;
+  id: string; sessionType: string; isParticipant: boolean; hasMembership: boolean; inPublishedAudience: boolean;
   semesterStatus: string; myLeaveId: string | null; myLeaveStatus: string | null;
 }
 
@@ -31,23 +25,26 @@ export class TrainingScheduleController {
   }
 
   private async sessions(user: AuthUser, id: string | null = null) {
-    // Materialize each roster before counting so list and detail query plans use the same members.
-    const rows = (await this.db.query<ScheduleRow>(`WITH schedule_roster AS MATERIALIZED (
-      SELECT ts.id AS session_id,u.id AS user_id FROM training_sessions ts JOIN semesters s ON s.id=ts.semester_id
+    const rows = (await this.db.query<ScheduleRow>(`WITH schedule_roster AS (
+      SELECT ts.id AS session_id,COUNT(*)::int AS participant_count,BOOL_OR(u.id=$1) AS is_participant
+      FROM training_sessions ts JOIN semesters s ON s.id=ts.semester_id
       JOIN users u ON TRUE LEFT JOIN semester_memberships sm ON sm.user_id=u.id AND sm.semester_id=ts.semester_id
-      WHERE ${upcoming} AND ($2::uuid IS NULL OR ts.id=$2) AND (${roster})
+      WHERE ${upcoming} AND ($2::uuid IS NULL OR ts.id=$2) AND ${roster}
+      GROUP BY ts.id
     ) SELECT ts.id,ts.name,ts.session_type AS "sessionType",
       TO_CHAR(ts.session_date,'YYYY-MM-DD') AS "sessionDate",ts.scheduled_at AS "scheduledAt", ts.ends_at AS "endsAt",
       ts.training_period AS "trainingPeriod",ts.task_size AS "taskSize",ts.location,ts.status,
       ts.target_squadron_id AS "targetSquadronId",sq.name AS "targetSquadronName",
       ts.target_group_id AS "targetGroupId",ts.target_group_name AS "targetGroupName",
       s.status AS "semesterStatus",creator.display_name AS "createdByName",
-      (SELECT COUNT(*)::int FROM schedule_roster roster_member WHERE roster_member.session_id=ts.id) AS "participantCount",
-      EXISTS(SELECT 1 FROM schedule_roster roster_member WHERE roster_member.session_id=ts.id AND roster_member.user_id=$1) AS "isParticipant",
+      COALESCE(schedule_roster.participant_count,0) AS "participantCount",
+      COALESCE(schedule_roster.is_participant,FALSE) AS "isParticipant",
+      ${trainingAudienceSql('ts', '$1')} AS "inPublishedAudience",
       EXISTS(SELECT 1 FROM semester_memberships mine WHERE mine.user_id=$1 AND mine.semester_id=ts.semester_id
         AND mine.is_active=TRUE) AS "hasMembership",
       own_leave.id AS "myLeaveId",own_leave.status AS "myLeaveStatus"
       FROM training_sessions ts JOIN semesters s ON s.id=ts.semester_id
+      LEFT JOIN schedule_roster ON schedule_roster.session_id=ts.id
       LEFT JOIN squadrons sq ON sq.id=ts.target_squadron_id LEFT JOIN users creator ON creator.id=ts.created_by
       LEFT JOIN LATERAL(SELECT lr.id,lr.status FROM leave_requests lr
         WHERE lr.user_id=$1 AND lr.status<>'CANCELLED'
@@ -56,9 +53,9 @@ export class TrainingScheduleController {
         ORDER BY lr.created_at DESC,lr.id LIMIT 1) own_leave ON TRUE
       WHERE ${upcoming} AND ($2::uuid IS NULL OR ts.id=$2)
       ORDER BY ts.session_date,ts.scheduled_at NULLS LAST,ts.id`, [user.id, id])).rows;
-    return rows.map(({ hasMembership, semesterStatus, ...item }) => {
+    return rows.map(({ hasMembership, inPublishedAudience, semesterStatus, ...item }) => {
       const leaveUnavailableReason = item.sessionType !== 'TRAINING' ? '任务暂不支持在线请假，请联系任务负责人'
-        : !item.isParticipant ? '你不在本场参训名单中'
+        : !item.isParticipant || !inPublishedAudience ? '你不在本场参训名单中'
         : !hasMembership ? '你在本学期没有有效的队员身份'
         : semesterStatus !== 'ACTIVE' ? '本学期已停止提交新请假'
         : item.myLeaveId ? '本场已有请假记录，请在训练请假页跟进' : null;
@@ -82,7 +79,7 @@ export class TrainingScheduleController {
       COALESCE(sm.member_type,u.member_type) AS "memberType",(u.id=$1) AS "isMe"
       FROM training_sessions ts JOIN semesters s ON s.id=ts.semester_id
       JOIN users u ON TRUE LEFT JOIN semester_memberships sm ON sm.user_id=u.id AND sm.semester_id=ts.semester_id
-      WHERE ts.id=$2 AND ${upcoming} AND (${roster}) ORDER BY u.display_name,u.id`, [user.id, id])).rows;
+      WHERE ts.id=$2 AND ${upcoming} AND ${roster} ORDER BY u.display_name,u.id`, [user.id, id])).rows;
     return { ...session, participants };
   }
 }

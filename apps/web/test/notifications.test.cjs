@@ -75,20 +75,27 @@ test('兼容旧接口与无效时间，场次提醒显示真实场次时间', ()
 });
 
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
+class ApiError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
 function page(respond, query = {}) {
   const calls = [], hooks = {}, navigations = [];
   const route = vue.reactive({ query, fullPath: '/notifications' });
   const script = readFileSync(path.resolve(__dirname, '../src/views/NotificationsView.vue'), 'utf8')
     .match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*;\r?$/gm, '');
-  const code = ts.transpileModule(`${script}\n globalThis.state={form,preview,items,detail,context,error,notice,busy,composer,historyOpen,openHistory,closeHistory,historyKeydown,reminders,route,buildPreview,send,sendPending,sendProgress,sendSeconds,loadList,openDetail,startComposer,availableReminders,reminderGroups,selectedReminder,deliveryRecipients,skippedRecipients,previewEmail,previewPanel,editorCopy,applyTemplate};`, {
+  const code = ts.transpileModule(`${script}\n globalThis.state={form,preview,items,detail,context,error,notice,busy,composer,historyOpen,openHistory,closeHistory,historyKeydown,reminders,route,buildPreview,send,sendPending,sendProgress,sendSeconds,loadList,openDetail,startComposer,availableReminders,reminderGroups,selectedReminder,deliveryRecipients,skippedRecipients,previewEmail,previewPanel,editorCopy,applyTemplate,addImages,imageError,selectedImages,submitSend};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   const sandbox = vm.createContext({ ...output, computed: vue.computed, nextTick: vue.nextTick, reactive: vue.reactive, ref: vue.ref, watch: vue.watch,
     onMounted: (fn) => { hooks.mounted = fn; }, onBeforeUnmount: (fn) => { hooks.unmount = fn; },
-    useRoute: () => route, useRouter: () => ({ replace: async (location) => { navigations.push(location); } }), Error, Date, Set, crypto,
+    useRoute: () => route, useRouter: () => ({ replace: async (location) => { navigations.push(location); } }), Error, ApiError, Date, Set, crypto, FormData, URL,
     window: { dispatchEvent() {}, addEventListener: (event, fn) => { hooks[event] = fn; }, removeEventListener: (event) => { delete hooks[event]; } }, CustomEvent: class {},
     setTimeout, clearTimeout, setInterval: (fn, ms) => { if (ms === 30000) { hooks.timerCreated = true; hooks.poll = fn; return undefined; } return setInterval(fn, ms); }, clearInterval,
-    api: async (endpoint, options) => { calls.push({ endpoint, body: options?.body && JSON.parse(options.body) }); return respond(endpoint, options); },
+    api: async (endpoint, options) => {
+      const body = options?.body;
+      calls.push({ endpoint, body: typeof body === 'string' ? JSON.parse(body) : body });
+      return respond(endpoint, options);
+    },
   });
   vm.runInContext(code, sandbox);
   return { ...sandbox.state, calls, hooks, navigations };
@@ -102,6 +109,42 @@ async function readyPreview(state) {
   await state.buildPreview();
 }
 const sentRequests = (state) => state.calls.filter((c) => c.endpoint === '/notifications');
+test('编辑器读取调整后的图片上限，提交因上限降低被拒绝时保留图片并清除旧预览', async () => {
+  let limits = { maxImageMiB: 4, maxTotalMiB: 5 };
+  const state = page((endpoint) => {
+    if (endpoint === '/notifications/image-settings') return { ...limits };
+    if (endpoint === '/notifications') throw new ApiError('单张图片不能超过 3 MiB，请缩小或移除超限图片。', 422);
+    return previewResponse;
+  });
+  await readyPreview(state);
+  state.context.value.imageLimits = { maxImageMiB: 3, maxTotalMiB: 8 };
+  const chooseImage = (name, size) => state.addImages({ target: {
+    files: [new File([Buffer.alloc(size * 1024 * 1024)], name, { type: 'image/png' })], value: name,
+  } });
+  try {
+    await chooseImage('集合地点.png', 4);
+    assert.equal(state.imageError.value, '');
+    assert.equal(state.selectedImages.value.length, 1);
+    assert.equal(state.preview.value, null);
+    assert.equal(state.context.value.imageLimits.maxImageMiB, 4);
+    await chooseImage('路线.png', 2);
+    assert.match(state.imageError.value, /合计不能超过 5 MiB/);
+    assert.equal(state.selectedImages.value.length, 1);
+    await state.buildPreview();
+    const previewItems = state.calls.at(-1).body;
+    assert.equal(previewItems.get('images').size, 4 * 1024 * 1024);
+    assert.ok(state.preview.value);
+
+    limits = { maxImageMiB: 3, maxTotalMiB: 5 };
+    await state.submitSend();
+    assert.equal(state.preview.value, null);
+    assert.equal(state.selectedImages.value.length, 1);
+    assert.equal(state.context.value.imageLimits.maxImageMiB, 3);
+    assert.match(state.error.value, /请缩小或移除超限图片/);
+  } finally {
+    state.hooks.unmount();
+  }
+});
 test('应用邮件模板保留收件人，编辑和切换邮件类型时草稿分别保留', async () => {
   const state = page(() => previewResponse);
   await readyPreview(state);

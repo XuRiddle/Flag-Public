@@ -2,7 +2,7 @@
 import { formatChineseDate } from '../date-display';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { IconSearch } from '@tabler/icons-vue';
+import { IconArrowBack, IconCalendarX, IconHandMove, IconSearch, IconUsers } from '@tabler/icons-vue';
 import { api, hasCapability, session } from '../api';
 import { displayAccountId } from '../account-display';
 import EmptyState from '../components/EmptyState.vue';
@@ -197,9 +197,12 @@ onMounted(() => void load());
   <div v-if="notice" class="alert success">{{ notice }}<button type="button" @click="notice = ''">×</button></div>
 
   <section class="panel batch-workbench">
-    <div class="batch-section-tabs">
-      <button v-for="item in sections" :key="item.value" type="button" :class="{ active: section === item.value }" :disabled="running" @click="switchSection(item.value)"><span>{{ item.label }}</span><b>{{ item.count }}</b></button>
-    </div>
+    <nav class="section-tabs" aria-label="批量工作台栏目">
+      <button v-for="item in sections" :key="item.value" type="button" :aria-pressed="section === item.value" :disabled="running" @click="switchSection(item.value)">
+        <component :is="{ leaves: IconCalendarX, uniform: IconHandMove, returns: IconArrowBack, members: IconUsers }[item.value]" :size="18" :stroke-width="1.7" aria-hidden="true" />
+        <span>{{ item.label }}</span><b class="section-tab-count">{{ item.count }}</b>
+      </button>
+    </nav>
 
     <div class="batch-toolbar">
       <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="search" :disabled="running" placeholder="搜索人员、账号或事由" /></label>

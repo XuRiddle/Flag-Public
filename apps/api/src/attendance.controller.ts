@@ -1,22 +1,25 @@
+import { OrganizationAccessService, hasUnrestrictedTermAccess } from './organization-access';
+import type { CapabilityCode } from './authorization';
 import { ScoringConfigService } from './scoring-config.service';
 import { createHash } from 'node:crypto';
 import { sessionTimeRange } from './training-time';
 import { applySessionPriority, assertPriorityRevision, inspectSessionPriority } from './training-priority';
 import { ownAttendance } from './attendance-statistics';
-import { deleteTrainingSession, trainingDeletionSnapshot, refundSessionScores } from './training-deletion';
+import { deleteAttendanceSession, sessionDeletionSnapshot, refundSessionScores } from './training-deletion';
 import { policyAttendancePoints, trainingLeaveRule, snapshotLeavePoints } from './volunteer-policy';
 import { TRAINING_PERIODS, validTrainingDate, validTrainingTime, type TrainingPeriod, type TrainingDefaults } from './training-policy';
 import { settleSession } from './session-settlement';
-import { frozenTrainingRosterSql, trainingAudienceSql } from './training-audience';
-import { outsideDeparturePeriodSql } from './member-departure';
+import { automaticCloseAt, automaticSealAt, automaticallyClosable, automaticallySealable, automationSettingsJoin } from './attendance-automation';
+import { existingTrainingAttendanceSql, openTrainingRosterSql, trainingAudienceSql } from './training-audience';
 import { defaultTaskRewards, TASK_SIZES, TASK_ATTENDANCE_STATUSES, taskAttendancePoints, taskAudience, type TaskSize, type TaskRule } from './task-policy';
-import { assertAudienceRevision, competitionGroupAudience, eligibleTrainingGroupMembers, saveTrainingParticipants, trainingGroupConflicts, validateGroupTrainingScope } from './competition-groups';
+import { assertAudienceRevision, competitionGroupAudience, eligibleTrainingGroupMembers, trainingGroupConflicts, validateGroupTrainingScope } from './competition-groups';
 import { applyTrainingAudienceChange, inspectTrainingAudienceChange } from './training-audience-edit';
 import type { TrainingLeaveRule } from './training-policy';
 import { Type } from 'class-transformer';
 import { assertNoManualIncident } from './deduction-duplicates';
 import {
   BadRequestException,
+  ForbiddenException,
   Body,
   ConflictException,
   Controller,
@@ -41,6 +44,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  isUUID,
   Max,
   MaxLength,
   Min,
@@ -49,7 +53,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { AppAuthGuard, CurrentUser } from './auth';
-import { RequireCapabilities } from './authorization';
+import { RequireCapabilities, SQUAD_ATTENDANCE_RECORDS } from './authorization';
 import { DatabaseService } from './database.service';
 import { dayOfWeekForIsoDate, isoDatesMatchingWeekdays } from './date-utils';
 import {
@@ -59,6 +63,16 @@ import {
 import type { AuthUser, MemberType } from './types';
 
 const attendanceStatuses = Object.keys(attendanceLabels) as AttendanceStatus[];
+const attendanceListScope = `WITH squad_members AS MATERIALIZED (
+  SELECT semester_id,user_id FROM current_squad_attendance_members
+  WHERE captain_id=$2 AND $3::text='${SQUAD_ATTENDANCE_RECORDS}'
+)`;
+
+function attendanceListAllows(memberId: string) {
+  return `($1::boolean OR CASE WHEN $3::text='${SQUAD_ATTENDANCE_RECORDS}' THEN EXISTS(
+    SELECT 1 FROM squad_members WHERE semester_id=ts.semester_id AND user_id=${memberId}
+  ) ELSE organization_position_allows($2,$3,${memberId},ts.semester_id) END)`;
+}
 
 class CreateSessionDto {
   @IsString() @MinLength(2) @MaxLength(120) name!: string;
@@ -138,7 +152,7 @@ class CancelSessionDto {
 
 class DeleteSessionDto {
   @Matches(/^[a-f0-9]{64}$/) revision!: string;
-  @IsIn(['删除训练']) confirmation!: string;
+  @IsIn(['删除训练', '删除任务']) confirmation!: string;
 }
 
 interface ActiveSemesterRow {
@@ -174,6 +188,44 @@ interface ExistingAttendanceRow {
 export class AttendanceController {
   constructor(private readonly db: DatabaseService, private readonly policies: ScoringConfigService) {}
 
+  private readCapability(actor: AuthUser): CapabilityCode {
+    if (actor.capabilities.includes('attendance.read.managed')) return 'attendance.read.managed';
+    if (actor.capabilities.includes('attendance.manage')) return 'attendance.manage';
+    if (actor.capabilities.includes(SQUAD_ATTENDANCE_RECORDS)) return SQUAD_ATTENDANCE_RECORDS;
+    throw new ForbiddenException('当前职务没有查看考勤的权限。');
+  }
+
+  private recordCapability(actor: AuthUser) {
+    if (actor.capabilities.includes('attendance.manage')) return 'attendance.manage';
+    return actor.capabilities.includes(SQUAD_ATTENDANCE_RECORDS) ? SQUAD_ATTENDANCE_RECORDS : null;
+  }
+
+  private async memberScope(actor: AuthUser, capability: CapabilityCode, semesterId: string,
+    runner: Pick<DatabaseService, 'query'> = this.db) {
+    if (capability !== SQUAD_ATTENDANCE_RECORDS) {
+      return new OrganizationAccessService(this.db).managedUserIds(actor, capability, semesterId, runner);
+    }
+    const { rows } = await runner.query<{ user_id: string }>(
+      'SELECT user_id FROM current_squad_attendance_members WHERE captain_id=$1 AND semester_id=$2', [actor.id, semesterId],
+    );
+    return rows.map(({ user_id }) => user_id);
+  }
+
+  private async assertRosterScope(actor: AuthUser, semesterId: string, memberIds: string[],
+    runner: Pick<DatabaseService, 'query'> = this.db, capability: CapabilityCode = 'attendance.manage') {
+    const scope = await this.memberScope(actor, capability, semesterId, runner);
+    if (scope && memberIds.some(id => !scope.includes(id))) throw new ForbiddenException('参训名单包含当前职务管理范围以外的队员。');
+  }
+
+  private async restrictPublication(actor: AuthUser, semesterId: string, plan: Awaited<ReturnType<typeof inspectSessionPriority>>, runner: Pick<DatabaseService,'query'> = this.db) {
+    const scope = await new OrganizationAccessService(this.db).managedUserIds(actor,'attendance.manage',semesterId,runner);
+    if (scope) {
+      if (plan.participantIds.some(id => !scope.includes(id))) throw new ForbiddenException('参训名单包含当前职务管理范围以外的队员，请选择范围内人员或小组。');
+      plan.preview.members = plan.preview.members.filter(member => scope.includes(member.id));
+    }
+  }
+
+
   @Get('mine')
   @RequireCapabilities()
   async mine(@CurrentUser() user: AuthUser) {
@@ -187,9 +239,13 @@ export class AttendanceController {
   }
 
   @Get('sessions')
-  async sessions() {
+  @RequireCapabilities()
+  async sessions(@CurrentUser() actor: AuthUser) {
+    const readCapability = this.readCapability(actor);
+    const global = readCapability !== SQUAD_ATTENDANCE_RECORDS && hasUnrestrictedTermAccess(actor, readCapability);
     const result = await this.db.query(
-      `SELECT ts.id, ts.name, ts.session_type AS "sessionType",
+      `${attendanceListScope}
+       SELECT ts.id, ts.name, ts.session_type AS "sessionType",
               TO_CHAR(ts.session_date, 'YYYY-MM-DD') AS "sessionDate",
               ts.training_period AS "trainingPeriod", ts.scheduled_at AS "scheduledAt", ts.ends_at AS "endsAt", ts.task_size AS "taskSize",
               ts.location, ts.status, ts.target_squadron_id AS "targetSquadronId",
@@ -204,20 +260,30 @@ export class AttendanceController {
        JOIN semesters s ON s.id = ts.semester_id AND s.is_active = TRUE
        LEFT JOIN squadrons sq ON sq.id = ts.target_squadron_id
        LEFT JOIN attendance_records ar ON ar.session_id = ts.id
+         AND ${attendanceListAllows('ar.user_id')}
        LEFT JOIN users creator ON creator.id = ts.created_by
        LEFT JOIN users canceller ON canceller.id = ts.cancelled_by
        WHERE ts.status <> 'CANCELLED'
          AND ts.finalized_at IS NULL
+         AND ($1::boolean OR EXISTS(SELECT 1 FROM semester_memberships visible_member
+           WHERE visible_member.semester_id=ts.semester_id
+             AND (${trainingAudienceSql('ts','visible_member.user_id')} OR EXISTS(SELECT 1 FROM attendance_records visible_record WHERE visible_record.session_id=ts.id AND visible_record.user_id=visible_member.user_id))
+             AND ${attendanceListAllows('visible_member.user_id')}))
        GROUP BY ts.id, sq.name, creator.display_name, canceller.display_name
        ORDER BY ts.session_date ASC, ts.scheduled_at ASC NULLS LAST, ts.id ASC`,
+      [global,actor.id,readCapability],
     );
     return result.rows;
   }
 
   @Get('sessions/history')
-  async finalizedSessionHistory() {
+  @RequireCapabilities()
+  async finalizedSessionHistory(@CurrentUser() actor: AuthUser) {
+    const readCapability = this.readCapability(actor);
+    const global = readCapability !== SQUAD_ATTENDANCE_RECORDS && hasUnrestrictedTermAccess(actor, readCapability);
     const result = await this.db.query(
-      `SELECT ts.id, ts.name, ts.session_type AS "sessionType",
+      `${attendanceListScope}
+       SELECT ts.id, ts.name, ts.session_type AS "sessionType",
               TO_CHAR(ts.session_date, 'YYYY-MM-DD') AS "sessionDate",
               ts.training_period AS "trainingPeriod", ts.scheduled_at AS "scheduledAt", ts.ends_at AS "endsAt",
               ts.location, ts.target_squadron_id AS "targetSquadronId",
@@ -228,17 +294,27 @@ export class AttendanceController {
        JOIN semesters s ON s.id = ts.semester_id
        LEFT JOIN squadrons sq ON sq.id = ts.target_squadron_id
        LEFT JOIN attendance_records ar ON ar.session_id = ts.id
+         AND ${attendanceListAllows('ar.user_id')}
        WHERE ts.finalized_at IS NOT NULL AND ts.status <> 'CANCELLED'
+         AND ($1::boolean OR EXISTS(SELECT 1 FROM semester_memberships visible_member
+           WHERE visible_member.semester_id=ts.semester_id
+             AND (${trainingAudienceSql('ts','visible_member.user_id')} OR EXISTS(SELECT 1 FROM attendance_records visible_record WHERE visible_record.session_id=ts.id AND visible_record.user_id=visible_member.user_id))
+             AND ${attendanceListAllows('visible_member.user_id')}))
        GROUP BY ts.id, sq.name, s.name
        ORDER BY ts.session_date ASC, ts.scheduled_at ASC NULLS LAST, ts.id ASC`,
+      [global,actor.id,readCapability],
     );
     return result.rows;
   }
 
   @Get('sessions/cancelled')
-  async cancelledSessionHistory() {
+  @RequireCapabilities()
+  async cancelledSessionHistory(@CurrentUser() actor: AuthUser) {
+    const readCapability = this.readCapability(actor);
+    const global = readCapability !== SQUAD_ATTENDANCE_RECORDS && hasUnrestrictedTermAccess(actor, readCapability);
     const result = await this.db.query(
-      `SELECT ts.id, ts.name, ts.session_type AS "sessionType",
+      `${attendanceListScope}
+       SELECT ts.id, ts.name, ts.session_type AS "sessionType",
               TO_CHAR(ts.session_date, 'YYYY-MM-DD') AS "sessionDate",
               ts.training_period AS "trainingPeriod", ts.scheduled_at AS "scheduledAt", ts.ends_at AS "endsAt",
               ts.task_size AS "taskSize", ts.location, ts.status,
@@ -252,9 +328,15 @@ export class AttendanceController {
        LEFT JOIN squadrons sq ON sq.id = ts.target_squadron_id
        LEFT JOIN users canceller ON canceller.id = ts.cancelled_by
        LEFT JOIN attendance_records ar ON ar.session_id = ts.id
+         AND ${attendanceListAllows('ar.user_id')}
        WHERE ts.status = 'CANCELLED'
+         AND ($1::boolean OR EXISTS(SELECT 1 FROM semester_memberships visible_member
+           WHERE visible_member.semester_id=ts.semester_id
+             AND (${trainingAudienceSql('ts','visible_member.user_id')} OR EXISTS(SELECT 1 FROM attendance_records visible_record WHERE visible_record.session_id=ts.id AND visible_record.user_id=visible_member.user_id))
+             AND ${attendanceListAllows('visible_member.user_id')}))
        GROUP BY ts.id, s.id, sq.name, canceller.display_name
        ORDER BY ts.session_date ASC, ts.scheduled_at ASC NULLS LAST, ts.id ASC`,
+      [global,actor.id,readCapability],
     );
     return result.rows;
   }
@@ -279,9 +361,11 @@ export class AttendanceController {
 
   @Get('task-candidates')
   @RequireCapabilities('attendance.manage')
-  async taskCandidates() {
+  async taskCandidates(@CurrentUser() actor: AuthUser) {
     const semester = await this.requireActiveSemester();
-    return eligibleTrainingGroupMembers(this.db, semester.id, undefined, undefined, false);
+    const candidates = await eligibleTrainingGroupMembers(this.db, semester.id, undefined, undefined, false);
+    const scope = await new OrganizationAccessService(this.db).managedUserIds(actor,'attendance.manage',semester.id);
+    return scope ? candidates.filter(member=>scope.includes(member.id)) : candidates;
   }
 
   private async publicationPlan(runner: Pick<DatabaseService, 'query'>, semester: ActiveSemesterRow, dto: CreateSessionDto,
@@ -314,10 +398,11 @@ export class AttendanceController {
 
   @Post('sessions/preview')
   @RequireCapabilities('attendance.manage')
-  async previewSession(@Body() dto: CreateSessionDto) {
+  async previewSession(@CurrentUser() actor: AuthUser, @Body() dto: CreateSessionDto) {
     const semester = await this.requireActiveSemester();
     const policy = await this.policies.get(semester.id);
     const plan = await this.publicationPlan(this.db,semester,dto,policy);
+    await this.restrictPublication(actor,semester.id,plan.priority);
     const conflict = plan.existingNames.length>0 || plan.priority.preview.conflict;
     return { policyVersion:policy.version,audienceRevision:plan.task?.audienceRevision ?? plan.group?.audienceRevision,
       priorityRevision:plan.priority.revision,members:plan.priority.preview.members.filter(member=>member.selected),groupName:plan.group?.name,
@@ -369,6 +454,7 @@ export class AttendanceController {
         if (trainingPeriod === 'SPECIAL' && !time) throw new BadRequestException('请为特殊训练填写集合时间');
         const scheduledAt = time ? `${dto.sessionDate}T${time}:00+08:00` : null;
         const allocation = await this.publicationPlan(client,semester,dto,policy);
+        await this.restrictPublication(user,semester.id,allocation.priority,client);
         if (allocation.existingNames.length) throw new ConflictException('该日期已经存在有效场次：'+allocation.existingNames.join('、'));
         assertPriorityRevision(dto.expectedPriorityRevision,allocation.priority);
         const result = await client.query<{ id: string }>(
@@ -408,7 +494,7 @@ export class AttendanceController {
 
   @Post('sessions/batch-preview')
   @RequireCapabilities('attendance.manage')
-  async previewBatch(@Body() dto: BatchCreateSessionsDto) {
+  async previewBatch(@CurrentUser() actor: AuthUser, @Body() dto: BatchCreateSessionsDto) {
     const semester = await this.requireActiveSemester();
     await this.assertActiveSquadron(this.db, dto.targetSquadronId);
     const dates = this.batchDates(dto, semester);
@@ -422,6 +508,8 @@ export class AttendanceController {
       catch (error) { throw new BadRequestException((error as Error).message); }
     }
     const items = await this.batchItems(dto, semester.id, dates, plans, this.db, group?.memberIds);
+    await this.assertRosterScope(actor,semester.id,group?.memberIds ?? []);
+    for (const item of items) await this.restrictPublication(actor,semester.id,item.priority);
     for (const item of items.filter((row) => !row.conflict)) await this.assertCompatibleLeaves(this.db, semester.id, item.sessionDate, item.trainingPeriod, dto.targetSquadronId);
     return {
       semester,
@@ -457,6 +545,8 @@ export class AttendanceController {
       if (plans.some((plan) => !policy.config.trainingDefaults.enabledPeriods.includes(plan.trainingPeriod))) throw new BadRequestException('所选训练类型已停用，请重新选择或联系管理员');
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`training-schedule:${semester.id}`]);
       const items = await this.batchItems(dto, semester.id, dates, plans, client, group?.memberIds);
+      await this.assertRosterScope(actor,semester.id,group?.memberIds ?? [],client);
+      for (const item of items) await this.restrictPublication(actor,semester.id,item.priority,client);
       if (dto.expectedPriorityRevision && dto.expectedPriorityRevision !== this.batchPriorityRevision(items)) throw new ConflictException('参训名单、场次或请假已变化，请重新预览排期');
       const createdIds: string[] = [];
       for (const plan of items) {
@@ -532,6 +622,7 @@ export class AttendanceController {
     try {
       await this.db.transaction(async (client) => {
         await this.lockSessionSemester(client, id);
+        await new OrganizationAccessService(this.db).assertSessionScope(actor,'attendance.manage',id,client);
         const current = await client.query<{
           session_date: string;
           session_type: string;
@@ -621,12 +712,14 @@ export class AttendanceController {
 
   @Post('sessions/:id/audience-preview')
   @RequireCapabilities('attendance.manage')
-  async previewAudienceChange(@Param('id', ParseUUIDPipe) id: string, @Body() dto: PreviewAudienceChangeDto) {
+  async previewAudienceChange(@CurrentUser() actor: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: PreviewAudienceChangeDto) {
     if (dto.targetSquadronId === undefined && dto.targetGroupId === undefined) throw new BadRequestException('请选择训练人员范围');
     const targetSquadronId = dto.targetSquadronId ?? null;
     return this.db.transaction(async (client) => {
       await this.lockSessionSemester(client, id);
+      await new OrganizationAccessService(this.db).assertSessionScope(actor,'attendance.manage',id,client);
       const plan = await inspectTrainingAudienceChange(client, id, targetSquadronId, dto.targetGroupId ?? null, dto.participantIds);
+      await this.assertRosterScope(actor,plan.source.semester_id,plan.proposedIds,client);
       return plan.preview;
     });
   }
@@ -643,7 +736,9 @@ export class AttendanceController {
     try {
       return await this.db.transaction(async (client) => {
         await this.lockSessionSemester(client, id);
+        await new OrganizationAccessService(this.db).assertSessionScope(actor,'attendance.manage',id,client);
         const plan = await inspectTrainingAudienceChange(client, id, targetSquadronId, dto.targetGroupId ?? null, dto.participantIds);
+        await this.assertRosterScope(actor,plan.source.semester_id,plan.proposedIds,client);
         if (plan.impactRevision !== dto.impactRevision) {
           throw new ConflictException('训练或请假记录已变化，请重新预览人员范围');
         }
@@ -667,7 +762,8 @@ export class AttendanceController {
     const reason = dto.reason.trim();
     if (reason.length < 2) throw new BadRequestException('请填写取消原因');
     const result = await this.db.transaction(async (client) => {
-      const snapshot = await trainingDeletionSnapshot(client, id, false);
+      await new OrganizationAccessService(this.db).assertSessionScope(actor,'attendance.manage',id,client);
+      const snapshot = await sessionDeletionSnapshot(client, id);
       if (snapshot.session.status === 'CANCELLED') throw new BadRequestException('该场次已经取消');
       await refundSessionScores(client, actor.id, snapshot, 'session_cancellation');
       const leaves = await client.query(`UPDATE leave_requests SET status = 'CANCELLED',
@@ -684,18 +780,23 @@ export class AttendanceController {
       await client.query(`INSERT INTO audit_logs(actor_id, action, entity_type, entity_id, details)
         VALUES ($1, 'attendance.session.cancel', 'training_session', $2, $3::jsonb)`,
       [actor.id, id, JSON.stringify({ reason, cancelledLeaves: leaves.rowCount, ...snapshot.preview })]);
-      return { cancelledLeaves: leaves.rowCount };
+      return { cancelledLeaves: leaves.rowCount, sessionType: snapshot.session.session_type };
     });
-    return { ...result, message: '场次已取消并移入取消场次存档，相关预扣分已清除、已扣分已返还，历史记录已保留' };
+    return {
+      cancelledLeaves: result.cancelledLeaves,
+      message: result.sessionType === 'TASK' ? '任务已取消并移入取消场次存档，相关待入账加减分已清除'
+        : '场次已取消并移入取消场次存档，相关预扣分已清除、已扣分已返还，历史记录已保留',
+    };
   }
 
   @Get('sessions/:id/deletion-preview')
   @RequireCapabilities('attendance.manage')
   async deletionPreview(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.db.transaction(async (client) => {
-      const preview = (await trainingDeletionSnapshot(client, id)).preview;
+      await new OrganizationAccessService(this.db).assertSessionScope(user,'attendance.manage',id,client);
+      const preview = (await sessionDeletionSnapshot(client, id)).preview;
       if (user.role === 'admin') return preview;
-      const { pendingDeduction, leaveRefundPoints, attendanceRefundPoints, ...visible } = preview;
+      const { pendingDeduction, pendingReward, leaveRefundPoints, attendanceRefundPoints, ...visible } = preview;
       return visible;
     });
   }
@@ -708,18 +809,27 @@ export class AttendanceController {
     @Body() dto: DeleteSessionDto,
   ) {
     return this.db.transaction(async (client) => {
-      const snapshot = await trainingDeletionSnapshot(client, id);
-      if (snapshot.preview.revision !== dto.revision) {
-        throw new ConflictException('训练或关联记录已变化，请重新预览并确认删除');
+      await new OrganizationAccessService(this.db).assertSessionScope(actor,'attendance.manage',id,client);
+      const snapshot = await sessionDeletionSnapshot(client, id);
+      const isTask = snapshot.session.session_type === 'TASK';
+      if (dto.confirmation !== (isTask ? '删除任务' : '删除训练')) {
+        throw new BadRequestException('确认内容与所选场次类型不符');
       }
-      const result = await deleteTrainingSession(client, actor.id, snapshot);
+      if (snapshot.preview.revision !== dto.revision) {
+        throw new ConflictException(`${isTask ? '任务' : '训练'}或关联记录已变化，请重新预览并确认删除`);
+      }
+      const result = await deleteAttendanceSession(client, actor.id, snapshot);
       if (actor.role === 'admin') return result;
       const { leaveRefundPoints, attendanceRefundPoints, message, ...visible } = result;
-      return { ...visible, message: '训练及关联请假、考勤记录已彻底抹除，相关计分已同步处理' };
+      return {
+        ...visible,
+        message: isTask ? message : '训练及关联请假、考勤记录已彻底抹除，相关计分已同步处理',
+      };
     });
   }
 
   @Get('sessions/:id')
+  @RequireCapabilities()
   async session(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     const sessionResult = await this.db.query<{
       id: string;
@@ -733,6 +843,8 @@ export class AttendanceController {
       status: string;
       semesterStatus: string;
       finalizedAt: string | null;
+      automaticCloseAt: Date | null;
+      automaticSealAt: Date | null;
       revision: number;
       leaveCount: number;
       recordedCount: number;
@@ -756,6 +868,10 @@ export class AttendanceController {
               sq.name AS "targetSquadronName", ts.target_group_id AS "targetGroupId", ts.target_group_name AS "targetGroupName",
               ARRAY(SELECT tp.user_id FROM training_session_participants tp WHERE tp.session_id = ts.id ORDER BY tp.user_id) AS "participantIds",
               s.name AS "semesterName", s.status AS "semesterStatus", ts.finalized_at AS "finalizedAt", ts.revision,
+              CASE WHEN ts.session_type='TRAINING' AND s.status IN ('ACTIVE','REVIEW') AND ts.finalized_at IS NULL
+                 AND ${automaticallyClosable} THEN ${automaticCloseAt} END AS "automaticCloseAt",
+              CASE WHEN ts.session_type='TRAINING' AND s.status IN ('ACTIVE','REVIEW') AND ts.finalized_at IS NULL
+                 AND ${automaticallySealable} THEN ${automaticSealAt} END AS "automaticSealAt",
               (SELECT COUNT(*)::int FROM leave_requests lr WHERE
                 (lr.training_session_id = ts.id OR (lr.training_session_id IS NULL AND ts.session_type = 'TRAINING' AND lr.semester_id = ts.semester_id
                  AND lr.training_date = ts.session_date AND ${trainingAudienceSql('ts', 'lr.user_id')}))) AS "leaveCount",
@@ -764,6 +880,7 @@ export class AttendanceController {
               canceller.display_name AS "cancelledByName"
        FROM training_sessions ts
        JOIN semesters s ON s.id = ts.semester_id
+       ${automationSettingsJoin}
        LEFT JOIN squadrons sq ON sq.id = ts.target_squadron_id
        LEFT JOIN users canceller ON canceller.id = ts.cancelled_by
        WHERE ts.id = $1`,
@@ -771,6 +888,23 @@ export class AttendanceController {
     );
     const session = sessionResult.rows[0];
     if (!session) throw new NotFoundException('训练场次不存在');
+    const access = new OrganizationAccessService(this.db);
+    const scope = await this.memberScope(user, this.readCapability(user), session.semesterId);
+    if (scope) {
+      const visible = (await this.db.query(`SELECT 1 FROM training_sessions ts
+        JOIN semester_memberships sm ON sm.semester_id=ts.semester_id
+        WHERE ts.id=$1 AND sm.user_id=ANY($2::uuid[])
+          AND (${trainingAudienceSql('ts','sm.user_id')} OR EXISTS(SELECT 1 FROM attendance_records ar WHERE ar.session_id=ts.id AND ar.user_id=sm.user_id)) LIMIT 1`,[id,scope])).rows[0];
+      if (!visible) throw new ForbiddenException('该场次不在当前职务可查看的范围内。');
+      session.participantIds = session.participantIds.filter(memberId => scope.includes(memberId));
+      const counts = (await this.db.query<{ recorded_count:number; leave_count:number }>(`SELECT
+        (SELECT COUNT(*)::int FROM attendance_records WHERE session_id=$1 AND user_id=ANY($2::uuid[])) AS recorded_count,
+        (SELECT COUNT(*)::int FROM leave_requests lr JOIN training_sessions ts ON ts.id=$1
+          WHERE lr.user_id=ANY($2::uuid[]) AND (lr.training_session_id=ts.id OR (lr.training_session_id IS NULL AND ts.session_type='TRAINING'
+            AND lr.semester_id=ts.semester_id AND lr.training_date=ts.session_date AND ${trainingAudienceSql('ts','lr.user_id')}))) AS leave_count`,[id,scope])).rows[0];
+      session.recordedCount = counts.recorded_count; session.leaveCount = counts.leave_count;
+    }
+
     if (session.status === 'CANCELLED') {
       return {
         session,
@@ -805,22 +939,29 @@ export class AttendanceController {
        LEFT JOIN semester_memberships sm ON sm.user_id = u.id AND sm.semester_id = $3
        JOIN training_sessions ts ON ts.id = $1
        LEFT JOIN attendance_records ar ON ar.user_id = u.id AND ar.session_id = $1
-       WHERE (ts.finalized_at IS NOT NULL AND ar.id IS NOT NULL)
-           OR (ts.finalized_at IS NULL AND ${outsideDeparturePeriodSql('ts', 'u.id', true)}
-             AND ((${frozenTrainingRosterSql('ts')} AND ${trainingAudienceSql('ts', 'u.id')})
-             OR (NOT ${frozenTrainingRosterSql('ts')} AND u.is_active = TRUE AND sm.is_active = TRUE
-            AND sm.member_type IN ('reserve_first', 'reserve_second', 'formal')
-            AND (u.joined_on IS NULL OR u.joined_on <= $2::date)
-            AND (u.left_on IS NULL OR u.left_on >= $2::date)
-            AND (${trainingAudienceSql('ts', 'u.id')} OR ar.id IS NOT NULL))))
+       WHERE ((ts.finalized_at IS NOT NULL AND ar.id IS NOT NULL)
+           OR (ts.finalized_at IS NULL AND ${openTrainingRosterSql('ts', 'u', 'sm', 'ar.id IS NOT NULL')})
+         ) AND ($4::uuid[] IS NULL OR u.id=ANY($4::uuid[]))
        ORDER BY u.grade_label DESC NULLS LAST, u.org_unit, u.username`,
-      [id, session.sessionDate, session.semesterId],
+      [id, session.sessionDate, session.semesterId,scope],
     );
+    const recordCapability = this.recordCapability(user);
+    const manageScope = recordCapability && !session.finalizedAt && ['ACTIVE', 'REVIEW'].includes(session.semesterStatus)
+      ? await this.memberScope(user, recordCapability, session.semesterId) : [];
+    const editableMemberIds = manageScope === null ? null : new Set(manageScope);
+    const scoreScope = user.role === 'admin' ? null : user.capabilities.includes('score.read.managed')
+      ? await access.managedUserIds(user,'score.read.managed',session.semesterId) : [];
+    let canManageEntireAudience = false;
+    if (user.capabilities.includes('attendance.manage')) {
+      try { await access.assertSessionScope(user,'attendance.manage',id); canManageEntireAudience = true; }
+      catch (error) { if (!(error instanceof ForbiddenException)) throw error; }
+    }
     return {
-      session,
+      session: { ...session,canManageEntireAudience,memberScopeLimited:scope !== null },
       members: members.rows.map((member) => ({
         ...member,
-        scorePoints: user.role === 'admin' ? member.scorePoints : undefined,
+        canEditAttendance: editableMemberIds === null || editableMemberIds.has(member.id),
+        scorePoints: scoreScope === null || scoreScope.includes(member.id) ? member.scorePoints : undefined,
         attendanceStatus:
           member.attendanceStatus ?? (member.hasApprovedLeave ? 'LEAVE_APPROVED' : 'PRESENT'),
       })),
@@ -829,14 +970,22 @@ export class AttendanceController {
   }
 
   @Put('sessions/:id/records')
-  @RequireCapabilities('attendance.manage')
+  @RequireCapabilities()
   async save(
     @CurrentUser() actor: AuthUser,
     @Param('id') id: string,
     @Body() dto: SaveAttendanceDto,
   ) {
-    this.validateRecords(dto.records);
+    const capability = this.recordCapability(actor);
+    if (!capability) throw new ForbiddenException('当前职务没有登记考勤的权限。');
+    if (capability === SQUAD_ATTENDANCE_RECORDS && (dto.closeSession || dto.finalizeSession)) {
+      throw new ForbiddenException('关闭和封账场次需要整场考勤管理权限。');
+    }
+    const memberIds = this.validateRecords(dto.records);
     await this.db.transaction(async (client) => {
+      if (capability === SQUAD_ATTENDANCE_RECORDS) {
+        await client.query('SELECT revision FROM organization_schema_state WHERE id=TRUE FOR SHARE');
+      }
       await this.lockSessionSemester(client, id);
       const session = (await client.query<{
         semester_id: string; session_date: string; name: string; session_type: 'TRAINING' | 'TASK';
@@ -847,30 +996,28 @@ export class AttendanceController {
       }>(`SELECT ts.*, s.status AS semester_status FROM training_sessions ts
         JOIN semesters s ON s.id = ts.semester_id WHERE ts.id = $1 FOR UPDATE OF ts, s`, [id])).rows[0];
       if (!session) throw new NotFoundException('训练场次不存在');
+      await this.assertRosterScope(actor, session.semester_id, memberIds, client, capability);
+      if (dto.closeSession || dto.finalizeSession) await new OrganizationAccessService(this.db).assertSessionScope(actor,'attendance.manage',id,client);
       if (!['ACTIVE', 'REVIEW'].includes(session.semester_status)) throw new BadRequestException('当前学期不允许修改考勤');
       if (session.finalized_at) throw new BadRequestException('该场次已经封账，不能再修改相关记录');
       if (session.status === 'CANCELLED') throw new BadRequestException('该场次已经取消，不能登记考勤');
       if (dto.finalizeSession && session.status !== 'CLOSED') throw new BadRequestException('请先保存并关闭场次，再核对封账');
-      if ((dto.finalizeSession && dto.expectedRevision === undefined)
+      if (((dto.finalizeSession || capability === SQUAD_ATTENDANCE_RECORDS) && dto.expectedRevision === undefined)
         || (dto.expectedRevision !== undefined && dto.expectedRevision !== session.revision)) {
         throw new ConflictException('考勤或请假记录已变化，请重新加载本场后核对保存');
       }
       const policy = await this.policies.get(session.semester_id, client);
+      const { rows: members } = await client.query<{ user_id: string; member_type: MemberType }>(
+        `SELECT sm.user_id, sm.member_type FROM semester_memberships sm JOIN users u ON u.id = sm.user_id
+         JOIN training_sessions ts ON ts.semester_id = sm.semester_id
+         WHERE sm.user_id = ANY($1::uuid[]) AND ts.id = $2
+           AND ${openTrainingRosterSql('ts', 'u', 'sm', existingTrainingAttendanceSql('ts', 'u.id'))}`,
+        [memberIds, id],
+      );
+      const memberTypes = new Map(members.map((member) => [member.user_id, member.member_type]));
       for (const input of dto.records) {
-        const member = (await client.query<{ member_type: MemberType }>(`SELECT sm.member_type
-          FROM semester_memberships sm JOIN users u ON u.id = sm.user_id
-          JOIN training_sessions ts ON ts.id = $3
-          WHERE sm.user_id = $1 AND sm.semester_id = $2 AND ${outsideDeparturePeriodSql('ts', 'u.id', true)} AND
-           ((${frozenTrainingRosterSql('ts')} AND ${trainingAudienceSql('ts', 'u.id')}) OR
-            (NOT ${frozenTrainingRosterSql('ts')} AND sm.is_active = TRUE AND u.is_active = TRUE
-            AND sm.member_type IN ('reserve_first', 'reserve_second', 'formal')
-            AND (u.joined_on IS NULL OR u.joined_on <= ts.session_date)
-            AND (u.left_on IS NULL OR u.left_on >= ts.session_date)
-            AND (${trainingAudienceSql('ts', 'u.id')} OR EXISTS (
-              SELECT 1 FROM attendance_records existing
-              WHERE existing.session_id = ts.id AND existing.user_id = u.id))))`,
-        [input.userId, session.semester_id, id])).rows[0];
-        if (!member) throw new BadRequestException('考勤名单中存在不属于本场范围的队员');
+        const memberType = memberTypes.get(input.userId.toLowerCase());
+        if (!memberType) throw new BadRequestException('考勤名单中存在不属于本场范围的队员');
         const leave = (await client.query<{
           leave_type: string; leave_rule_snapshot: TrainingLeaveRule | null;
         }>(`SELECT leave_type, leave_rule_snapshot FROM leave_requests WHERE user_id = $1 AND status = 'APPROVED'
@@ -888,17 +1035,17 @@ export class AttendanceController {
           if (old.notes !== notes) await client.query('UPDATE attendance_records SET notes = $2, recorded_by = $3, updated_at = NOW() WHERE id = $1', [old.id, notes, actor.id]);
           continue;
         }
-        let points = policyAttendancePoints(policy.config, member.member_type, input.status);
+        let points = policyAttendancePoints(policy.config, memberType, input.status);
         let version = policy.version;
         if (session.task_size) {
           if (!session.task_rule_snapshot) throw new BadRequestException('任务计分规则缺失，请联系管理员');
-          points = input.status === 'LEAVE_APPROVED' && leave ? snapshotLeavePoints(leave.leave_rule_snapshot!,member.member_type,leave.leave_type) : taskAttendancePoints(session.task_rule_snapshot, input.status);
+          points = input.status === 'LEAVE_APPROVED' && leave ? snapshotLeavePoints(leave.leave_rule_snapshot!,memberType,leave.leave_type) : taskAttendancePoints(session.task_rule_snapshot, input.status);
           version = session.task_rule_snapshot.version;
         }
         if (['LEAVE_APPROVED', 'LEAVE_PERSONAL', 'LEAVE_SICK'].includes(input.status)) {
           const rule = (input.status === 'LEAVE_APPROVED' ? leave?.leave_rule_snapshot : null)
             ?? session.leave_rule_snapshot ?? trainingLeaveRule(policy.config, policy.version, session.training_period);
-          points = snapshotLeavePoints(rule, member.member_type,
+          points = snapshotLeavePoints(rule, memberType,
             input.status === 'LEAVE_APPROVED' ? leave!.leave_type : input.status === 'LEAVE_SICK' ? 'SICK' : 'PERSONAL');
           version = rule.version;
         }
@@ -926,12 +1073,14 @@ export class AttendanceController {
     }
     const userIds = new Set<string>();
     for (const record of records) {
-      if (!record?.userId || !attendanceStatuses.includes(record.status) || (record.notes !== undefined && (typeof record.notes !== 'string' || record.notes.length > 300))) {
+      if (!isUUID(record?.userId, 'all') || !attendanceStatuses.includes(record.status) || (record.notes !== undefined && (typeof record.notes !== 'string' || record.notes.length > 300))) {
         throw new BadRequestException('考勤记录格式不正确');
       }
-      if (userIds.has(record.userId)) throw new BadRequestException('同一队员不能重复登记');
-      userIds.add(record.userId);
+      const userId = record.userId.toLowerCase();
+      if (userIds.has(userId)) throw new BadRequestException('同一队员不能重复登记');
+      userIds.add(userId);
     }
+    return [...userIds];
   }
 
   private async activeSemester() {

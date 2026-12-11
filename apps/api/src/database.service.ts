@@ -53,13 +53,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async migrate() {
-    await this.pool.query(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        version VARCHAR(120) PRIMARY KEY,
-        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
-
     const candidates = [
       path.resolve(process.cwd(), 'db', 'migrations'),
       path.resolve(__dirname, '..', 'db', 'migrations'),
@@ -72,6 +65,17 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const files = (await fs.readdir(migrationsDir))
       .filter((file) => file.endsWith('.sql'))
       .sort();
+
+    if (files.includes('074_configurable_organization_catalog.sql')
+      && !files.includes('075_organization_position_authorization.sql')) {
+      throw new Error('Organization authorization migration 075 is pending review. Startup stopped before applying migrations.');
+    }
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version VARCHAR(120) PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
 
     for (const file of files) {
       const applied = await this.pool.query(
@@ -106,11 +110,12 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       // Serialize first initialization and recheck after acquiring the lock.
       await client.query('LOCK TABLE users IN EXCLUSIVE MODE');
       if ((await client.query('SELECT 1 FROM users LIMIT 1')).rowCount) return;
-      await client.query(
+      const administrator = await client.query<{ id: string }>(
         `INSERT INTO users(username, password_hash, display_name, role, member_type, org_unit, must_change_password)
-         VALUES ($1, $2, $3, 'admin', 'retained', '主席团', TRUE)`,
+         VALUES ($1, $2, $3, 'admin', 'retained', '主席团', TRUE) RETURNING id`,
         [config.username, passwordHash, config.displayName],
       );
+      await client.query("INSERT INTO member_position_assignments(user_id,position_code) VALUES($1,'TEAM_ADMIN')",[administrator.rows[0].id]);
       await client.query(
         `INSERT INTO semesters(name, starts_on, ends_on, base_volunteer_hours, is_active, status)
          SELECT $1, $2::date, $3::date, 20, TRUE, 'ACTIVE'
@@ -212,6 +217,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         [passwordHash],
       );
       const users = Object.fromEntries(userRows.rows.map((row) => [row.username, row.id]));
+      await client.query("INSERT INTO member_position_assignments(user_id,position_code) VALUES($1,'TEAM_ADMIN')",[users.command001]);
+      await client.query(`INSERT INTO member_position_assignments(semester_id,user_id,position_code,assigned_by)
+        VALUES($1,$2,'SQUAD_CAPTAIN',$5),($1,$3,'LOGISTICS_MEMBER',$5),($1,$4,'PUBLICITY_MEMBER',$5)`,
+      [semesterId,users.captain001,users.logistics001,users.publicity001,users.command001]);
 
       await client.query(
         `INSERT INTO approval_relations(semester_id, member_id, approver_id)
@@ -363,7 +372,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   private async reconcileDerivedData() {
     await this.transaction(async (client) => {
-      await client.query(
+      const createdMemberships = await client.query<{ semester_id: string; user_id: string; duty_group: string | null; member_type: string }>(
         `INSERT INTO semester_memberships(
            semester_id, user_id, member_type, grade_label, org_unit, is_active, duty_group, account_role
          )
@@ -378,12 +387,19 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
                 u.role
          FROM semesters s CROSS JOIN users u
          WHERE s.is_active = TRUE AND u.role <> 'observer'
-         ON CONFLICT (semester_id, user_id) DO NOTHING`,
+         ON CONFLICT (semester_id, user_id) DO NOTHING
+         RETURNING semester_id,user_id,duty_group,member_type`,
       );
-      if (databaseInitMode() === 'demo') {
-        await client.query(`INSERT INTO member_position_assignments(semester_id,user_id,position_code)
-          SELECT s.id,u.id,'SQUAD_CAPTAIN' FROM semesters s CROSS JOIN users u WHERE s.is_active=TRUE AND u.username='captain001'
-          ON CONFLICT DO NOTHING`);
+      for (const membership of createdMemberships.rows) {
+        const code = membership.duty_group ?? 'TEAM';
+        await client.query(`INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary)
+          SELECT $1,$2,id,TRUE FROM organization_departments WHERE code=$3 AND is_active
+          ON CONFLICT DO NOTHING`, [membership.semester_id,membership.user_id,code]);
+        if (code==='TEAM' && membership.member_type.startsWith('reserve_')) {
+          await client.query(`INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary)
+            SELECT $1,$2,id,FALSE FROM organization_departments WHERE code='TRAINING' AND is_active
+            ON CONFLICT DO NOTHING`, [membership.semester_id,membership.user_id]);
+        }
       }
       const reserves = await client.query<{user_id:string;semester_id:string;member_type:'reserve_first'|'reserve_second';joined_on:string|null;starts_on:string}>(
         `SELECT sm.user_id,sm.semester_id,sm.member_type,TO_CHAR(u.joined_on,'YYYY-MM-DD') AS joined_on,TO_CHAR(s.starts_on,'YYYY-MM-DD') AS starts_on

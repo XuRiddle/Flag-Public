@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { loadOrganizationDirectory } from '../organization-directory';
+import { registrationDepartmentName } from '../registration';
 import { formatChineseDateTime } from '../date-display';
-import { isObserver, session } from '../api';
+import { isObserver, session, hasCapability } from '../api';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { api } from '../api';
@@ -30,7 +32,7 @@ const error = ref('');
 const notice = ref('');
 const temporaryPassword = ref('');
 const temporaryStudentNo = ref('');
-const canManageMembers = computed(() => session.user?.role === 'admin');
+const canManageMembers = computed(() => !isObserver.value && hasCapability('member.manage'));
 const canApprove = computed(() => selected.value?.status === 'PENDING' && selected.value.semesterId === context.value?.semester?.id);
 const reserveSquads = computed(() => context.value?.squads.filter((squad) => squad.squadronId === assignment.squadronId) ?? []);
 const registrationState = computed(() => !context.value ? (loading.value ? '正在读取注册设置' : '注册设置未加载')
@@ -55,7 +57,7 @@ function effectiveCategories(settings: Pick<RegistrationContext, 'isOpen' | 'all
 function select(item: RegistrationApplication) {
   selected.value = item;
   profile.value = registrationProfile(item.approvedProfile ?? item);
-  assignment.role = item.approvedProfile?.role ?? (item.positionCodes.some((code) => ['CAPTAIN','COACH','SECRETARY_GENERAL','POLITICAL_COMMISSAR'].includes(code)) ? 'admin' : 'member');
+  assignment.role = item.approvedProfile?.role ?? 'member';
   assignment.squadronId = item.approvedProfile?.squadronId ?? '';
   assignment.squadId = item.approvedProfile?.squadId ?? '';
   assignment.captainSquadIds = [...(item.approvedProfile?.captainSquadIds ?? [])];
@@ -150,7 +152,7 @@ async function resetPassword() {
   finally { busy.value = false; }
 }
 
-onMounted(() => load());
+onMounted(() => { void loadOrganizationDirectory(); void load(); });
 </script>
 
 <template>
@@ -164,7 +166,7 @@ onMounted(() => load());
   <div v-if="notice" class="alert success" role="status">{{ notice }}<button type="button" aria-label="关闭提示" @click="notice = ''">×</button></div><div v-if="error" class="alert error" role="alert">{{ error }}<button type="button" aria-label="关闭错误" @click="error = ''">×</button></div>
   <section v-if="temporaryPassword" class="panel registration-temporary"><div><strong>学号 {{ temporaryStudentNo }} 的临时申请密码</strong><p>仅在本次操作后显示，请私下交给已核验的申请人。</p><input :value="temporaryPassword" readonly aria-label="临时申请密码" autocomplete="off" /></div><button class="secondary-button" type="button" @click="temporaryPassword = ''">已记录，关闭显示</button></section>
   <section class="panel registration-settings" aria-label="自主注册设置">
-    <div class="registration-switch"><div><strong>{{ registrationState }}</strong><p>{{ context?.semester ? `当前申请学期：${context.semester.name}` : '当前无进行中的学期，暂不能提交或批准申请。' }}</p></div><div class="registration-switch-actions"><RouterLink class="text-button" to="/organization">队伍架构</RouterLink></div></div>
+    <div class="registration-switch"><div><strong>{{ registrationState }}</strong><p>{{ context?.semester ? `当前申请学期：${context.semester.name}` : '当前无进行中的学期，暂不能提交或批准申请。' }}</p></div><div class="registration-switch-actions"><RouterLink class="text-button" to="/organization">架构设置</RouterLink></div></div>
     <fieldset class="registration-category-options" :disabled="busy || loading || !context || isObserver">
       <legend>允许注册的账号类别 <small>修改后自动保存</small></legend>
       <div><label v-for="category in registrationCategories" :key="category" class="setting-toggle" :class="{ checked: allowedCategories.includes(category) }"><span class="setting-toggle-copy">{{ registrationCategoryLabels[category] }}账号<small>{{ allowedCategories.includes(category) ? '允许注册' : '未启用' }}</small></span><input class="setting-toggle-input" type="checkbox" role="switch" :aria-label="`${registrationCategoryLabels[category]}账号允许注册`" :checked="allowedCategories.includes(category)" :aria-checked="allowedCategories.includes(category)" @change="toggleCategory(category, $event)" /><span class="setting-toggle-track" aria-hidden="true"></span></label></div>
@@ -179,25 +181,25 @@ onMounted(() => load());
     <section class="registration-request-list" aria-label="申请列表"><button v-for="item in items" :key="item.id" type="button" :disabled="busy" :class="{ selected: selected?.id === item.id }" @click="select(item)"><div><strong>{{ item.displayName }}</strong><span class="registration-state" :class="item.status">{{ registrationStatusLabels[item.status] }}</span></div><p>{{ item.studentNo }} · {{ registrationMemberLabels[item.memberType] }}</p><small>{{ item.positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '普通队员' }}</small><small>{{ formatChineseDateTime(item.updatedAt) }}</small></button></section>
     <section v-if="selected" class="panel registration-review-panel" aria-label="核验申请">
       <div class="registration-review-heading"><div><p class="eyebrow">{{ selected.status === 'PENDING' ? '核验申请' : '申请记录' }}</p><h3>{{ selected.displayName }}</h3><p>学号 {{ selected.studentNo }} · 第 {{ selected.revision }} 版</p></div><span class="registration-state" :class="selected.status">{{ registrationStatusLabels[selected.status] }}</span></div>
-      <div class="registration-original"><strong>原始申报</strong><p>{{ registrationMemberLabels[selected.memberType] }}{{ selected.dutyGroup ? ` · ${registrationGroupLabels[selected.dutyGroup]}` : '' }} · {{ selected.positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '普通队员' }}</p><p v-if="selected.organizationNote">{{ selected.organizationNote }}</p><p v-if="selected.notes">{{ selected.notes }}</p></div>
+      <div class="registration-original"><strong>原始申报</strong><p>{{ registrationMemberLabels[selected.memberType] }} · {{ registrationDepartmentName(selected.primaryDepartmentId, selected.dutyGroup) }} · {{ selected.positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '普通队员' }}</p><p v-if="selected.organizationNote">{{ selected.organizationNote }}</p><p v-if="selected.notes">{{ selected.notes }}</p></div>
       <div v-if="selected.reviewNote" class="registration-original"><strong>审核意见</strong><p>{{ selected.reviewNote }}</p></div>
       <template v-if="selected.status === 'PENDING' && !isObserver">
         <p v-if="!canApprove" class="alert error">申请所属学期已结束或切换。请退回申请，让队员重新提交到当前学期。</p>
         <form @submit.prevent="review('APPROVED')"><fieldset class="registration-review-form" :disabled="busy">
           <RegistrationProfileFields v-model="profile" reviewing />
           <div class="registration-assignment-grid">
-            <label class="field-label"><span>确认账号权限级别</span><select v-model="assignment.role"><option value="member">普通账号（由职务赋权）</option><option value="admin">主席团级系统管理员</option></select></label>
+            <label class="field-label"><span>确认长期管理职务</span><select v-model="assignment.role"><option value="member">普通账号（由职务赋权）</option><option value="admin">队务管理员（长期职务）</option></select></label>
             <label class="field-label"><span>确认中队归属</span><select v-model="assignment.squadronId"><option value="">暂不分配</option><option v-for="squadron in context?.squadrons" :key="squadron.id" :value="squadron.id">{{ squadron.name }}</option></select></label>
             <label v-if="profile.memberType.startsWith('reserve')" class="field-label"><span>加入训练分队</span><select v-model="assignment.squadId"><option value="">暂不分配</option><option v-for="squad in reserveSquads" :key="squad.id" :value="squad.id">{{ squad.name }}</option></select></label>
           </div>
           <fieldset v-if="profile.positionCodes.some((code)=>code==='SQUAD_CAPTAIN'||code==='SABER_BEARER')" class="registration-captain-squads"><legend>管理的分队（选填，可稍后任命）</legend><label v-for="squad in context?.squads" :key="squad.id"><input v-model="assignment.captainSquadIds" type="checkbox" :value="squad.id" />{{ squad.name }}</label><p v-if="!context?.squads.length" class="muted">当前尚无分队，可以直接审核通过，之后再创建分队并任命。</p></fieldset>
           <label class="field-label"><span>审核意见（退回时必填）</span><textarea v-model="reviewNote" rows="3" maxlength="500" placeholder="申请人可以看到此意见，请明确需要核实或修改的内容。"></textarea></label>
           <label class="registration-confirm"><input v-model="verified" type="checkbox" /><span>已核验本人身份、学号和确认后的职务归属。</span></label>
-          <label v-if="assignment.role === 'admin'" class="registration-confirm registration-admin-confirm"><input v-model="confirmAdmin" type="checkbox" /><span>确认此人应拥有主席团级系统管理员权限，包括账号管理与全队业务管理。</span></label>
+          <label v-if="assignment.role === 'admin'" class="registration-confirm registration-admin-confirm"><input v-model="confirmAdmin" type="checkbox" /><span>确认任命此人为队务管理员；权限以该长期职务的当前配置为准。</span></label>
           <div class="registration-review-actions"><button class="secondary-button danger" type="button" @click="review('REJECTED')">退回修改</button><button class="primary-button" type="submit" :disabled="!canApprove || !verified || (assignment.role === 'admin' && !confirmAdmin)">{{ busy ? '正在处理…' : '确认通过并创建账号' }}</button></div>
         </fieldset></form>
       </template>
-      <template v-else-if="selected.status === 'APPROVED'"><p class="muted">账号已创建。后续身份或职位调整、资料编辑和密码恢复均可在“队员管理”办理。</p><p v-if="selected.approvedProfile">确认职务：{{ selected.approvedProfile.positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '普通队员' }}；账号级别：{{ selected.approvedProfile.role === 'admin' ? '系统管理员' : '普通账号' }}</p><div class="registration-review-actions"><RouterLink class="secondary-button" to="/members">队员管理</RouterLink></div></template>
+      <template v-else-if="selected.status === 'APPROVED'"><p class="muted">账号已创建。后续身份或职位调整、资料编辑和密码恢复均可在“队员管理”办理。</p><p v-if="selected.approvedProfile">确认职务：{{ selected.approvedProfile.positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '普通队员' }}；账号级别：{{ selected.approvedProfile.role === 'admin' ? '队务管理员（长期职务）' : '普通账号' }}</p><div class="registration-review-actions"><RouterLink class="secondary-button" to="/members">队员管理</RouterLink></div></template>
       <p v-else class="muted">{{ selected.status === 'PENDING' ? '此申请等待管理员审核。' : '等待申请人修改资料并重新提交，再进行审核。' }}</p>
       <div v-if="!isObserver && selected.status !== 'APPROVED'" class="registration-reset"><span>申请人忘记密码？核验本人身份后协助恢复。</span><button class="text-button" type="button" :disabled="busy" @click="resetPassword">重置申请密码</button></div>
     </section>

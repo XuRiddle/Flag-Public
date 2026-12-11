@@ -2,7 +2,8 @@
 import ChineseDateInput from './ChineseDateInput.vue';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { api } from '../api';
-import { groupPositions, registrationPositionLabels } from '../registration';
+import { groupPositions, registrationPositionLabels, registrationGroupLabels } from '../registration';
+import { loadOrganizationDirectory, organizationDirectory } from '../organization-directory';
 
 type BorrowMode = 'OPEN' | 'RESTRICTED' | 'PAUSED' | 'INHERIT';
 type Exception = { userId: string; effect: 'ALLOW' | 'DENY'; expiresAt: string };
@@ -56,15 +57,12 @@ const memberTypeOptions = [
   { value: 'reserve_second', label: '预备役二年级' },
   { value: 'retained', label: '留队成员' },
 ];
-const dutyGroupOptions = [
-  { value: 'TRAINING', label: '训练组' },
-  { value: 'LOGISTICS', label: '后勤组' },
-  { value: 'PUBLICITY', label: '活动宣教组' },
-  { value: 'PRESIDIUM', label: '主席团' },
-];
-const positionOptions = Object.values(groupPositions).flat().map((value) => ({
-  value, label: registrationPositionLabels[value],
-}));
+const dutyGroupOptions = computed(() => Object.entries(registrationGroupLabels).map(([value, label]) => ({ value, label })));
+const positionOptions = computed(() => {
+  const rows = organizationDirectory.value ? organizationDirectory.value.positions.filter(p => p.isActive || form.allowedPositionCodes.includes(p.code)).map(p => ({ value: p.code, label: p.name })) : Object.values(groupPositions).flat().map(value => ({ value, label: registrationPositionLabels[value] }));
+  for (const value of form.allowedPositionCodes) if (!rows.some(row => row.value === value)) rows.push({ value, label: registrationPositionLabels[value] });
+  return rows;
+});
 const currentPreview = computed(() => preview.value && previewFingerprint.value === JSON.stringify(payload())
   ? preview.value : null);
 
@@ -95,6 +93,7 @@ function selectTarget() {
 }
 
 async function load() {
+  void loadOrganizationDirectory();
   const request = ++loadRequest;
   previewRequest++;
   previewing.value = false;

@@ -35,7 +35,7 @@ function setup(details, overrides = {}) {
     displayAccountId: (value) => value, document: { activeElement: null }, HTMLElement: class {}, Error,
     trainingPeriodLabels: { WEEKDAY: '小训练', WEEKEND: '大训练', SPECIAL: '特殊训练' }, taskSizeLabels: { LARGE: '大任务', SMALL: '小任务' },
   });
-  vm.runInContext(`${code}\nthis.subject = { props, detail, selectedId, statusFilter, leaveCount, exceptionCount, visibleMembers, toggleStatusFilter, selectSession, periodLabel, cancelledArchive, canDeleteCancelled, deleteTraining, error, loading, trainingCategory };`, context);
+  vm.runInContext(`${code}\nthis.subject = { props, detail, selectedId, statusFilter, leaveCount, exceptionCount, visibleMembers, toggleStatusFilter, selectSession, periodLabel, cancelledArchive, canDeleteCancelled, deleteSession, error, loading, trainingCategory };`, context);
   return { ...context.subject, emitted, mounted, unmount };
 }
 
@@ -111,7 +111,7 @@ test('封账场次按保存状态统计，点击请假和异常可筛选、再�
   assert.equal(state.detail.value, null);
 });
 
-test('取消存档按原场次链接加载取消详情，只有可管理的未封账训练允许进入抹除预览', async () => {
+test('取消存档按原场次链接加载取消详情，可管理的未封账训练和任务允许进入抹除预览', async () => {
   const session = { id: 'first', sessionType: 'TRAINING', status: 'CANCELLED', semesterStatus: 'ACTIVE', finalizedAt: null,
     cancellationReason: '天气原因', cancelledAt: '2026-10-15T09:33:51.000Z', cancelledByName: '负责人' };
   const state = setup({ first: { session, members: [], options: [] } }, { kind: 'cancelled', initialSessionId: 'first', canManage: true });
@@ -121,21 +121,23 @@ test('取消存档按原场次链接加载取消详情，只有可管理的未�
   assert.equal(state.selectedId.value, 'first');
   assert.equal(state.detail.value.session.cancellationReason, '天气原因');
   assert.equal(state.canDeleteCancelled.value, true);
-  state.deleteTraining();
+  state.deleteSession();
   assert.equal(state.emitted.length, 1);
-  assert.equal(state.emitted[0][0], 'delete-training');
+  assert.equal(state.emitted[0][0], 'delete-session');
   assert.equal(state.emitted[0][1].id, 'first');
-  for (const patch of [{ sessionType: 'TASK' }, { semesterStatus: 'CLOSED' }, { semesterStatus: 'DRAFT' }, { finalizedAt: '2026-10-15' }, { status: 'CLOSED' }]) {
+  for (const patch of [{ semesterStatus: 'CLOSED' }, { semesterStatus: 'DRAFT' }, { finalizedAt: '2026-10-15' }, { status: 'CLOSED' }]) {
     state.detail.value = { session: { ...session, ...patch }, members: [], options: [] };
     assert.equal(state.canDeleteCancelled.value, false);
-    state.deleteTraining();
+    state.deleteSession();
     assert.equal(state.emitted.length, 1);
   }
-  state.detail.value = { session: { ...session, semesterStatus: 'REVIEW' }, members: [], options: [] };
+  state.detail.value = { session: { ...session, sessionType: 'TASK', semesterStatus: 'REVIEW' }, members: [], options: [] };
   assert.equal(state.canDeleteCancelled.value, true);
+  state.deleteSession();
+  assert.equal(state.emitted[1][1].sessionType, 'TASK');
   state.props.canManage = false;
   assert.equal(state.canDeleteCancelled.value, false);
-  state.deleteTraining(); assert.equal(state.emitted.length, 1);
+  state.deleteSession(); assert.equal(state.emitted.length, 2);
 });
 
 test('取消存档加载失败可重试，筛选移出或关闭弹窗后过期响应不能重现详情', async () => {

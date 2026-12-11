@@ -5,6 +5,7 @@ import { DatabaseService } from './database.service';
 import { activeNotificationMembers, freshNotificationActor, notificationScope, resolveReminder } from './notification-audience';
 import { classifyMailError, notificationMailConfig, type ReminderSource, usableEmail } from './notification-policy';
 import { notificationMailContent, notificationMailSenderName, notificationRecipientPath, sessionReminderKey } from './notification-mail-content';
+import type { NotificationImage } from './notification-images';
 import { personalAttendancePath } from './scoring-access';
 
 interface QueuedMail {
@@ -55,7 +56,7 @@ export class MailDeliveryService implements OnApplicationBootstrap, OnModuleDest
         const claimed = await this.claim();
         if (!claimed) break;
         if (claimed === 'SKIPPED') continue;
-        await this.deliver(claimed.mail, claimed.attemptId);
+        await this.deliver(claimed.mail, claimed.images, claimed.attemptId);
         break;
       }
       this.lastFailure = '';
@@ -132,18 +133,25 @@ export class MailDeliveryService implements OnApplicationBootstrap, OnModuleDest
         mail.recipientPath = notificationRecipientPath(mail.sourceType, mail.sourceId,
           capabilities.includes('attendance.read.managed'), personalAttendancePath({ role: member!.role, capabilities }));
       }
+      const images = (await db.query<NotificationImage>(
+        `SELECT position,filename,content_type AS "contentType",content
+         FROM notification_images WHERE notification_id=$1 ORDER BY position`, [mail.notificationId],
+      )).rows;
       await db.query(`UPDATE team_notification_recipients SET email_status='SENDING',attempts=attempts+1,updated_at=NOW()
         WHERE notification_id=$1 AND user_id=$2`, [mail.notificationId, mail.userId]);
       const attemptId = (await db.query<{ id: string }>(
         'INSERT INTO notification_email_attempts(notification_id,user_id) VALUES($1,$2) RETURNING id', [mail.notificationId, mail.userId],
       )).rows[0].id;
-      return { mail: { ...mail, attempts: mail.attempts + 1 }, attemptId };
+      return { mail: { ...mail, attempts: mail.attempts + 1 }, images, attemptId };
     });
   }
 
-  private async deliver(mail: QueuedMail, attemptId: string) {
-    const content = notificationMailContent({ ...mail, publicUrl: this.config.publicUrl,
-      recipientPath: mail.recipientPath ?? notificationRecipientPath(mail.sourceType, mail.sourceId) });
+  private async deliver(mail: QueuedMail, images: NotificationImage[], attemptId: string) {
+    const content = notificationMailContent(
+      { ...mail, publicUrl: this.config.publicUrl,
+        recipientPath: mail.recipientPath ?? notificationRecipientPath(mail.sourceType, mail.sourceId) },
+      { notificationId: mail.notificationId, images },
+    );
     let result: { status: 'SUBMITTED' | 'FAILED' | 'UNKNOWN' | 'QUEUED'; reason: string | null };
     try {
       const info = await this.transport!.sendMail({

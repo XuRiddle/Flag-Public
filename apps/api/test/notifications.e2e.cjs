@@ -19,7 +19,11 @@ const owner = new Pool({ ...connection, database: 'postgres' });
 const tokens = {}, ids = {}, mailModes = new Map(), messages = [], sockets = new Set();
 let db, server, smtp, base, created = false, logs = '';
 async function request(endpoint, username = 'command001', method = 'GET', body, expected = method === 'POST' ? 201 : 200) {
-  const response = await fetch(base + endpoint, { method, headers: { 'Content-Type': 'application/json', ...(tokens[username] ? { Authorization: `Bearer ${tokens[username]}` } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15000) });
+  const multipart = body instanceof FormData;
+  const response = await fetch(base + endpoint, {
+    method, headers: { ...(!multipart ? { 'Content-Type': 'application/json' } : {}), ...(tokens[username] ? { Authorization: `Bearer ${tokens[username]}` } : {}) },
+    ...(body === undefined ? {} : { body: multipart ? body : JSON.stringify(body) }), signal: AbortSignal.timeout(15000),
+  });
   const result = await response.json();
   if (response.status >= 500 && expected < 500) throw new Error(`HTTP ${response.status}: ${logs.slice(-2500)}`);
   assert.equal(response.status, expected, `${endpoint}: ${JSON.stringify(result)}`); return result;
@@ -38,6 +42,33 @@ async function send(input, actor = 'command001') {
   const preview = await request('/notifications/preview', actor, 'POST', input);
   const body = { ...input, requestId: randomUUID(), previewHash: preview.previewHash };
   return { ...(await request('/notifications', actor, 'POST', body)), body, preview };
+}
+function imageDraft(input, images) {
+  const body = new FormData();
+  body.set('draft', JSON.stringify(input));
+  for (const { filename, contentType, bytes } of images) body.append('images', new Blob([bytes], { type: contentType }), filename);
+  return body;
+}
+function mimeParts(raw) {
+  const separator = raw.indexOf('\r\n\r\n');
+  const headers = Object.fromEntries(raw.slice(0, separator).replace(/\r\n[ \t]+/g, ' ').split('\r\n').map((line) => {
+    const colon = line.indexOf(':');
+    return [line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim()];
+  }));
+  const body = raw.slice(separator + 4);
+  const type = headers['content-type'].split(';', 1)[0];
+  if (type.startsWith('multipart/')) {
+    const boundary = /\bboundary=(?:"([^"]+)"|([^;\s]+))/.exec(headers['content-type']);
+    return `\r\n${body}`.split(`\r\n--${boundary[1] ?? boundary[2]}`).slice(1, -1).flatMap((part) => mimeParts(part.slice(2)));
+  }
+  const encoding = headers['content-transfer-encoding'];
+  let bytes;
+  if (encoding === 'base64') bytes = Buffer.from(body, 'base64');
+  else if (encoding === 'quoted-printable') {
+    const decoded = body.replace(/=\r\n/g, '').replace(/=([\da-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    bytes = Buffer.from(decoded, 'latin1');
+  } else bytes = Buffer.from(body);
+  return [{ type, headers, bytes }];
 }
 async function emailState(id, user = 'reserve001') { return (await db.query('SELECT * FROM team_notification_recipients WHERE notification_id=$1 AND user_id=$2', [id, ids[user]])).rows[0]; }
 async function withWorkerPaused(run) {
@@ -154,6 +185,65 @@ test('SMTP 每人单独发送，缺少邮箱只跳过邮件，服务器接受不
   assert.equal((await emailState(n.id)).acknowledged_at, null);
 });
 
+test('图片预览绑定实际字节，SMTP 内嵌原图并保留纯文本，发送记录图片仅发件人可读', async () => {
+  const images = [
+    { filename: 'route.gif', contentType: 'image/gif', bytes: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64') },
+    { filename: '集合地点.png', contentType: 'image/png', bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64') },
+  ];
+  const input = draft(undefined, { body: '请查看以下集合地点。\n<b>训练提示</b>' });
+  const preview = await request('/notifications/preview', 'command001', 'POST', imageDraft(input, images));
+  const metadata = images.map(({ filename, contentType, bytes }, index) => ({ position: index + 1, filename, contentType, size: bytes.length }));
+  assert.deepEqual(preview.images, metadata);
+  const submit = { ...input, requestId: randomUUID(), previewHash: preview.previewHash };
+
+  const changedGif = Buffer.from(images[0].bytes);
+  changedGif[13] = 255; // Change the GIF palette without changing the filename, format or length.
+  const changed = [{ ...images[0], bytes: changedGif }, images[1]];
+  await request('/notifications', 'command001', 'POST', imageDraft(submit, changed), 409);
+  const sent = await request('/notifications', 'command001', 'POST', imageDraft(submit, images));
+  const duplicate = await request('/notifications', 'command001', 'POST', imageDraft(submit, images));
+  assert.equal(duplicate.id, sent.id);
+  assert.equal(duplicate.duplicate, true);
+  await request('/notifications', 'command001', 'POST', imageDraft(submit, changed), 409);
+
+  await waitFor(async () => (await emailState(sent.id)).email_status === 'SUBMITTED');
+  const captured = messages.filter((message) => message.raw.includes(sent.id));
+  assert.equal(captured.length, 1);
+  assert.match(captured[0].raw, /^Content-Type: multipart\/related\b/im);
+  const parts = mimeParts(captured[0].raw);
+  const plain = parts.find(({ type }) => type === 'text/plain').bytes.toString('utf8');
+  const html = parts.find(({ type }) => type === 'text/html').bytes.toString('utf8');
+  const fallback = `图片：${images.map(({ filename }) => filename).join('、')}`;
+  assert.equal(plain.replace(/\r\n/g, '\n').trimEnd(), `${preview.emailPreview.text}\n\n${fallback}`);
+  assert.match(html, /&lt;b&gt;训练提示&lt;\/b&gt;/);
+  const cids = [...html.matchAll(/<img\b[^>]*\bsrc="cid:([^"]+)"/gi)].map((match) => match[1]);
+  assert.equal(cids.length, images.length);
+  assert.equal(new Set(cids).size, images.length);
+  for (const [index, image] of images.entries()) {
+    const attachment = parts.find(({ headers }) => headers['content-id'] === `<${cids[index]}>`);
+    assert.ok(attachment);
+    assert.equal(attachment.type, image.contentType);
+    assert.match(attachment.headers['content-disposition'], /^inline\b/i);
+    assert.deepEqual(attachment.bytes, image.bytes);
+  }
+
+  const detailPath = `/notifications/${sent.id}`;
+  assert.deepEqual((await request(detailPath)).images, metadata);
+  const imageUrl = `${base}${detailPath}/images/1`;
+  const imageResponse = await fetch(imageUrl, { headers: { Authorization: `Bearer ${tokens.command001}` } });
+  assert.equal(imageResponse.status, 200);
+  assert.equal(imageResponse.headers.get('content-type'), 'image/gif');
+  assert.match(imageResponse.headers.get('cache-control'), /\bno-store\b/);
+  assert.deepEqual(Buffer.from(await imageResponse.arrayBuffer()), images[0].bytes);
+  await request(`${detailPath}/images/1`, 'reserve001', 'GET', undefined, 404);
+  await request(`${detailPath}/images/1`, '', 'GET', undefined, 401);
+});
+
+test('拒绝把非图片内容以图片格式上传', async () => {
+  const fake = { filename: 'not-a-picture.png', contentType: 'image/png', bytes: Buffer.from('This is not a PNG.') };
+  await request('/notifications/preview', 'command001', 'POST', imageDraft(draft(), [fake]), 400);
+});
+
 test('全部收件人缺少有效邮箱时拒绝预览和提交，不产生通知或邮件任务', async () => {
   const count = (await db.query('SELECT COUNT(*)::int AS n FROM team_notifications')).rows[0].n;
   const input = draft([ids.publicity001], { email: false });
@@ -173,7 +263,7 @@ test('未启用 SMTP 时，即使旧客户端请求仅站内通知也返回 503�
   } });
   try {
     const disabledBase = `http://127.0.0.1:${port}/api`;
-    await waitFor(async () => { try { return (await fetch(disabledBase + '/health')).ok; } catch { return false; } });
+    await waitFor(async () => { try { return (await fetch(disabledBase + '/health')).ok; } catch { return false; } }, 30000);
     const login = await (await fetch(disabledBase + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'command001', password: 'DemoOnly-1234' }) })).json();
     assert.ok(login.accessToken);
     const count = (await db.query('SELECT COUNT(*)::int AS n FROM team_notifications')).rows[0].n;
@@ -557,4 +647,62 @@ test('场次邮件按收件人读取权限链接个人考勤或对应管理场�
       assert.equal(text.replace(/\r\n/g, '\n').trimEnd(), notification.preview.emailPreview.text.trimEnd());
     }
   }
+});
+
+test('管理员可调整邮件图片大小，已有预览按新限制提交，已入队邮件可安全重试', async () => {
+  const settingsPath = '/notifications/image-settings';
+  const defaults = await request(settingsPath);
+  assert.deepEqual(defaults, { maxImageMiB: 3, maxTotalMiB: 8, revision: 1, maxConfigurableMiB: 11 });
+  const update = { maxImageMiB: 4, maxTotalMiB: 9, expectedRevision: defaults.revision };
+  await request(settingsPath, '', 'GET', undefined, 401);
+  await request(settingsPath, 'visitor001', 'GET', undefined, 403);
+  await request(settingsPath, 'reserve001', 'PATCH', update, 403);
+  await request(settingsPath, 'visitor001', 'PATCH', update, 403);
+  await request(settingsPath, 'command001', 'PATCH', { ...update, maxImageMiB: 3.5 }, 400);
+  await request(settingsPath, 'command001', 'PATCH', { ...update, maxTotalMiB: 12 }, 400);
+  await request(settingsPath, 'command001', 'PATCH', { ...update, maxTotalMiB: 3 }, 400);
+
+  function sizedImage(mebibytes) {
+    // A synthetic PNG upload for byte-limit testing.
+    const bytes = Buffer.alloc(mebibytes * 1024 * 1024);
+    Buffer.from('89504e470d0a1a0a', 'hex').copy(bytes);
+    return { filename: 'size-test.png', contentType: 'image/png', bytes };
+  }
+  const input = draft();
+  const large = sizedImage(4);
+  const previewImages = (images, expected = 201) =>
+    request('/notifications/preview', 'command001', 'POST', imageDraft(input, images), expected);
+  assert.match((await previewImages([large], 422)).message, /单张图片不能超过 3 MiB/);
+
+  const saved = await request(settingsPath, 'command001', 'PATCH', update);
+  assert.equal(saved.revision, defaults.revision + 1);
+  const audit = (await db.query(
+    "SELECT details FROM audit_logs WHERE actor_id=$1 AND action='notification.image_settings.update' ORDER BY created_at DESC LIMIT 1",
+    [ids.command001],
+  )).rows[0];
+  assert.deepEqual(audit.details, { maxImageMiB: 4, maxTotalMiB: 9 });
+  assert.equal((await request(settingsPath, 'reserve001')).maxTotalMiB, 9);
+  assert.equal((await request('/notifications/context', 'captain001')).imageLimits.maxImageMiB, 4);
+  await request(settingsPath, 'command001', 'PATCH', update, 409);
+  const largeTotal = await previewImages([large, large, sizedImage(1)]);
+  assert.equal(largeTotal.images.reduce((size, image) => size + image.size, 0), 9 * 1024 * 1024);
+  assert.match((await previewImages([large, large, sizedImage(2)], 422)).message, /图片合计不能超过 9 MiB/);
+  const preview = await previewImages([large]);
+  const submission = { ...input, previewHash: preview.previewHash, requestId: randomUUID() };
+
+  let sent;
+  await withWorkerPaused(async () => {
+    sent = await request('/notifications', 'command001', 'POST', imageDraft(submission, [large]));
+    await request(settingsPath, 'command001', 'PATCH', {
+      maxImageMiB: defaults.maxImageMiB, maxTotalMiB: defaults.maxTotalMiB, expectedRevision: saved.revision,
+    });
+    const newSubmission = { ...submission, requestId: randomUUID() };
+    const rejected = await request('/notifications', 'command001', 'POST', imageDraft(newSubmission, [large]), 422);
+    assert.match(rejected.message, /单张图片不能超过 3 MiB/);
+    const duplicate = await request('/notifications', 'command001', 'POST', imageDraft(submission, [large]));
+    assert.equal(duplicate.id, sent.id);
+    assert.equal(duplicate.duplicate, true);
+  });
+  assert.equal((await request('/notifications/' + sent.id)).images[0].size, large.bytes.length);
+  await waitFor(async () => (await emailState(sent.id)).email_status === 'SUBMITTED');
 });

@@ -783,9 +783,6 @@ p, h1, h2, h3 { margin-top: 0; }
 .loan-row .secondary-button, .loan-row .primary-button { min-height: 34px; padding: 0 12px; font-size: 9px; }
 .loan-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .loan-request-panel { margin-bottom: 16px; }
-.asset-page-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
-.asset-page-nav a { flex: 1 1 100px; max-width: 180px; text-align: center; text-decoration: none; }
-html[data-theme] .asset-page-nav .asset-page-active { color: #fff; border-color: var(--red-700); background: var(--red-700); }
 .loan-panel, .category-proposal-panel { margin-bottom: 16px; }
 .panel-heading-actions { display: flex; align-items: center; gap: 9px; }
 .panel-heading-actions .secondary-button.compact { min-height: 34px; padding: 0 13px; white-space: nowrap; }
@@ -1555,11 +1552,6 @@ html[data-theme='dawn-formation'] .login-heading h2 { color: #0a2c49; }
 
 /* 第12步：批量操作与日常效率优化 */
 .batch-workbench { padding: 0; overflow: hidden; }
-.batch-section-tabs { display: flex; gap: 2px; padding: 10px 14px; margin-bottom: 12px; background: var(--navy-900); border-radius: 12px; }
-.batch-section-tabs button { min-height: 52px; display: flex; align-items: center; gap: 9px; padding: 0 18px; color: #9fb1c0; background: transparent; border: 0; border-radius: 9px 9px 0 0; font-size: 11px; }
-.batch-section-tabs button b { min-width: 21px; padding: 3px 6px; color: #b6c5d0; background: rgba(255,255,255,.08); border-radius: 10px; font-size: 9px; }
-.batch-section-tabs button.active { color: var(--navy-900); background: #f8fafb; font-weight: 700; }
-.batch-section-tabs button.active b { color: #fff; background: var(--red-700); }
 .batch-toolbar { display: flex; align-items: center; gap: 10px; padding: 16px 20px; background: #f8fafb; border-bottom: 1px solid var(--line); }
 .batch-toolbar .muted { margin-left: auto; }
 .batch-table-wrap { overflow-x: auto; }
@@ -1600,8 +1592,6 @@ html[data-theme='dawn-formation'] .login-heading h2 { color: #0a2c49; }
 }
 
 @media (max-width: 680px) {
-  .batch-section-tabs { overflow-x: auto; }
-  .batch-section-tabs button { flex: 0 0 auto; }
   .batch-toolbar { align-items: stretch; flex-wrap: wrap; }
   .batch-toolbar .search-box { min-width: 100%; }
   .batch-toolbar .muted { margin-left: 0; }

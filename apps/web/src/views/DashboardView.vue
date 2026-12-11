@@ -11,7 +11,9 @@ import { buildWorkbench, pendingWorkbenchItems, type WorkbenchContext, type Work
 import { displayAccountText } from '../account-display';
 import { inboxDescription } from '../inbox-display';
 import { canViewTrainingSchedule, isSystemDeveloper } from '../view-access';
-
+import ThemeArtwork from '../components/ThemeArtwork.vue';
+import ModuleSnowman from '../components/ModuleSnowman.vue';
+import { selectSnowmanSlots } from '../winter-snowmen';
 
 interface DashboardData {
   semester: string;
@@ -42,6 +44,7 @@ const error = ref('');
 const inboxItems = ref<WorkbenchInboxItem[]>([]);
 const inboxLoading = ref(true);
 const inboxError = ref('');
+const snowmen = selectSnowmanSlots(['workbench', 'personal', 'notices'], 2);
 const memberTypeLabels = {
   reserve_first: '预备役', reserve_second: '预备役',
   formal: '正式役队员', retained: '留队队员', retired: '退役队员',
@@ -63,6 +66,7 @@ const pendingItems = computed(() => pendingWorkbenchItems(inboxItems.value));
 const visibleNotices = computed(() => (isObserver.value ? inboxItems.value.filter((item) => !item.isCompleted) : pendingItems.value).slice(0, 5));
 const memberTypeLabel = computed(() => memberTypeLabels[data.value?.memberType ?? session.user?.memberType ?? 'formal']);
 const isMinimalTheme = computed(() => currentUiTheme() === 'minimal');
+const isFormationTheme = computed(() => currentUiTheme() === 'dawn-formation');
 const heroTitle = computed(() => `${session.user?.displayName ?? '队员'}，${isObserver.value ? '欢迎参观' : '今日队务'}。`);
 const heroMessage = computed(() => {
   if (isObserver.value) return profile.value.description;
@@ -110,7 +114,7 @@ async function loadDashboard() {
     const [result] = await Promise.all([api<DashboardData>('/dashboard'), refreshSession()]);
     data.value = result;
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '工作台加载失败';
+    error.value = reason instanceof Error ? reason.message : '主页加载失败';
   } finally {
     loading.value = false;
   }
@@ -141,7 +145,9 @@ onMounted(refreshWorkbench);
   <div v-else-if="error" class="alert error" role="alert">{{ error }}<button type="button" @click="refreshWorkbench">重新加载</button></div>
   <div v-else-if="data" class="dashboard-grid">
     <section class="hero-card" data-tutorial="dashboard-overview">
-      <div v-if="!isMinimalTheme" class="hero-artwork" aria-hidden="true"><span class="hero-illustration"></span></div>
+      <div v-if="!isMinimalTheme" class="hero-artwork" aria-hidden="true">
+        <ThemeArtwork :pattern="isFormationTheme ? 'dawn' : 'trio-reveal'" class="hero-illustration" />
+      </div>
       <div class="hero-copy">
         <p class="eyebrow">{{ data.semester }} · {{ profile.title }}</p>
         <h2>{{ heroTitle }}</h2>
@@ -208,7 +214,8 @@ onMounted(refreshWorkbench);
       </article>
     </section>
 
-    <section class="panel workbench-panel" aria-labelledby="workbench-heading">
+    <section class="panel workbench-panel snowman-perch" aria-labelledby="workbench-heading">
+      <ModuleSnowman :variant="snowmen.workbench" />
       <div class="panel-heading">
         <div><p class="eyebrow">{{ isObserver ? '信息查看' : '岗位常用' }}</p><h3 id="workbench-heading">{{ profile.title }}</h3><p class="workbench-description">{{ profile.description }}</p></div>
       </div>
@@ -228,14 +235,16 @@ onMounted(refreshWorkbench);
       <span>我的本学期：{{ data.score }} 分<template v-if="data.pendingDeduction">（预扣 {{ data.pendingDeduction }} 分，待封账）</template> · 预计志愿时长 {{ data.volunteerHours }} 小时</span><RouterLink to="/scoring">查看明细</RouterLink>
     </div>
     <div v-else-if="profile.kind === 'logistics'" class="workbench-personal-summary"><span>我的本学期：已登记出勤 {{ data.attendance.present }} 次 · 请假 {{ data.attendance.leave }} 次</span><RouterLink :to="profile.personalActions.find((item) => item.id === 'score')?.to ?? '/scoring'">查看考勤</RouterLink></div>
-    <section class="dashboard-lower">
-      <article class="panel action-panel">
+    <section class="dashboard-lower snowman-row">
+      <article class="panel action-panel snowman-perch">
+        <ModuleSnowman :variant="snowmen.personal" />
         <div class="panel-heading"><div><p class="eyebrow">{{ isObserver ? '帮助与消息' : '个人事项' }}</p><h3>{{ isObserver ? '查询入口' : '我的常用功能' }}</h3></div></div>
         <div class="action-list">
           <RouterLink v-for="item in personalActions" :key="item.id" :to="item.to" :data-tutorial="item.tutorial"><span><component :is="icons[item.icon]" :size="19" :stroke-width="1.7" aria-hidden="true" /></span><div><strong>{{ item.label }}</strong><small>{{ item.description }}</small></div><IconArrowRight class="action-arrow" :size="18" aria-hidden="true" /></RouterLink>
         </div>
       </article>
-      <article class="panel notice-panel" aria-labelledby="workbench-notices">
+      <article class="panel notice-panel snowman-perch" aria-labelledby="workbench-notices">
+        <ModuleSnowman :variant="snowmen.notices" />
         <div class="panel-heading">
           <div><p class="eyebrow">{{ isObserver ? '运行概况' : '优先处理' }}</p><h3 id="workbench-notices">{{ isObserver ? '全队事项' : '与我相关的待办' }}</h3></div>
           <button type="button" class="text-button" :disabled="inboxLoading" @click="loadInbox">{{ inboxLoading ? '刷新中…' : '刷新' }}</button>
@@ -260,7 +269,7 @@ onMounted(refreshWorkbench);
 .workbench-duty-tags { display: flex; flex-wrap: wrap; gap: 7px; }
 .workbench-duty-tags span { padding: 4px 9px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; opacity: .85; }
 .hero-actions { flex-wrap: wrap; }
-.workbench-panel { margin-top: 16px; }
+.workbench-panel { margin-top: 16px; --snowman-extra-margin: calc(16px + var(--snowman-height)); }
 .workbench-description { margin: 7px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .workbench-action-group + .workbench-action-group { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border, #e6e1d8); }
 .workbench-action-group h4 { margin: 0 0 12px; color: var(--ink); font-size: 14px; }
@@ -284,13 +293,17 @@ onMounted(refreshWorkbench);
 .notice-item > div { min-width: 0; overflow-wrap: anywhere; }
 @media (min-width: 1400px) { .workbench-action-grid:not(.workbench-daily-grid) { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 1100px) { .workbench-action-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media screen and (max-width: 900px) {
+  .dashboard-lower.snowman-row:has(> .snowman-perch > .module-snowman) { padding-block-start: 0; }
+  .dashboard-lower > .snowman-perch { --snowman-extra-margin: var(--snowman-height); }
+}
 @media (max-width: 600px) {
   .hero-actions { margin-top: 16px; }
   .training-ticket { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 10px; width: 100%; margin-top: 16px; padding: 13px 15px; }
   .training-ticket strong { grid-column: 2; grid-row: 1 / 3; align-self: center; margin: 0; font-size: 24px; }
   .training-ticket p { margin: 0; font-size: 12px; }
   .training-ticket small { grid-column: 1 / -1; line-height: 1.5; }
-  .workbench-panel { padding: 18px 14px; margin-top: 10px; }
+  .workbench-panel { padding: 18px 14px; margin-top: 10px; --snowman-extra-margin: calc(10px + var(--snowman-height)); }
   .workbench-action-grid { gap: 8px; }
   .workbench-action { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-content: start; align-items: center; gap: 8px; padding: 12px 10px; }
   .workbench-action > div { display: contents; }

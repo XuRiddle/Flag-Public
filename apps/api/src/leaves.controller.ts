@@ -1,10 +1,10 @@
 import { assertLeaveSessionMutable } from './session-settlement';
-import { trainingAudienceSql } from './training-audience';
+import { openTrainingRosterSql, trainingAudienceSql } from './training-audience';
 import { outsideDeparturePeriodSql } from './member-departure';
 import { canReadTeam } from './observer-policy';
 import { ScoringConfigService } from './scoring-config.service';
 import { snapshotLeavePoints, trainingLeaveRule } from './volunteer-policy';
-import { trainingPeriodLabels, type TrainingLeaveRule, type TrainingPeriod } from './training-policy';
+import type { TrainingLeaveRule, TrainingPeriod } from './training-policy';
 import { assertNoManualIncident } from './deduction-duplicates';
 import {
   BadRequestException,
@@ -36,6 +36,8 @@ import { leaveBelongsInHistory, leaveCancellationMode, type LeaveStatus } from '
 import type { AuthUser, MemberType } from './types';
 
 const leaveTypes = ['PUBLIC', 'PRIVATE', 'SICK', 'PERSONAL'] as const;
+const requestableTrainingCondition = `ts.session_type='TRAINING' AND ts.status IN ('PLANNED','OPEN') AND ts.finalized_at IS NULL
+  AND sm.is_active AND ${openTrainingRosterSql('ts', 'u', 'sm')}`;
 
 class CreateLeaveDto {
   @IsUUID()
@@ -135,13 +137,26 @@ export class LeavesController {
       `SELECT ts.id,ts.name,TO_CHAR(ts.session_date,'YYYY-MM-DD') AS "sessionDate",ts.training_period AS "trainingPeriod",ts.scheduled_at AS "scheduledAt", ts.ends_at AS "endsAt",ts.location,
               ts.target_group_name AS "targetGroupName",ts.target_group_id AS "targetGroupId"
        FROM training_sessions ts JOIN semesters s ON s.id=ts.semester_id AND s.is_active=TRUE AND s.status='ACTIVE'
-       WHERE ts.session_type='TRAINING' AND ts.status IN ('PLANNED','OPEN') AND ts.finalized_at IS NULL
+       JOIN semester_memberships sm ON sm.semester_id=ts.semester_id AND sm.user_id=$1
+       JOIN users u ON u.id=sm.user_id
+       WHERE ${requestableTrainingCondition}
          AND ts.session_date BETWEEN s.starts_on AND s.ends_on
-         AND ${trainingAudienceSql('ts', '$1')}
          AND NOT EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.user_id=$1 AND lr.status<>'CANCELLED' AND (lr.training_session_id=ts.id OR (lr.training_session_id IS NULL AND lr.semester_id=ts.semester_id AND lr.training_date=ts.session_date)))
        ORDER BY ts.session_date,ts.scheduled_at,ts.id`, [user.id],
     );
     return result.rows;
+  }
+
+  private async requestableTraining(client: PoolClient, userId: string, semesterId: string, sessionId: string, lock = false) {
+    const { rows } = await client.query<{ session_date: string; training_period: TrainingPeriod; leave_rule_snapshot: TrainingLeaveRule | null }>(
+      `SELECT TO_CHAR(ts.session_date,'YYYY-MM-DD') AS session_date,ts.training_period,ts.leave_rule_snapshot
+       FROM training_sessions ts
+       JOIN semester_memberships sm ON sm.semester_id=ts.semester_id AND sm.user_id=$1
+       JOIN users u ON u.id=sm.user_id
+       WHERE ts.semester_id=$2 AND ts.id=$3 AND ${requestableTrainingCondition}
+       ${lock ? 'FOR SHARE OF ts' : ''}`, [userId, semesterId, sessionId],
+    );
+    return rows[0];
   }
 
   private validateSemesterDate(trainingDate: string, startsOn: string, endsOn: string) {
@@ -179,10 +194,9 @@ export class LeavesController {
 
     const routing = await this.db.transaction(async (client) => {
       if (trainingSessionId) {
-        const eligible = await client.query(`SELECT 1 FROM training_sessions ts WHERE ts.id=$1 AND ts.semester_id=$2
-          AND ts.session_type='TRAINING' AND ts.status IN ('PLANNED','OPEN') AND ts.finalized_at IS NULL
-          AND ${trainingAudienceSql('ts', '$3')}`, [trainingSessionId, current.semester_id, user.id]);
-        if (!eligible.rowCount) throw new BadRequestException('请选择本人可参加的有效训练场次');
+        const training = await this.requestableTraining(client, user.id, current.semester_id, trainingSessionId);
+        if (!training) throw new BadRequestException('请选择本人可参加的有效训练场次');
+        this.validateSemesterDate(training.session_date, current.starts_on, current.ends_on);
       }
       return this.resolveRouting(client, current.semester_id, user.id, current.member_type, trainingSessionId);
     });
@@ -263,7 +277,9 @@ export class LeavesController {
          JOIN users candidate ON candidate.id = assignment.approver_id
          WHERE assignment.cancellation_request_id = cancellation.id
        ) cancellation_route ON TRUE
-       WHERE lr.user_id = $1 OR $2::boolean OR EXISTS (
+       WHERE lr.user_id = $1 OR $2::boolean
+         OR (lr.status <> 'PENDING' AND lr.reviewed_by = $1)
+         OR organization_leave_managed_read_allows($1,effective_routing.routing_type,lr.user_id,lr.semester_id) OR EXISTS (
          SELECT 1 FROM eligible_leave_request_approvers visible
          WHERE visible.leave_request_id = lr.id AND visible.approver_id = $1
        ) OR EXISTS (
@@ -323,14 +339,8 @@ export class LeavesController {
         );
         const current = semester.rows[0];
         if (!current) throw new BadRequestException('当前学期未开放新的请假申请');
-        const training = (await client.query<{ session_date: string; training_period: TrainingPeriod; leave_rule_snapshot: TrainingLeaveRule | null; available: boolean }>(
-          `SELECT TO_CHAR(ts.session_date,'YYYY-MM-DD') AS session_date,ts.training_period,ts.leave_rule_snapshot,
-             ts.status IN ('PLANNED','OPEN') AND ts.finalized_at IS NULL AS available
-           FROM training_sessions ts WHERE ts.id=$1 AND ts.semester_id=$2 AND ts.session_type='TRAINING'
-             AND ${trainingAudienceSql('ts', '$3')} AND ${outsideDeparturePeriodSql('ts', '$3', true)}
-             FOR SHARE OF ts`, [dto.trainingSessionId, current.id, user.id],
-        )).rows[0];
-        if (!training || !training.available) throw new BadRequestException('请选择当前学期已发布且未关闭、未封账、未取消的本人训练场次');
+        const training = await this.requestableTraining(client, user.id, current.id, dto.trainingSessionId, true);
+        if (!training) throw new BadRequestException('请选择当前学期已发布且未关闭、未封账、未取消的本人训练场次');
         if (dto.trainingDate && dto.trainingDate !== training.session_date) throw new BadRequestException('请假日期与所选训练场次不一致');
         this.validateSemesterDate(training.session_date, current.starts_on, current.ends_on);
         const policy = await this.policies.get(current.id, client);
@@ -745,131 +755,39 @@ export class LeavesController {
     trainingSessionId?: string | null,
   ): Promise<LeaveRouting> {
     const isReserve = memberType === 'reserve_first' || memberType === 'reserve_second';
-    if (trainingSessionId) {
-      const training = (await client.query<{ target_group_id: string | null; session_type: string }>(
-        "SELECT target_group_id,session_type FROM training_sessions WHERE id=$1 AND semester_id=$2",
-        [trainingSessionId, semesterId],
-      )).rows[0];
-      if (training?.target_group_id || training?.session_type === 'TASK') {
-        const approvers = (await client.query<RoutingApprover>(
-          `SELECT approver_id AS id,display_name AS "displayName",'PRESIDIUM'::text AS "approverType"
-           FROM eligible_presidium_leave_reviewers WHERE semester_id=$1 AND approver_id<>$2
-           ORDER BY display_name,approver_id`, [semesterId, applicantId],
-        )).rows;
-        return { routingType: 'COMPETITION_PRESIDIUM', routingLabel: leaveRoutingLabel('COMPETITION_PRESIDIUM'),
-          approvers, blockingReason: approvers.length || isReserve ? null : '当前学期没有其他有效主席团级别账号可审批，请联系系统管理员' };
-      }
-    }
-    const saber = await client.query(
-      `SELECT 1 FROM member_position_assignments
-       WHERE semester_id = $1 AND user_id = $2
-         AND position_code = 'SABER_BEARER' AND ended_at IS NULL`,
+    const training = trainingSessionId ? (await client.query<{ target_group_id: string | null; session_type: string }>(
+      'SELECT target_group_id,session_type FROM training_sessions WHERE id=$1 AND semester_id=$2',
+      [trainingSessionId, semesterId],
+    )).rows[0] : undefined;
+    const isCompetition = Boolean(training?.target_group_id || training?.session_type === 'TASK');
+    const context = (await client.query<{ saber: boolean; has_squad: boolean }>(
+      `SELECT EXISTS(SELECT 1 FROM effective_organization_position_assignments a
+          WHERE a.user_id=$2 AND a.semester_id=$1 AND a.position_code='SABER_BEARER') AS saber,
+        EXISTS(SELECT 1 FROM training_squad_memberships m JOIN training_squads s ON s.id=m.squad_id AND s.status='ACTIVE'
+          WHERE m.semester_id=$1 AND m.user_id=$2 AND m.ended_at IS NULL) AS has_squad`,
       [semesterId, applicantId],
-    );
-    const isSaberBearer = Boolean(saber.rows[0]);
-    const hasSquad = !isReserve || Boolean((await client.query(
-      `SELECT 1 FROM training_squad_memberships membership
-       JOIN training_squads squad ON squad.id=membership.squad_id AND squad.semester_id=membership.semester_id AND squad.status='ACTIVE'
-       WHERE membership.semester_id=$1 AND membership.user_id=$2 AND membership.ended_at IS NULL LIMIT 1`,
-      [semesterId, applicantId],
-    )).rowCount);
-    const organizationRoutingType = organizationLeaveRoutingType(memberType, isSaberBearer, hasSquad);
-    let approvers: RoutingApprover[] = [];
-
-    if (organizationRoutingType === 'SQUAD_CAPTAINS') {
-      const result = await client.query<RoutingApprover>(
-        `SELECT DISTINCT captain.id, captain.display_name AS "displayName",
-                'SQUAD_CAPTAIN'::text AS "approverType"
-         FROM training_squad_memberships tsm
-         JOIN training_squads squad
-           ON squad.id = tsm.squad_id AND squad.semester_id = tsm.semester_id
-          AND squad.status = 'ACTIVE'
-         JOIN eligible_training_squad_captains assignment
-           ON assignment.squad_id = squad.id AND assignment.ended_at IS NULL
-         JOIN users captain
-           ON captain.id = assignment.user_id AND captain.is_active = TRUE
-         JOIN semester_memberships captain_membership
-           ON captain_membership.semester_id = squad.semester_id
-          AND captain_membership.user_id = captain.id
-          AND captain_membership.is_active = TRUE
-          AND captain_membership.member_type = 'formal'
-          AND captain_membership.duty_group = 'TRAINING'
-         WHERE tsm.semester_id = $1 AND tsm.user_id = $2 AND tsm.ended_at IS NULL
-           AND captain.id <> $2
-         ORDER BY captain.display_name, captain.id`,
-        [semesterId, applicantId],
+    )).rows[0];
+    const isSaberBearer = Boolean(context?.saber);
+    const routing = isCompetition ? 'COMPETITION_PRESIDIUM'
+      : organizationLeaveRoutingType(memberType, isSaberBearer, !isReserve || Boolean(context?.has_squad));
+    if (routing) {
+      const { rows: approvers } = await client.query<RoutingApprover>(
+        `SELECT candidate.id,candidate.display_name AS "displayName",'POSITION'::text AS "approverType"
+         FROM users candidate
+         WHERE organization_leave_candidate_allows(candidate.id,$3,$2,$1)
+         ORDER BY candidate.display_name,candidate.id`, [semesterId, applicantId, routing],
       );
-      approvers = result.rows;
-    }
-
-    if (
-      organizationRoutingType === 'SABER_BEARERS'
-      || organizationRoutingType === 'UNASSIGNED_RESERVE_SABERS'
-      || organizationRoutingType === 'SABER_PEERS_OR_COMMAND'
-    ) {
-      const sabers = await client.query<RoutingApprover>(
-        `SELECT bearer.id, bearer.display_name AS "displayName",
-                'SABER_BEARER'::text AS "approverType"
-         FROM member_position_assignments assignment
-         JOIN users bearer ON bearer.id = assignment.user_id AND bearer.is_active = TRUE
-         JOIN semester_memberships bearer_membership
-           ON bearer_membership.semester_id = assignment.semester_id
-          AND bearer_membership.user_id = bearer.id
-          AND bearer_membership.is_active = TRUE
-          AND bearer_membership.member_type = 'formal'
-          AND bearer_membership.duty_group = 'TRAINING'
-         JOIN organization_positions position ON position.code=assignment.position_code AND position.is_active=TRUE
-         WHERE assignment.semester_id = $1
-           AND assignment.position_code = 'SABER_BEARER'
-           AND assignment.ended_at IS NULL AND bearer.id <> $2
-           AND (bearer.account_permanent OR bearer.left_on IS NULL OR bearer.left_on >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date)
-         ORDER BY bearer.display_name, bearer.id`,
-        [semesterId, applicantId],
-      );
-      approvers = sabers.rows;
-
-      if (organizationRoutingType === 'SABER_PEERS_OR_COMMAND') {
-        const command = await client.query<RoutingApprover>(
-          `SELECT command_user.id, command_user.display_name AS "displayName",
-                  assignment.position_code::text AS "approverType"
-           FROM member_position_assignments assignment
-           JOIN users command_user
-             ON command_user.id = assignment.user_id
-            AND command_user.is_active = TRUE AND command_user.role = 'admin'
-           WHERE assignment.semester_id = $1
-             AND assignment.position_code IN ('CAPTAIN', 'COACH', 'SECRETARY_GENERAL', 'POLITICAL_COMMISSAR')
-             AND assignment.ended_at IS NULL AND command_user.id <> $2
-           ORDER BY command_user.display_name, command_user.id, assignment.position_code`,
-          [semesterId, applicantId],
-        );
-        approvers = [...approvers, ...command.rows];
-      }
-    }
-
-    approvers = [...new Map(approvers.map((approver) => [approver.id, approver])).values()];
-    if ((approvers.length || isReserve) && organizationRoutingType) {
-      return {
-        routingType: organizationRoutingType,
-        routingLabel: leaveRoutingLabel(organizationRoutingType),
-        approvers,
-        blockingReason: null,
+      if (approvers.length || isReserve || isCompetition) return {
+        routingType: routing, routingLabel: leaveRoutingLabel(routing), approvers,
+        blockingReason: approvers.length || isReserve ? null : '该申请的范围内没有可用审批职务，请联系队伍管理员。',
       };
     }
-
     const legacy = await client.query<RoutingApprover>(
-      `SELECT approver.id, approver.display_name AS "displayName",
-              'LEGACY_RELATION'::text AS "approverType"
-       FROM approval_relations relation
-       JOIN users approver
-         ON approver.id = relation.approver_id
-        AND approver.is_active = TRUE AND approver.role = 'admin'
-       JOIN semester_memberships approver_membership
-         ON approver_membership.semester_id = relation.semester_id
-        AND approver_membership.user_id = relation.approver_id
-        AND approver_membership.is_active = TRUE
-       WHERE relation.semester_id = $1 AND relation.member_id = $2
-         AND approver.id <> $2
-       ORDER BY approver.display_name, approver.id`,
+      `SELECT approver.id,approver.display_name AS "displayName",'LEGACY_RELATION'::text AS "approverType"
+       FROM approval_relations relation JOIN users approver ON approver.id=relation.approver_id
+       WHERE relation.semester_id=$1 AND relation.member_id=$2 AND approver.id<>$2
+         AND organization_position_allows(approver.id,'leave.review.assigned',$2,$1)
+       ORDER BY approver.display_name,approver.id`,
       [semesterId, applicantId],
     );
     if (legacy.rows.length) {
@@ -882,9 +800,9 @@ export class LeavesController {
     }
 
     return {
-      routingType: organizationRoutingType ?? 'LEGACY_RELATION',
-      routingLabel: organizationRoutingType
-        ? leaveRoutingLabel(organizationRoutingType)
+      routingType: routing ?? 'LEGACY_RELATION',
+      routingLabel: routing
+        ? leaveRoutingLabel(routing)
         : leaveRoutingLabel('LEGACY_RELATION'),
       approvers: [],
       blockingReason: this.routingUnavailableReason(memberType, isSaberBearer),
@@ -893,10 +811,10 @@ export class LeavesController {
 
   private routingUnavailableReason(memberType: MemberType, isSaberBearer: boolean) {
     if (memberType === 'formal' && isSaberBearer) {
-      return '当前没有其他刀手、大队长或教练员可审批，请联系系统管理员完善职务设置';
+      return '当前申请范围没有可用审批人，请联系队伍管理员完善职务授权';
     }
     if (memberType === 'formal') {
-      return '当前学期尚未任命有效刀手，请联系系统管理员完善职务设置';
+      return '当前学期没有可处理该申请的任职人员，请联系队伍管理员';
     }
     return '当前身份尚未配置组织审批规则，也没有可用的历史审批关系，请联系系统管理员';
   }

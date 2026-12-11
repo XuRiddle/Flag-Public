@@ -2,7 +2,8 @@ import { BadRequestException, Body, Controller, Get, Header, Post, Res, UseGuard
 import { ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsIn, IsUUID, ValidateIf } from 'class-validator';
 import type { Response } from 'express';
 import ExcelJS from 'exceljs';
-import { AppAuthGuard, CurrentUser, Roles } from './auth';
+import { AppAuthGuard, CurrentUser } from './auth';
+import { assertGlobalCapability } from './organization-access';
 import { RequireCapabilities } from './authorization';
 import { DatabaseService } from './database.service';
 import type { AuthUser } from './types';
@@ -56,14 +57,14 @@ class MemberExportDto {
 
 @Controller('reports/members')
 @UseGuards(AppAuthGuard)
-@Roles('admin')
 @RequireCapabilities('report.export')
 export class MemberReportsController {
   constructor(private readonly db: DatabaseService) {}
 
   @Get('options')
   @Header('Cache-Control', 'no-store')
-  async options() {
+  async options(@CurrentUser() actor: AuthUser) {
+    assertGlobalCapability(actor,'report.export');
     const [semester, squadrons, squads, groups] = await Promise.all([
       this.db.query('SELECT id,name FROM semesters WHERE is_active=TRUE'),
       this.db.query('SELECT id,name,status FROM squadrons ORDER BY entry_year DESC,name'),
@@ -106,7 +107,8 @@ export class MemberReportsController {
 
   @Post('preview')
   @Header('Cache-Control', 'no-store')
-  async preview(@Body() dto: MemberExportDto) {
+  async preview(@CurrentUser() actor: AuthUser, @Body() dto: MemberExportDto) {
+    assertGlobalCapability(actor,'report.export');
     const { rows, scopeName } = await this.readRows(dto);
     return { count: rows.length, scopeName,
       completeness: Object.fromEntries(dto.fields.map((key) => [key, rows.filter((row) => row[key] !== null && row[key] !== '').length])),
@@ -116,6 +118,7 @@ export class MemberReportsController {
   @Post('export')
   @Header('Cache-Control', 'no-store')
   async export(@CurrentUser() actor: AuthUser, @Body() dto: MemberExportDto, @Res() response: Response) {
+    assertGlobalCapability(actor,'report.export');
     const { rows, selectedFields, scopeName, semester } = await this.readRows(dto);
     const workbook = new ExcelJS.Workbook();
     workbook.creator = '国旗护卫队管理平台';

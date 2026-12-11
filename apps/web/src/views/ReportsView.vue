@@ -2,8 +2,8 @@
 import { formatChineseDate } from '../date-display';
 import { penaltyLabels, type VolunteerPolicy } from '../volunteer-policy';
 import { displayAccountId } from '../account-display';
-import { computed, onMounted, ref, watch } from 'vue';
-import { api, authToken, downloadUrl, session } from '../api';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { api, apiBlob, session } from '../api';
 import { isSystemDeveloper } from '../view-access';
 import LeaveHistoryCleanup from '../components/LeaveHistoryCleanup.vue';
 
@@ -46,7 +46,12 @@ const error = ref('');
 const semesters = ref<Semester[]>([]);
 const selectedSemesterId = ref('');
 const results = ref<SemesterResults | null>(null);
-const canExport = computed(() => ['admin', 'observer'].includes(session.user?.role ?? ''));
+let resultsRequest: AbortController | undefined;
+const canExport = computed(() => {
+  const user = session.user;
+  if (!user || user.role === 'observer') return false;
+  return (user.globalCapabilities ?? user.capabilities)?.includes('report.export') ?? user.role === 'admin';
+});
 const selectedSemester = computed(() => semesters.value.find((item) => item.id === selectedSemesterId.value) ?? null);
 const memberTypeLabels: Record<string, string> = {
   reserve_first: '预备役', reserve_second: '预备役', formal: '正式役', retained: '留队', retired: '退役',
@@ -74,40 +79,45 @@ async function loadSemesters() {
 }
 
 async function loadResults() {
-  if (!selectedSemesterId.value || !canExport.value) {
-    results.value = null;
+  resultsRequest?.abort();
+  resultsRequest = undefined;
+  results.value = null;
+  if (!canExport.value) return;
+  policy.value = null;
+  const id = selectedSemesterId.value;
+  if (!id) {
+    loading.value = false;
     return;
   }
+  const request = new AbortController();
+  resultsRequest = request;
   loading.value = true;
   error.value = '';
   try {
-    const id = selectedSemesterId.value;
+    const { signal } = request;
     const [nextResults, nextPolicy] = await Promise.all([
-      api<SemesterResults>('/semesters/'+id+'/results'),
-      api<{config:VolunteerPolicy}>('/scoring/config/'+id),
+      api<SemesterResults>(`/semesters/${id}/results`, { signal }),
+      api<{config:VolunteerPolicy}>(`/scoring/config/${id}`, { signal }),
     ]);
-    if (selectedSemesterId.value !== id) return;
-    results.value = nextResults; policy.value = nextPolicy.config;
+    if (request.signal.aborted || selectedSemesterId.value !== id || !canExport.value) return;
+    results.value = nextResults;
+    policy.value = nextPolicy.config;
   } catch (reason) {
-    results.value = null;
-    error.value = reason instanceof Error ? reason.message : '学期结果加载失败';
+    if (!request.signal.aborted) error.value = reason instanceof Error ? reason.message : '学期结果加载失败';
   } finally {
-    loading.value = false;
+    if (resultsRequest === request) {
+      resultsRequest = undefined;
+      loading.value = false;
+    }
   }
 }
 
 async function download(path: string, filename: string) {
+  if (downloading.value) return;
   downloading.value = path;
   error.value = '';
   try {
-    const response = await fetch(downloadUrl(path), {
-      headers: { Authorization: `Bearer ${authToken()}` },
-    });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => null) as { message?: string } | null;
-      throw new Error(payload?.message ?? '导出失败，请稍后重试');
-    }
-    const blob = await response.blob();
+    const blob = await apiBlob(path);
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -128,6 +138,7 @@ function exportPath(kind: 'semester' | 'leaves') {
 
 watch(selectedSemesterId, loadResults);
 onMounted(loadSemesters);
+onBeforeUnmount(() => resultsRequest?.abort());
 </script>
 
 <template>
@@ -143,15 +154,14 @@ onMounted(loadSemesters);
       <p class="eyebrow">表格导出</p>
       <h3>学期综合工作簿</h3>
       <p>一次导出队员、志愿时长、考勤、计分、请假，以及物资借还、消耗、库存流水和类别申请九张工作表。<template v-if="isSystemDeveloper(session.user)">平台开发者还可随表导出操作日志。</template></p>
-      <label v-if="canExport" class="field-label report-semester-select"><span>选择学期</span><select v-model="selectedSemesterId" :disabled="loading"><option v-for="semester in semesters" :key="semester.id" :value="semester.id">{{ semester.name }} · {{ statusLabels[semester.status] }}</option></select></label>
+      <label class="field-label report-semester-select"><span>选择学期</span><select v-model="selectedSemesterId" :disabled="loading"><option v-for="semester in semesters" :key="semester.id" :value="semester.id">{{ semester.name }} · {{ statusLabels[semester.status] }}</option></select></label>
       <div v-if="selectedSemester" class="selected-semester-note"><span class="status-pill" :class="selectedSemester.status === 'CLOSED' ? 'cancelled' : selectedSemester.status === 'REVIEW' ? 'pending' : 'approved'">{{ statusLabels[selectedSemester.status] }}</span><small>{{ formatChineseDate(selectedSemester.startsOn) }} 至 {{ formatChineseDate(selectedSemester.endsOn) }}</small></div>
-      <button v-if="canExport" class="primary-button" type="button" :disabled="Boolean(downloading) || !selectedSemester" @click="download(exportPath('semester'), `${selectedSemester?.name ?? '国旗队学期'}综合统计.xlsx`)">{{ downloading === exportPath('semester') ? '正在生成…' : '导出综合 Excel' }}</button>
-      <button v-if="canExport" class="secondary-button export-secondary" type="button" :disabled="Boolean(downloading) || !selectedSemester" @click="download(exportPath('leaves'), `${selectedSemester?.name ?? '国旗队学期'}请假记录.xlsx`)">仅导出请假记录</button>
-      <span v-else class="permission-note">仅主席团级系统管理员可导出全队数据</span>
+      <button class="primary-button" type="button" :disabled="Boolean(downloading) || !selectedSemester" @click="download(exportPath('semester'), `${selectedSemester?.name ?? '国旗队学期'}综合统计.xlsx`)">{{ downloading === exportPath('semester') ? '正在生成…' : '导出综合 Excel' }}</button>
+      <button class="secondary-button export-secondary" type="button" :disabled="Boolean(downloading) || !selectedSemester" @click="download(exportPath('leaves'), `${selectedSemester?.name ?? '国旗队学期'}请假记录.xlsx`)">仅导出请假记录</button>
     </article>
 
     <article class="panel policy-card">
-      <div class="panel-heading"><div><p class="eyebrow">{{ canExport ? '所选学期制度' : '当前学期制度' }}</p><h3>{{ results?.finalized ? '已封账规则' : '志愿时长配置' }}</h3></div><RouterLink v-if="canExport" class="text-button" to="/settings#volunteer-policy">配置制度</RouterLink></div>
+      <div class="panel-heading"><div><p class="eyebrow">{{ canExport ? '所选学期制度' : '当前学期制度' }}</p><h3>{{ results?.finalized ? '已封账规则' : '志愿时长配置' }}</h3></div><RouterLink v-if="session.user?.role === 'admin'" class="text-button" :to="{ name: 'settings-volunteer-policy' }">配置制度</RouterLink></div>
       <div class="formula-box"><span>预计志愿时长</span><strong>书院满时长 × 得分比例 × 身份系数 × 书院系数</strong><small v-if="policy">得分比例＝得分 ÷ 基础满分 {{ policy.baseScore }}；四舍五入保留 {{ policy.decimals }} 位小数{{ policy.capAtFullHours ? '，不超过书院满时长' : '，不设满时长上限' }}。固定发放身份不使用得分比例。</small></div>
       <div v-if="policy" class="coefficient-row"><div><span>预备役第一学期</span><strong>{{ policy.coefficients.reserve_first }}</strong></div><div><span>预备役第二学期</span><strong>{{ policy.coefficients.reserve_second }}</strong></div><div><span>正式役队员</span><strong>{{ policy.coefficients.formal }}</strong></div></div>
     </article>

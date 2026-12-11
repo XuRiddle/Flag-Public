@@ -44,7 +44,7 @@ const error = ref('');
 const search = ref('');
 const titles: Record<string, string> = {
   '/': '队伍建设总览', '/members': '队员名录', '/attendance': '训练与任务',
-  '/organization': '队伍架构', '/squads': '分队概况',
+  '/organization': '架构设置', '/squads': '分队概况',
   '/visiting-assets': '物资概况', '/visiting-history': '学期回顾',
 };
 const title = computed(() => titles[route.path] || '队伍概况');

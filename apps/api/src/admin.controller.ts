@@ -1,5 +1,6 @@
 import { Controller, Get, Header, Query, UseGuards } from '@nestjs/common';
-import { AppAuthGuard, RequireSystemDeveloper } from './auth';
+import { AppAuthGuard, RequireDeveloperCapability, RequireSystemDeveloper } from './auth';
+import { OPERATION_LOGS_READ } from './authorization';
 import {
   auditActionLabel,
   auditDetailsSummary,
@@ -16,6 +17,7 @@ export class AdminController {
 
   @Get('audit-logs')
   @Header('Cache-Control', 'no-store')
+  @RequireDeveloperCapability(OPERATION_LOGS_READ)
   async auditLogs(
     @Query('search') searchValue?: string,
     @Query('action') actionValue?: string,

@@ -3,16 +3,20 @@ import ChineseDateInput from '../components/ChineseDateInput.vue';
 import { formatChineseDateTime } from '../date-display';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { IconChecks, IconEye, IconMail, IconUsers, IconX } from '@tabler/icons-vue';
-import { api } from '../api';
+import { IconBell, IconCalendarCheck, IconChecks, IconEye, IconMail, IconPhoto, IconUsers, IconX } from '@tabler/icons-vue';
+import { api, apiBlob, ApiError } from '../api';
 import EmptyState from '../components/EmptyState.vue';
 import MailTemplatePicker from '../components/MailTemplatePicker.vue';
-import { emailReasonLabels, emailStatusLabels, notificationRequestId, notificationSourceLabels, notificationSourceLink, reminderOptionLabels, reminderStage, reminderSummaryFields, type Reminder, type SessionReminderSummary } from '../notifications';
+import { emailReasonLabels, emailStatusLabels, notificationRequestId, notificationSourceLabels, notificationSourceLink, reminderOptionLabels, reminderStage, reminderSummaryFields, type NotificationImageLimits, type Reminder, type SessionReminderSummary } from '../notifications';
 
 interface Member { id: string; displayName: string; email: string | null; hasEmail: boolean; squadIds: string[]; squadronIds: string[]; groupIds: string[] }
-interface Context { canCompose: boolean; canNotifySessions: boolean; mailEnabled: boolean; from?: string; dailyLimit?: number; members: Member[]; groups: { id: string; name: string; kind: string }[]; semester: { id: string; name: string } | null }
+interface Context { canCompose: boolean; canNotifySessions: boolean; mailEnabled: boolean; from?: string; dailyLimit?: number; imageLimits?: NotificationImageLimits; members: Member[]; groups: { id: string; name: string; kind: string }[]; semester: { id: string; name: string } | null }
 type MailKind = 'NOTICE' | 'SESSION' | 'REMINDER';
 interface Draft { recipientIds?: string[]; title?: string; body?: string; dueAt?: string; sourceType?: string; sourceId?: string; customTitle?: string; supplement?: string }
+interface SubmitDraft extends Draft { requestId: string; previewHash: string }
+interface MailImage { filename: string; url: string }
+interface DraftImage extends MailImage { file: File }
+interface SentImage { position: number; filename: string }
 interface Preview {
   previewHash: string; title: string; body: string; total: number; emailCount: number;
   recipients: Pick<Member, 'id' | 'displayName' | 'email' | 'hasEmail'>[]; coolingUntil: string | null; dueAt: string | null;
@@ -20,10 +24,14 @@ interface Preview {
   emailPreview?: { subject: string; text: string; fromName: string; fromAddress: string; recipientName: string; personalizedLinks: boolean };
 }
 interface Notification { id: string; title: string; senderName: string; createdAt: string; total: number; submitted: number; failed: number; queued: number; uncertain: number }
-interface Detail { id: string; title: string; body: string; senderName: string; createdAt: string; dueAt: string | null; sourceType: string | null; sourceId: string | null; isSender: boolean; recipients: { id: string; displayName: string; email: string | null; emailStatus: string; emailReason: string | null; attempts: number }[] }
+interface Detail { id: string; title: string; body: string; senderName: string; createdAt: string; dueAt: string | null; sourceType: string | null; sourceId: string | null; isSender: boolean; images?: SentImage[]; recipients: { id: string; displayName: string; email: string | null; emailStatus: string; emailReason: string | null; attempts: number }[] }
+const imageTypes = ['image/jpeg', 'image/png', 'image/gif'];
+const maxImages = 4;
+const bytesPerMiB = 1024 * 1024;
 const route = useRoute();
 const router = useRouter();
 const context = ref<Context | null>(null);
+const imageLimits = computed(() => context.value?.imageLimits);
 const reminders = ref<Reminder[]>([]);
 const loading = ref(true);
 const busy = ref(false);
@@ -34,6 +42,9 @@ const hasMore = ref(false);
 const items = ref<Notification[]>([]);
 const detail = ref<Detail | null>(null);
 const detailLoading = ref(false);
+const detailImages = ref<MailImage[]>([]);
+const detailImageError = ref(false);
+let detailImageRequest: AbortController | undefined;
 const composer = ref(false);
 const historyOpen = ref(false);
 const historyDialog = ref<HTMLElement | null>(null);
@@ -54,6 +65,10 @@ const sendSeconds = computed(() => Math.max(1, Math.ceil(3 * (1 - sendProgress.v
 const form = reactive({ kind: 'NOTICE' as MailKind, reminder: '', title: '', body: '', dueAt: '', recipientIds: [] as string[], search: '', group: '' });
 const linkedCopy = reactive({ SESSION: { title: '', body: '' }, REMINDER: { title: '', body: '' } });
 const editorCopy = computed(() => form.kind === 'NOTICE' ? form : linkedCopy[form.kind]);
+const imageInput = ref<HTMLInputElement | null>(null);
+const imageError = ref('');
+const draftImages = reactive<Record<MailKind, DraftImage[]>>({ NOTICE: [], SESSION: [], REMINDER: [] });
+const selectedImages = computed(() => draftImages[form.kind]);
 let submittedDraft: Draft | null = null;
 let requestId = '';
 let listRevision = 0;
@@ -87,9 +102,82 @@ function cancelSend() {
   sendPending.value = false; sendProgress.value = 0;
 }
 function changed() { cancelSend(); preview.value = null; submittedDraft = null; requestId = ''; }
-watch(() => [form.kind, form.reminder, editorCopy.value.title, editorCopy.value.body, form.dueAt, ...form.recipientIds], changed, { flush: 'sync' });
+watch(() => [form.kind, form.reminder, editorCopy.value.title, editorCopy.value.body, form.dueAt, selectedImages.value, ...form.recipientIds], changed, { flush: 'sync' });
 watch(() => route.fullPath, cancelSend, { flush: 'sync' });
 watch(composer, (open) => { if (!open) cancelSend(); }, { flush: 'sync' });
+
+async function refreshImageLimits() {
+  const activeContext = context.value;
+  if (!activeContext) return;
+  try {
+    const updated = await api<NotificationImageLimits>('/notifications/image-settings');
+    if (!disposed && context.value === activeContext) activeContext.imageLimits = updated;
+  } catch {
+    // The size warning or server rejection remains visible if the refresh fails.
+  }
+}
+
+function imageSizeIssue(files: File[]) {
+  const limits = imageLimits.value;
+  if (!limits) return '';
+  const oversized = files.find(({ size }) => size > limits.maxImageMiB * bytesPerMiB);
+  if (oversized) return `“${oversized.name}”超过单张 ${limits.maxImageMiB} MiB 的上限。`;
+  if (files.reduce((bytes, { size }) => bytes + size, 0) > limits.maxTotalMiB * bytesPerMiB) {
+    return `每封邮件的图片合计不能超过 ${limits.maxTotalMiB} MiB。`;
+  }
+  return '';
+}
+
+async function addImages(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const files = [...(input.files ?? [])];
+  input.value = '';
+  if (busy.value || sendPending.value || !files.length) return;
+  imageError.value = '';
+  const current = selectedImages.value;
+  const invalid = files.find((file) => !imageTypes.includes(file.type)
+    && !((!file.type || file.type === 'application/octet-stream') && /\.(jpe?g|png|gif)$/i.test(file.name)));
+  if (invalid) {
+    imageError.value = `“${invalid.name}”格式不受支持，请选择 JPG、PNG 或 GIF 图片。`;
+    return;
+  }
+  const empty = files.find(({ size }) => !size);
+  if (empty) {
+    imageError.value = `“${empty.name}”是空文件，请重新选择图片。`;
+    return;
+  }
+  if (current.length + files.length > maxImages) {
+    imageError.value = `每封邮件最多添加 ${maxImages} 张图片。`;
+    return;
+  }
+  const combined = [...current.map(({ file }) => file), ...files];
+  if (imageSizeIssue(combined)) {
+    // Another tab may have raised the limit after the composer was opened.
+    busy.value = true;
+    await refreshImageLimits();
+    busy.value = false;
+    if (disposed) return;
+    imageError.value = imageSizeIssue(combined);
+    if (imageError.value) return;
+  }
+  draftImages[form.kind] = [...current, ...files.map((file) => ({ file, filename: file.name, url: URL.createObjectURL(file) }))];
+}
+
+function removeImage(image: DraftImage) {
+  if (busy.value || sendPending.value) return;
+  draftImages[form.kind] = selectedImages.value.filter(({ url }) => url !== image.url);
+  URL.revokeObjectURL(image.url);
+  imageError.value = '';
+}
+
+function mailBody(draft: Draft | SubmitDraft) {
+  const data = JSON.stringify(draft);
+  if (!selectedImages.value.length) return data;
+  const multipart = new FormData();
+  multipart.append('draft', data);
+  for (const { file } of selectedImages.value) multipart.append('images', file);
+  return multipart;
+}
 
 async function loadList() {
   if (disposed) return;
@@ -104,12 +192,44 @@ async function loadList() {
 async function openDetail(id: string) {
   if (disposed) return;
   const revision = ++detailRevision;
-  detail.value = null; detailLoading.value = true;
+  if (detail.value?.id !== id) {
+    detail.value = null;
+    clearDetailImages();
+  }
+  detailLoading.value = true;
   try {
     const result = await api<Detail>(`/notifications/${encodeURIComponent(id)}`);
-    if (revision === detailRevision) detail.value = result;
+    if (revision !== detailRevision) return;
+    detail.value = result;
+    void loadDetailImages(result);
   } catch (reason) { if (revision === detailRevision) error.value = message(reason, '通知加载失败'); }
   finally { if (revision === detailRevision) detailLoading.value = false; }
+}
+function clearDetailImages() {
+  detailImageRequest?.abort();
+  detailImageRequest = undefined;
+  for (const image of detailImages.value) URL.revokeObjectURL(image.url);
+  detailImages.value = [];
+  detailImageError.value = false;
+}
+async function loadDetailImages(record: Detail) {
+  if (!record.images?.length || detailImageRequest || detailImages.value.length) return;
+  const request = new AbortController();
+  detailImageRequest = request;
+  detailImageError.value = false;
+  try {
+    const base = `/notifications/${encodeURIComponent(record.id)}/images`;
+    const files = await Promise.all(record.images.map((image) => apiBlob(`${base}/${image.position}`, { signal: request.signal })));
+    if (request.signal.aborted) return;
+    detailImages.value = record.images.map((image, index) => ({ filename: image.filename, url: URL.createObjectURL(files[index]) }));
+  } catch {
+    if (!request.signal.aborted) {
+      request.abort();
+      detailImageError.value = true;
+    }
+  } finally {
+    if (detailImageRequest === request) detailImageRequest = undefined;
+  }
 }
 function chooseMember(id: string) { if (!busy.value) form.recipientIds = selected.value.has(id) ? form.recipientIds.filter((v) => v !== id) : [...form.recipientIds, id]; }
 function openHistory() {
@@ -123,6 +243,7 @@ function closeHistory() {
   if (busy.value) return;
   historyOpen.value = false; listRevision++; detailRevision++;
   loading.value = false; detailLoading.value = false; detail.value = null; error.value = '';
+  clearDetailImages();
   if (typeof route.query.id === 'string') {
     const { id, ...query } = route.query;
     void router.replace({ path: '/notifications', query });
@@ -142,7 +263,7 @@ function defaultComposerKind() { return context.value?.canCompose ? 'NOTICE' : c
 function startComposer(kind: MailKind) {
   changed(); form.kind = kind;
   if (kind !== 'NOTICE' && !availableReminders.value.some((r) => `${r.sourceType}:${r.id}` === form.reminder)) form.reminder = '';
-  composer.value = true; error.value = ''; notice.value = '';
+  composer.value = true; error.value = ''; notice.value = ''; imageError.value = '';
 }
 function applyTemplate(copy: { title: string; body: string }) {
   if (busy.value || sendPending.value) return;
@@ -164,14 +285,17 @@ async function buildPreview() {
         ? { sourceType: source.sourceType, sourceId: source.id, ...(title ? { customTitle: title } : {}), ...(body ? { supplement: body } : {}) }
         : { title, body, recipientIds: [...form.recipientIds].sort() }),
     };
-    preview.value = await api<Preview>('/notifications/preview', { method: 'POST', body: JSON.stringify(draft) });
+    preview.value = await api<Preview>('/notifications/preview', { method: 'POST', body: mailBody(draft) });
     submittedDraft = draft; requestId = notificationRequestId();
     void nextTick(() => {
       if (disposed || !preview.value) return;
       previewPanel.value?.scrollIntoView({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
       previewPanel.value?.focus({ preventScroll: true });
     });
-  } catch (reason) { error.value = message(reason, '通知预览失败'); }
+  } catch (reason) {
+    error.value = message(reason, '通知预览失败');
+    if (reason instanceof ApiError && reason.status === 422) await refreshImageLimits();
+  }
   finally { busy.value = false; }
 }
 function send() {
@@ -194,10 +318,18 @@ async function submitSend() {
   busy.value = true; error.value = ''; notice.value = '';
   try {
     const result = await api<{ id: string; message: string }>('/notifications', {
-      method: 'POST', body: JSON.stringify({ ...submittedDraft, requestId, previewHash: preview.value.previewHash }),
+      method: 'POST', body: mailBody({ ...submittedDraft, requestId, previewHash: preview.value.previewHash }),
     });
     notice.value = result.message; changed(); page.value = 1;
-  } catch (reason) { error.value = `${message(reason, '提交失败')}。如遇网络中断，可保留当前预览再次提交，系统会核对是否已经发送。`; }
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 422) {
+      changed();
+      error.value = reason.message;
+      await refreshImageLimits();
+    } else {
+      error.value = `${message(reason, '提交失败')}。如遇网络中断，可保留当前预览再次提交，系统会核对是否已经发送。`;
+    }
+  }
   finally { busy.value = false; }
 }
 async function retry() {
@@ -212,7 +344,7 @@ async function retry() {
 }
 watch(() => route.query.id, (id) => {
   if (typeof id === 'string') { openHistory(); void openDetail(id); }
-  else { detailRevision++; detail.value = null; detailLoading.value = false; }
+  else { detailRevision++; detail.value = null; detailLoading.value = false; clearDetailImages(); }
 });
 onMounted(async () => {
   window.addEventListener('pagehide', cancelSend);
@@ -235,7 +367,12 @@ onMounted(async () => {
   }
   if (!disposed) timer = setInterval(() => { if (!busy.value && historyOpen.value && !detailLoading.value) { void loadList(); if (detail.value) void openDetail(detail.value.id); } }, 30000);
 });
-onBeforeUnmount(() => { disposed = true; cancelSend(); window.removeEventListener('pagehide', cancelSend); listRevision++; detailRevision++; if (timer) clearInterval(timer); });
+onBeforeUnmount(() => {
+  disposed = true; cancelSend(); window.removeEventListener('pagehide', cancelSend); listRevision++; detailRevision++;
+  if (timer) clearInterval(timer);
+  clearDetailImages();
+  for (const images of Object.values(draftImages)) for (const image of images) URL.revokeObjectURL(image.url);
+});
 </script>
 
 <template>
@@ -250,13 +387,13 @@ onBeforeUnmount(() => { disposed = true; cancelSend(); window.removeEventListene
   <p v-if="notice" class="alert success" role="status">{{ notice }}</p>
   <p v-if="context && !context.mailEnabled" class="alert error" role="status">邮件服务尚未启用，请联系管理员完成邮箱配置后发送。</p>
 
+  <nav v-if="composer" class="section-tabs" aria-label="邮件类型">
+    <button v-if="context?.canCompose" type="button" :aria-pressed="form.kind === 'NOTICE'" :disabled="busy || sendPending" @click="startComposer('NOTICE')"><IconMail :size="18" :stroke-width="1.7" aria-hidden="true" />普通邮件</button>
+    <button v-if="context?.canNotifySessions" type="button" :aria-pressed="form.kind === 'SESSION'" :disabled="busy || sendPending" @click="startComposer('SESSION')"><IconCalendarCheck :size="18" :stroke-width="1.7" aria-hidden="true" />训练与任务提醒</button>
+    <button v-if="businessReminders.length" type="button" :aria-pressed="form.kind === 'REMINDER'" :disabled="busy || sendPending" @click="startComposer('REMINDER')"><IconBell :size="18" :stroke-width="1.7" aria-hidden="true" />事项催办</button>
+  </nav>
   <section v-if="composer" class="panel notification-composer" aria-label="编写邮件">
     <div class="panel-heading"><div><p class="eyebrow">{{ form.kind === 'SESSION' ? '提醒参加人员' : form.kind === 'REMINDER' ? '跟进现有事项' : '发送队务邮件' }}</p><h3>{{ form.kind === 'SESSION' ? '训练与任务邮件提醒' : form.kind === 'REMINDER' ? '邮件催办' : '编写邮件' }}</h3></div></div>
-    <div class="notification-actions notification-composer-modes" role="group" aria-label="邮件类型">
-      <button v-if="context?.canCompose" :class="form.kind === 'NOTICE' ? 'primary-button' : 'secondary-button'" type="button" :aria-pressed="form.kind === 'NOTICE'" :disabled="busy || sendPending" @click="startComposer('NOTICE')">普通邮件</button>
-      <button v-if="context?.canNotifySessions" :class="form.kind === 'SESSION' ? 'primary-button' : 'secondary-button'" type="button" :aria-pressed="form.kind === 'SESSION'" :disabled="busy || sendPending" @click="startComposer('SESSION')">训练与任务提醒</button>
-      <button v-if="businessReminders.length" :class="form.kind === 'REMINDER' ? 'primary-button' : 'secondary-button'" type="button" :aria-pressed="form.kind === 'REMINDER'" :disabled="busy || sendPending" @click="startComposer('REMINDER')">事项催办</button>
-    </div>
     <form @submit.prevent="buildPreview">
       <fieldset :disabled="busy || sendPending" class="observer-fieldset">
         <label v-if="form.kind !== 'NOTICE'" class="field-label"><span>{{ form.kind === 'SESSION' ? '训练或任务场次' : '催办事项' }}</span><select v-model="form.reminder" required><option value="">{{ form.kind === 'SESSION' ? '请选择需要提醒的场次' : '请选择待办' }}</option><optgroup v-for="group in reminderGroups" :key="group.sourceType" :label="`${group.label}（${group.items.length}）`"><option v-for="r in group.items" :key="`${r.sourceType}:${r.id}`" :value="`${r.sourceType}:${r.id}`">{{ reminderLabels.get(`${r.sourceType}:${r.id}`) }}</option></optgroup></select><small>{{ form.kind === 'SESSION' ? '按本场参加名单生成邮件，排除已批准请假、考勤登记为请假及无有效邮箱的人员。同一场次相同安排对相同收件人 24 小时内不重复提醒。' : '选项按日期、场次及申请类型区分；选中后可在下方核对详情。按当前审批关系确定收件人，同一事项 24 小时内不重复催办。' }}</small></label>
@@ -266,10 +403,32 @@ onBeforeUnmount(() => { disposed = true; cancelSend(); window.removeEventListene
             :placeholder="form.kind === 'NOTICE' ? '填写本次邮件的主题' : '留空时使用系统主题'" />
         </label>
         <label class="field-label"><span>{{ form.kind === 'NOTICE' ? '邮件正文' : '补充说明（选填）' }}</span>
-          <textarea v-model="editorCopy.body" rows="5" maxlength="4000" :required="form.kind === 'NOTICE'"
+          <textarea v-model="editorCopy.body" rows="5" maxlength="4000" :required="form.kind === 'NOTICE' && !selectedImages.length"
             :placeholder="form.kind === 'NOTICE' ? '说明需要完成的工作、时间和联系方法' : '补充集合要求、待办说明或联系方法'" />
           <small v-if="form.kind !== 'NOTICE'">系统会自动附上场次或事项信息，补充说明显示在其下方。</small>
         </label>
+        <div class="notification-image-picker">
+          <div class="notification-actions">
+            <input ref="imageInput" type="file" accept="image/jpeg,image/png,image/gif,.jpg,.jpeg,.png,.gif" multiple hidden @change="addImages" />
+            <button class="secondary-button compact" type="button" aria-describedby="notification-image-hint"
+              :disabled="selectedImages.length >= maxImages" @click="imageInput?.click()">
+              <IconPhoto aria-hidden="true" />添加图片
+            </button>
+            <span v-if="selectedImages.length" class="muted" role="status">已选 {{ selectedImages.length }} / {{ maxImages }} 张</span>
+          </div>
+          <small id="notification-image-hint">
+            图片显示在邮件正文下方。支持 JPG、PNG、GIF，每封最多 {{ maxImages }} 张。
+            <template v-if="imageLimits">单张上限 {{ imageLimits.maxImageMiB }} MiB，合计上限 {{ imageLimits.maxTotalMiB }} MiB。</template>
+          </small>
+          <p v-if="imageError" class="alert error" role="alert">{{ imageError }}</p>
+          <ul v-if="selectedImages.length" class="notification-image-selections" aria-label="已选图片">
+            <li v-for="image in selectedImages" :key="image.url">
+              <img :src="image.url" alt="" />
+              <span>{{ image.filename }}</span>
+              <button class="secondary-button compact" type="button" :aria-label="`移除 ${image.filename}`" @click="removeImage(image)"><IconX aria-hidden="true" />移除</button>
+            </li>
+          </ul>
+        </div>
         <template v-if="form.kind === 'NOTICE'">
           <div class="notification-recipient-heading"><strong>收件人 · 已选 {{ form.recipientIds.length }} 人</strong><div class="notification-actions"><button class="primary-button notification-bulk-button" type="button" @click="selectFiltered"><IconChecks aria-hidden="true" />全选</button><button class="secondary-button notification-bulk-button notification-clear-button" type="button" @click="form.recipientIds = []"><IconX aria-hidden="true" />清空选择</button></div></div>
           <div class="form-columns"><label class="field-label"><span>搜索队员</span><input v-model="form.search" placeholder="按姓名查找" /></label><label class="field-label"><span>按组织筛选</span><select v-model="form.group"><option value="">全部可发送队员</option><option v-for="g in context?.groups" :key="`${g.kind}:${g.id}`" :value="`${g.kind}:${g.id}`">{{ g.name }}</option></select></label></div>
@@ -300,7 +459,12 @@ onBeforeUnmount(() => { disposed = true; cancelSend(); window.removeEventListene
         </header>
         <div class="notification-email-from"><span>发件人</span><strong>{{ previewEmail.fromName }}</strong><span>{{ previewEmail.fromAddress }}</span></div>
         <p v-if="preview.emailPreview?.personalizedLinks" class="notification-email-personalized">以下展示{{ preview.emailPreview.recipientName }}收到的正文；其他队员的办理入口会根据其权限生成。</p>
-        <div class="notification-email-text" tabindex="0" aria-label="邮件正文">{{ previewEmail.text }}</div>
+        <div class="notification-email-text" tabindex="0" aria-label="邮件正文">
+          <p v-if="previewEmail.text">{{ previewEmail.text }}</p>
+          <ul v-if="selectedImages.length" class="notification-inline-images" aria-label="邮件中的图片">
+            <li v-for="image in selectedImages" :key="image.url"><img :src="image.url" :alt="image.filename" /></li>
+          </ul>
+        </div>
       </article>
 
       <section class="notification-delivery-section" aria-labelledby="notification-delivery-title">
@@ -337,10 +501,15 @@ onBeforeUnmount(() => { disposed = true; cancelSend(); window.removeEventListene
       <div class="modal-heading"><div><p class="eyebrow">邮件投递历史</p><h3 id="notification-history-title">我的发送记录</h3></div><button class="secondary-button compact" type="button" :disabled="busy" aria-label="关闭发送记录" @click="closeHistory">关闭</button></div>
       <p v-if="error" class="alert error" role="alert">{{ error }}</p>
   <section v-if="detailLoading || detail" class="panel notification-detail" aria-label="通知详情">
-    <p v-if="detailLoading" class="muted" role="status">正在读取通知详情…</p>
+    <p v-if="detailLoading && !detail" class="muted" role="status">正在读取通知详情…</p>
     <template v-else-if="detail">
       <div class="panel-heading"><div><p class="eyebrow">邮件发送记录</p><h3>{{ detail.title }}</h3><p class="muted">{{ detail.senderName }} · {{ timeText(detail.createdAt) }}</p></div><button class="secondary-button compact" type="button" :disabled="busy" @click="router.replace('/notifications')">关闭详情</button></div>
-      <p class="notification-body">{{ detail.body }}</p>
+      <p v-if="detail.body" class="notification-body">{{ detail.body }}</p>
+      <ul v-if="detailImages.length" class="notification-inline-images" aria-label="已发送的图片">
+        <li v-for="image in detailImages" :key="image.url"><img :src="image.url" :alt="image.filename" /></li>
+      </ul>
+      <p v-else-if="detailImageError" class="muted" role="status">图片加载失败。<button class="text-button" type="button" @click="loadDetailImages(detail)">重试加载图片</button></p>
+      <p v-else-if="detail.images?.length" class="muted" role="status">正在加载已发送的图片…</p>
       <p v-if="detail.dueAt">截止时间：{{ timeText(detail.dueAt) }}</p>
       <div class="notification-actions"><RouterLink v-if="detail.sourceType" class="secondary-button" :to="notificationSourceLink(detail.sourceType, detail.sourceId)">{{ detail.sourceType === 'SESSION' ? '查看本场训练或任务' : `前往办理${notificationSourceLabels[detail.sourceType]}` }}</RouterLink><button v-if="canRetry" class="secondary-button" type="button" :disabled="busy" @click="retry">重试失败邮件</button></div>
       <p class="muted notification-status-hint">“已提交邮件服务器”表示发件服务器已接受，不代表对方已收到或阅读。失败邮件重试间隔至少一分钟；结果不确定的邮件不自动重发。</p>
@@ -361,7 +530,6 @@ onBeforeUnmount(() => { disposed = true; cancelSend(); window.removeEventListene
 
 <style scoped>
 .notification-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.notification-composer-modes { margin-bottom: 22px; }
 .notification-reminder-summary { min-width: 0; padding: 18px; color: var(--ink); border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); }
 .notification-reminder-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .notification-reminder-summary dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 16px 0 0; }
@@ -377,6 +545,33 @@ onBeforeUnmount(() => { disposed = true; cancelSend(); window.removeEventListene
 .notification-detail th { color: var(--ink); background: var(--surface-raised); }
 .notification-composer,.notification-detail { margin-bottom: 22px; }
 .notification-composer .field-label > small { color: var(--muted); line-height: 1.7; }
+.notification-image-picker { display: grid; gap: 10px; min-width: 0; }
+.notification-image-picker > small { color: var(--muted); line-height: 1.7; }
+.notification-image-picker > .alert { margin: 0; overflow-wrap: anywhere; }
+.notification-image-selections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 190px));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.notification-image-selections li {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-raised);
+}
+.notification-image-selections img { width: 100%; height: 94px; display: block; object-fit: contain; background: var(--surface); border-radius: 5px; }
+.notification-image-selections li > span { max-width: 100%; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.notification-inline-images { display: grid; gap: 14px; margin: 14px 0 0; padding: 0; list-style: none; }
+.notification-inline-images:first-child { margin-top: 0; }
+.notification-inline-images img { display: block; max-width: 100%; height: auto; }
+.notification-detail .notification-inline-images { margin-bottom: 16px; }
 .notification-detail .panel-heading>div,.notification-composer .panel-heading>div { min-width: 0; }
 .notification-detail h3,.notification-preview h3 { overflow-wrap: anywhere; }
 .notification-composer form { display: grid; gap: 18px; }
@@ -412,6 +607,7 @@ onBeforeUnmount(() => { disposed = true; cancelSend(); window.removeEventListene
 .notification-email-from > span { color: var(--muted); }
 .notification-email-personalized { margin: 0; padding: 14px 24px 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .notification-email-text { max-height: 520px; overflow: auto; padding: 24px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.9; color: var(--ink); }
+.notification-email-text > p { margin: 0; }
 .notification-delivery-section { min-width: 0; }
 .notification-delivery-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .notification-delivery-heading h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; color: var(--ink); }

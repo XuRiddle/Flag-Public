@@ -14,9 +14,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { IsDateString, IsIn, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
-import { AppAuthGuard, CurrentUser, Roles } from './auth';
+import { AppAuthGuard, CurrentUser } from './auth';
+import { RequireCapabilities } from './authorization';
+import { OrganizationAccessService } from './organization-access';
 import { DatabaseService } from './database.service';
-import { currentSquadScoringMemberIds, scoreWorkspaceAccess } from './scoring-access';
+import { currentSquadScoringMemberIds, scoreReadCapability, scoreWorkspaceAccess } from './scoring-access';
 import {
   achievementFactors,
   CURRENT_POLICY_VERSION,
@@ -45,7 +47,7 @@ export class ScoringController {
   constructor(private readonly db: DatabaseService, private readonly summaries: ScoringSummaryService, private readonly policies: ScoringConfigService, private readonly deductions: DeductionsService) {}
 
   @Get('options')
-  @Roles('admin')
+  @RequireCapabilities('score.manage')
   options() {
     return {
       eventTypes: manualTypes.map((value) => ({ value, label: manualEventLabels[value] })),
@@ -59,6 +61,20 @@ export class ScoringController {
     };
   }
 
+  private async scoreLedgerMembers(user: AuthUser, semesterId: string): Promise<string[] | null> {
+    const capability = scoreReadCapability(user);
+    const authorized = await new OrganizationAccessService(this.db).managedUserIds(user,capability,semesterId);
+    if (user.role === 'admin' || capability !== 'score.workspace.read') return authorized;
+    const grants = (user.organizationGrants ?? []).filter(grant=>grant.capabilityCode===capability);
+    const inheritedTrainingWorkspace = grants.length>0 && grants.every(grant=>grant.positionCode==='SABER_BEARER' && grant.scopeType==='GLOBAL')
+      && !(user.capabilityOverrides ?? []).some(rule=>rule.capabilityCode===capability && rule.effect==='ALLOW');
+    if (!inheritedTrainingWorkspace) return authorized;
+    // This inherited workspace includes team training totals, but its individual
+    // score ledgers historically covered the officer and their disciplinary roster.
+    const ids = [...new Set([user.id,...(await this.deductions.scope(user,semesterId)).map(member=>member.id)])];
+    return authorized===null ? ids : ids.filter(id=>authorized.includes(id));
+  }
+
   @Get('summary')
   @Header('Cache-Control', 'no-store')
   async summary(@CurrentUser() user: AuthUser) {
@@ -66,14 +82,16 @@ export class ScoringController {
     if (!access) throw new ForbiddenException('当前账号没有查看计分明细的权限');
     const current = (await this.db.query<{id:string}>('SELECT id FROM semesters WHERE is_active=TRUE')).rows[0];
     if (!current) return { semester: null, members: [] };
-    const memberIds = access === 'squad' ? await currentSquadScoringMemberIds(this.db, user.id, current.id) : null;
+    const configured = user.globalCapabilities !== undefined;
+    const memberIds = configured ? await this.scoreLedgerMembers(user,current.id)
+      : access === 'squad' ? await currentSquadScoringMemberIds(this.db, user.id, current.id) : null;
     const [summary, targets] = await Promise.all([
       this.summaries.get(current.id, this.db, memberIds),
       this.deductions.scope(user, current.id),
     ]);
     const managed = new Set(targets.map((member) => member.id));
     return { semester: { ...summary.semester, baseScore: summary.config.baseScore }, policyVersion: summary.version,
-      members: summary.members.filter((m) => m.isActive && (access !== 'managed' || m.id === user.id || managed.has(m.id)))
+      members: summary.members.filter((m) => m.isActive && (configured || access !== 'managed' || m.id === user.id || managed.has(m.id)))
         .map((m) => ({ ...m, canDeduct: summary.semester.status !== 'CLOSED' && managed.has(m.id) })) };
   }
 
@@ -84,7 +102,10 @@ export class ScoringController {
     if (!access) throw new ForbiddenException('当前账号没有查看计分明细的权限');
     const current = (await this.db.query<{ id: string }>('SELECT id FROM semesters WHERE is_active=TRUE')).rows[0];
     if (!current) return [];
-    if (access === 'squad') {
+    if (user.globalCapabilities !== undefined) {
+      const permitted = await this.scoreLedgerMembers(user,current.id);
+      if (permitted && !permitted.includes(id)) throw new ForbiddenException('当前账号没有查看该队员计分明细的权限');
+    } else if (access === 'squad') {
       const memberIds = await currentSquadScoringMemberIds(this.db, user.id, current.id);
       if (!memberIds.includes(id)) throw new ForbiddenException('该队员不在你的分队管理范围内');
     } else if (access === 'managed' && user.id !== id) {
@@ -118,7 +139,7 @@ export class ScoringController {
   }
 
   @Post('events')
-  @Roles('admin')
+  @RequireCapabilities('score.manage')
   async create(@CurrentUser() actor: AuthUser, @Body() dto: CreateScoreEventDto) {
     if (dto.eventType === 'MANUAL_ADJUSTMENT' && (!dto.customPoints || !dto.description?.trim())) {
       throw new BadRequestException('人工调整必须填写非零分值和原因');
@@ -140,6 +161,7 @@ export class ScoringController {
         [dto.userId, semester.rows[0].id],
       );
       if (!member.rows[0]) throw new NotFoundException('队员不存在');
+      await new OrganizationAccessService(this.db).assertMemberScope(actor,'score.manage',dto.userId,semester.rows[0].id,client);
 
       const policy = await this.policies.get(semester.rows[0].id, client);
       if (dto.eventType === 'MANUAL_ADJUSTMENT' && Number(dto.customPoints) < 0) await this.deductions.assert(actor, semester.rows[0].id, dto.userId, client);
@@ -172,7 +194,7 @@ export class ScoringController {
   }
 
   @Post('events/:id/reverse')
-  @Roles('admin')
+  @RequireCapabilities('score.manage')
   async reverse(@CurrentUser() actor: AuthUser, @Param('id') id: string) {
     return this.db.transaction(async (client) => {
       const result = await client.query<{
@@ -194,6 +216,7 @@ export class ScoringController {
       );
       const event = result.rows[0];
       if (!event) throw new NotFoundException('计分记录不存在');
+      await new OrganizationAccessService(this.db).assertMemberScope(actor,'score.manage',event.user_id,event.semester_id,client);
       if (event.semester_status === 'CLOSED') throw new BadRequestException('该学期已经封账，不能再冲销计分');
       if (event.event_type.includes('REVERSAL')) throw new BadRequestException('不能再次撤销一条冲销记录');
       if (!['manual_event','manual_deduction'].includes(event.source_type)) throw new BadRequestException('请通过原考勤或请假流程更正自动计分');

@@ -1,3 +1,4 @@
+import { OrganizationAccessService, isGlobalCapability } from './organization-access';
 import { canReadTeam } from './observer-policy';
 import {
   BadRequestException,
@@ -1267,22 +1268,36 @@ export class AssetsController {
     return result.rows;
   }
 
+  private async canManageBorrowerLoan(
+    actor: AuthUser, loan: { borrower_id: string; issued_by: string; contains_uniform: boolean },
+    runner: Pick<DatabaseService,'query'> = this.db,
+  ) {
+    if (actor.globalCapabilities === undefined) return canManageLoanRecord(actor,loan.issued_by===actor.id,loan.contains_uniform);
+    if (!loan.contains_uniform && loan.issued_by===actor.id && isGlobalCapability(actor,'asset.non_uniform.return_issued')) return true;
+    if (isGlobalCapability(actor,'asset.loan.return.manage')) return true;
+    if (!actor.capabilities.includes('asset.loan.return.manage')) return false;
+    const { rows: [row] } = await runner.query<{ allowed: boolean }>(
+      "SELECT organization_position_allows($1,'asset.loan.return.manage',$2,semester.id) AS allowed FROM semesters semester WHERE semester.is_active",
+      [actor.id,loan.borrower_id],
+    );
+    return row?.allowed === true;
+  }
+
   @Get('loans')
   async loans(@CurrentUser() user: AuthUser) {
-    const permissions = assetPermissions(user);
-    const canViewAll = canReadTeam(user) || permissions.canReviewUniform;
-    const canViewIssued = user.capabilities.includes('asset.non_uniform.issue');
-    const scope = canViewAll
-      ? ''
-      : canViewIssued
-        ? 'WHERE (l.borrower_id = $1 OR l.issued_by = $1)'
-        : 'WHERE l.borrower_id = $1';
+    const canViewAll = canReadTeam(user) || isGlobalCapability(user,'asset.uniform.review') || isGlobalCapability(user,'asset.loan.read.managed');
+    const canViewIssued = isGlobalCapability(user,'asset.non_uniform.issue') || isGlobalCapability(user,'asset.non_uniform.return_issued');
     const result = await this.db.query<{
       issuedById: string;
+      borrowerId: string;
+      scopedReturn: boolean;
       containsUniform: boolean;
       [key: string]: unknown;
     }>(
-      `SELECT l.id, borrower.username AS "borrowerUsername",
+      `SELECT l.id,l.borrower_id AS "borrowerId",
+              EXISTS (SELECT 1 FROM semesters s WHERE s.is_active
+                AND organization_position_allows($1,'asset.loan.return.manage',l.borrower_id,s.id)) AS "scopedReturn",
+              borrower.username AS "borrowerUsername",
               borrower.display_name AS "borrowerName", issuer.display_name AS "issuedByName",
               l.issued_by AS "issuedById",
               l.borrowed_at AS "borrowedAt", l.due_at AS "dueAt",
@@ -1333,7 +1348,11 @@ export class AssetsController {
        JOIN asset_loan_items li ON li.loan_id = l.id
        JOIN asset_variants v ON v.id = li.variant_id
        JOIN asset_categories c ON c.id = v.category_id
-       ${scope}
+       WHERE $2::boolean OR l.borrower_id=$1 OR ($3::boolean AND l.issued_by=$1)
+         OR EXISTS (SELECT 1 FROM semesters s WHERE s.is_active AND (
+           organization_position_allows($1,'asset.loan.read.managed',l.borrower_id,s.id)
+           OR organization_position_allows($1,'asset.loan.return.manage',l.borrower_id,s.id)
+           OR organization_position_allows($1,'asset.uniform.review',l.borrower_id,s.id)))
        GROUP BY l.id, borrower.username, borrower.display_name, issuer.display_name
        ORDER BY CASE
                   WHEN l.status <> 'RETURNED' AND l.due_at IS NOT NULL AND l.due_at < NOW() THEN 0
@@ -1341,26 +1360,26 @@ export class AssetsController {
                   ELSE 2
                 END,
                 l.borrowed_at DESC`,
-      canViewAll ? [] : [user.id],
+      [user.id, canViewAll, canViewIssued],
     );
-    return result.rows.map((loan) => ({
+    return result.rows.map(({ scopedReturn, borrowerId: _borrowerId, ...loan }) => ({
       ...loan,
-      canManage: canManageLoanRecord(
-        user,
-        loan.issuedById === user.id,
-        loan.containsUniform,
-      ),
+      canManage: scopedReturn || canManageLoanRecord(user,loan.issuedById===user.id,loan.containsUniform),
     }));
   }
 
   @Get('return-requests')
   async returnRequests(@CurrentUser() user: AuthUser) {
-    const canReview = assetPermissions(user).canReviewUniform;
+    const canReview = isGlobalCapability(user,'asset.uniform.review');
     const result = await this.db.query<{
-      requesterId: string; status: string; [key: string]: unknown;
+      requesterId: string; status: string; canReviewTarget: boolean; canReceiveTarget: boolean; [key: string]: unknown;
     }>(
       `SELECT request.id, request.loan_id AS "loanId", request.requester_id AS "requesterId",
               borrower.display_name AS "requesterName", request.note, request.status,
+              ($2::boolean OR EXISTS(SELECT 1 FROM semesters s WHERE s.is_active
+                AND organization_position_allows($1,'asset.uniform.review',request.requester_id,s.id))) AS "canReviewTarget",
+              EXISTS(SELECT 1 FROM semesters s WHERE s.is_active
+                AND organization_position_allows($1,'asset.uniform.dispatch',request.requester_id,s.id)) AS "canReceiveTarget",
               request.review_note AS "reviewNote", reviewer.display_name AS "reviewedByName",
               receiver.display_name AS "completedByName", request.created_at AS "createdAt",
               request.reviewed_at AS "reviewedAt", request.completed_at AS "completedAt",
@@ -1376,16 +1395,18 @@ export class AssetsController {
        JOIN users borrower ON borrower.id = request.requester_id
        LEFT JOIN users reviewer ON reviewer.id = request.reviewed_by
        LEFT JOIN users receiver ON receiver.id = request.completed_by
-       WHERE $2::boolean OR request.requester_id = $1
+       WHERE $2::boolean OR request.requester_id = $1 OR EXISTS(SELECT 1 FROM semesters s WHERE s.is_active AND (
+         organization_position_allows($1,'asset.uniform.review',request.requester_id,s.id)
+         OR organization_position_allows($1,'asset.uniform.dispatch',request.requester_id,s.id)))
        ORDER BY request.created_at DESC LIMIT 500`,
       [user.id, canReview],
     );
-    return result.rows.map((request) => ({
+    return result.rows.map(({ canReviewTarget, canReceiveTarget, ...request }) => ({
       ...request,
-      canReview: request.status === 'PENDING' && canReview
+      canReview: request.status === 'PENDING' && canReviewTarget
         && (request.requesterId !== user.id || user.role === 'admin'),
       canReceive: request.status === 'APPROVED'
-        && assetPermissions(user).canDispatchUniform,
+        && (canReceiveTarget || isGlobalCapability(user,'asset.uniform.dispatch')),
     }));
   }
 
@@ -1472,6 +1493,11 @@ export class AssetsController {
         'SELECT requester_id, status FROM asset_loan_return_requests WHERE id = $1 FOR UPDATE', [id],
       );
       if (!request.rows[0]) throw new NotFoundException('归还申请不存在');
+      if (!isGlobalCapability(user,'asset.uniform.review')) {
+        const term = (await client.query<{ id: string }>('SELECT id FROM semesters WHERE is_active')).rows[0];
+        if (!term) throw new ForbiddenException('当前没有可审核归还申请的学期。');
+        await new OrganizationAccessService(this.db).assertMemberScope(user,'asset.uniform.review',request.rows[0].requester_id,term.id,client);
+      }
       if (request.rows[0].status !== 'PENDING') throw new BadRequestException('该归还申请已经处理');
       if (request.rows[0].requester_id === user.id && user.role !== 'admin') {
         throw new ForbiddenException('不能审批本人提交的归还申请');
@@ -1493,18 +1519,12 @@ export class AssetsController {
 
   @Get('loan-requests')
   async loanRequests(@CurrentUser() user: AuthUser) {
-    const scope = canReadTeam(user)
-      ? ''
-      : `WHERE request.requester_id = $1 OR EXISTS (
-           SELECT 1 FROM asset_loan_request_approvers assigned_scope
-           WHERE assigned_scope.request_id = request.id
-             AND assigned_scope.approver_id = $1
-         )`;
     const result = await this.db.query<{
       routingType: 'LOGISTICS_GROUP' | 'LEGACY_RELATION';
       requesterId: string;
       requesterUsername: string;
-      isAssigned: boolean;
+      canReviewTarget: boolean;
+      canDispatchTarget: boolean;
       containsNonUniform: boolean;
       [key: string]: unknown;
     }>(
@@ -1526,10 +1546,8 @@ export class AssetsController {
                 JOIN asset_categories category ON category.id = variant.category_id
                 WHERE item.request_id = request.id AND category.overview_group IS DISTINCT FROM '礼服'
               ) AS "containsNonUniform",
-              EXISTS (
-                SELECT 1 FROM asset_loan_request_approvers assigned
-                WHERE assigned.request_id = request.id AND assigned.approver_id = $1
-              ) AS "isAssigned",
+              organization_position_allows($1,'asset.uniform.review',request.requester_id,request.semester_id) AS "canReviewTarget",
+              organization_position_allows($1,'asset.uniform.dispatch',request.requester_id,request.semester_id) AS "canDispatchTarget",
               COALESCE((
                 SELECT json_agg(eligible.display_name ORDER BY eligible.display_name)
                 FROM asset_loan_request_approvers assigned
@@ -1552,7 +1570,10 @@ export class AssetsController {
        LEFT JOIN users approver ON approver.id = request.approver_id
        LEFT JOIN users reviewer ON reviewer.id = request.reviewed_by
        LEFT JOIN users dispatcher ON dispatcher.id = request.dispatched_by
-       ${scope}
+       WHERE request.requester_id=$1
+         OR organization_position_allows($1,'asset.uniform.review',request.requester_id,request.semester_id)
+         OR organization_position_allows($1,'asset.uniform.dispatch',request.requester_id,request.semester_id)
+         OR organization_position_allows($1,'asset.loan.read.managed',request.requester_id,request.semester_id)
        ORDER BY CASE request.status WHEN 'PENDING' THEN 0 WHEN 'APPROVED' THEN 1 ELSE 2 END,
                 request.created_at DESC, request.id DESC`,
       [user.id],
@@ -1570,19 +1591,19 @@ export class AssetsController {
           await this.borrowPolicy.eligibilityForUser(client, request.requesterId, variantIds));
       }
     });
-    return result.rows.map((request) => ({
+    return result.rows.map(({ canReviewTarget, canDispatchTarget, ...request }) => ({
       ...request,
       eligibilityBlocked: ['PENDING', 'APPROVED'].includes(String(request.status))
         && (request.items as Array<{ variantId: string }>).some((item) =>
           !eligibilityByRequester.get(request.requesterId)?.get(item.variantId)?.canRequest),
       canReview: request.requesterUsername === user.username
         ? canSelfProcessUniformRequest(user, request.containsNonUniform)
-        : canActOnUniformRequest(user, request.isAssigned, request.routingType, 'review'),
+        : canReviewTarget,
       canDispatch: request.requesterUsername === user.username
         ? canSelfProcessUniformRequest(user, request.containsNonUniform)
-        : canActOnUniformRequest(user, request.isAssigned, request.routingType, 'dispatch'),
+        : canDispatchTarget,
       routingLabel: request.routingType === 'LOGISTICS_GROUP'
-        ? '后勤组全员审批，后勤组组长出库'
+        ? '按当前职务权限审批和出库'
         : '旧审批关系（兼容历史数据）',
       isLegacyRouting: request.routingType === 'LEGACY_RELATION',
     }));
@@ -1621,12 +1642,8 @@ export class AssetsController {
       }
       await this.borrowPolicy.assertEligible(client, user.id, variantIds, true);
       const logisticsApprovers = await client.query<{ approver_id: string }>(
-        `SELECT membership.user_id AS approver_id
-         FROM semester_memberships membership
-         JOIN users approver ON approver.id = membership.user_id AND approver.is_active = TRUE
-         WHERE membership.semester_id = $1 AND membership.is_active = TRUE
-           AND membership.member_type = 'formal' AND membership.duty_group = 'LOGISTICS'
-           AND membership.user_id <> $2
+        `SELECT approver.id AS approver_id FROM users approver
+         WHERE approver.id<>$2 AND organization_position_allows(approver.id,'asset.uniform.review',$2,$1)
          ORDER BY approver.username`,
         [semester.rows[0].id, user.id],
       );
@@ -1685,12 +1702,13 @@ export class AssetsController {
     await this.db.transaction(async (client) => {
       const requestResult = await client.query<{
         requester_id: string;
+        semester_id: string;
         routing_type: 'LOGISTICS_GROUP' | 'LEGACY_RELATION';
         is_assigned: boolean;
         contains_non_uniform: boolean;
         status: 'PENDING' | 'APPROVED' | 'DISPATCHED' | 'REJECTED' | 'CANCELLED';
       }>(
-        `SELECT request.requester_id, request.routing_type, request.status,
+        `SELECT request.requester_id, request.semester_id, request.routing_type, request.status,
                 EXISTS (
                   SELECT 1 FROM asset_loan_request_items item
                   JOIN asset_variants variant ON variant.id = item.variant_id
@@ -1713,9 +1731,8 @@ export class AssetsController {
         if (request.contains_non_uniform) throw new ForbiddenException('本人的非礼服物资申请须由后勤组审批');
         throw new ForbiddenException('只有刀手、后勤组组长、大队长或教练员可以审批本人的礼服申请');
       }
-      if (!selfProcessing && !canActOnUniformRequest(user, request.is_assigned, request.routing_type, 'review')) {
-        throw new ForbiddenException('只有该申请对应的后勤组审批人可以处理');
-      }
+      if (!selfProcessing) await new OrganizationAccessService(this.db)
+        .assertMemberScope(user,'asset.uniform.review',request.requester_id,request.semester_id,client);
       const reviewNote = dto.reviewNote?.trim() || null;
       if (dto.status === 'REJECTED' && !reviewNote) {
         throw new BadRequestException('驳回借用申请时必须填写原因');
@@ -1755,6 +1772,7 @@ export class AssetsController {
     const result = await this.db.transaction(async (client) => {
       const requestResult = await client.query<{
         requester_id: string;
+        semester_id: string;
         requester_username: string;
         routing_type: 'LOGISTICS_GROUP' | 'LEGACY_RELATION';
         is_assigned: boolean;
@@ -1763,7 +1781,7 @@ export class AssetsController {
         due_at: Date | null;
         status: 'PENDING' | 'APPROVED' | 'DISPATCHED' | 'REJECTED' | 'CANCELLED';
       }>(
-        `SELECT request.requester_id, requester.username AS requester_username,
+        `SELECT request.requester_id, request.semester_id, requester.username AS requester_username,
                 request.routing_type, request.purpose, request.due_at, request.status,
                 EXISTS (
                   SELECT 1 FROM asset_loan_request_items item
@@ -1790,9 +1808,8 @@ export class AssetsController {
         if (request.contains_non_uniform) throw new ForbiddenException('本人的非礼服物资申请须由后勤组长或系统管理员出库');
         throw new ForbiddenException('只有刀手、后勤组组长、大队长或教练员可以为本人办理礼服出库');
       }
-      if (!selfProcessing && !canActOnUniformRequest(user, request.is_assigned, request.routing_type, 'dispatch')) {
-        throw new ForbiddenException('只有后勤组组长或系统管理员可以登记礼服出库');
-      }
+      if (!selfProcessing) await new OrganizationAccessService(this.db)
+        .assertMemberScope(user,'asset.uniform.dispatch',request.requester_id,request.semester_id,client);
 
       const items = await client.query<LoanItemInput>(
         `SELECT variant_id AS "variantId", quantity
@@ -1890,12 +1907,13 @@ export class AssetsController {
         previous_due_date: string | null;
         previous_due_at: Date | null;
         issued_by: string;
+        borrower_id: string;
         contains_uniform: boolean;
       }>(
         `SELECT status,
                 TO_CHAR(borrowed_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS borrowed_date,
                 TO_CHAR(due_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS previous_due_date,
-                due_at AS previous_due_at, issued_by,
+                due_at AS previous_due_at, issued_by, borrower_id,
                 EXISTS (
                   SELECT 1 FROM asset_loan_items item
                   JOIN asset_variants variant ON variant.id = item.variant_id
@@ -1907,7 +1925,7 @@ export class AssetsController {
       );
       const loan = current.rows[0];
       if (!loan) throw new NotFoundException('借用单不存在');
-      if (!canManageLoanRecord(user, loan.issued_by === user.id, loan.contains_uniform)) {
+      if (!await this.canManageBorrowerLoan(user,loan,client)) {
         throw new ForbiddenException('当前账号无权调整该借用单期限');
       }
       if (loan.status === 'RETURNED') throw new BadRequestException('已经全部归还的借用单不能调整期限');
@@ -2056,7 +2074,7 @@ export class AssetsController {
 
   @Post('loan-reminders')
   async sendLoanReminders(@CurrentUser() user: AuthUser, @Body() dto: SendLoanRemindersDto) {
-    if (!assetPermissions(user).canDispatchUniform) {
+    if (!isGlobalCapability(user,'asset.uniform.dispatch')) {
       throw new ForbiddenException('只有后勤组长或系统管理员可以催促归还');
     }
     const loanIds = [...new Set(dto.loanIds ?? [])];
@@ -2105,9 +2123,10 @@ export class AssetsController {
       const loan = await client.query<{
         status: string;
         issued_by: string;
+        borrower_id: string;
         contains_uniform: boolean;
       }>(
-        `SELECT status, issued_by,
+        `SELECT status, issued_by, borrower_id,
                 EXISTS (
                   SELECT 1 FROM asset_loan_items item
                   JOIN asset_variants variant ON variant.id = item.variant_id
@@ -2118,14 +2137,16 @@ export class AssetsController {
         [id],
       );
       if (!loan.rows[0]) throw new NotFoundException('借用单不存在');
-      if (!canManageLoanRecord(user, loan.rows[0].issued_by === user.id, loan.rows[0].contains_uniform)) {
+      if (!await this.canManageBorrowerLoan(user,loan.rows[0],client)) {
         throw new ForbiddenException('当前账号无权登记该借用单归还');
       }
       if (loan.rows[0].status === 'RETURNED') throw new BadRequestException('该借用单已经全部归还');
 
       if (dto.requestId) {
-        if (!assetPermissions(user).canDispatchUniform) {
-          throw new ForbiddenException('只有后勤组长或系统管理员可以将已批准的归还申请入库');
+        if (!isGlobalCapability(user,'asset.uniform.dispatch')) {
+          const term = (await client.query<{ id:string }>('SELECT id FROM semesters WHERE is_active')).rows[0];
+          if (!term) throw new ForbiddenException('当前没有可办理归还入库的学期。');
+          await new OrganizationAccessService(this.db).assertMemberScope(user,'asset.uniform.dispatch',loan.rows[0].borrower_id,term.id,client);
         }
         const request = await client.query<{ status: string }>(
           `SELECT status FROM asset_loan_return_requests

@@ -21,9 +21,17 @@ html[data-theme='crimson-documentary'] .hero-card .hero-actions > .secondary-but
 html[data-theme='crimson-documentary'] .training-ticket :is(span, small) { color: var(--muted); }
 html[data-theme] .login-visual { display: flex; flex-direction: column; gap: 32px; height: 100%; padding: clamp(28px, 3.5vw, 52px); isolation: isolate; }
 html[data-theme] .login-visual-crimson { --login-support-copy: #eaded8; background: linear-gradient(145deg, #361621, #5d2533 68%, #311923); }
-html[data-theme] .crimson-login-artwork { position: absolute; inset: 0 0 0 auto; width: 85%; height: 100%; background: repeating-linear-gradient(130deg, transparent 0 38px, rgba(227, 184, 115, .25) 39px, transparent 40px 76px); pointer-events: none; }
+html[data-theme] .login-visual-crimson .login-intro-copy {
+  display: block; width: min(54%, 480px); margin: auto 0;
+}
+.login-crimson-frame {
+  position: relative; overflow: hidden; flex: none; width: 100%; aspect-ratio: 2.54;
+  max-height: 38vh; border-radius: 6px; background: #fff4e5;
+}
+
+html[data-theme] .crimson-login-artwork { position: absolute; inset: 0 0 0 auto; width: 118%; height: 100%; pointer-events: none; }
+.ribbon-login-artwork { position: absolute; inset: 0 0 0 auto; width: 54%; pointer-events: none; }
 .login-artwork-shade { display: block; position: absolute; inset: 0; pointer-events: none; }
-html[data-theme] .crimson-photo-shade { background: linear-gradient(90deg, rgba(54, 22, 33, .96), rgba(54, 22, 33, .86) 44%, rgba(54, 22, 33, .14) 66%, transparent 84%); }
 html[data-theme] .login-visual-formation { --login-support-copy: #cfdee9; background: linear-gradient(145deg, #092b47, #163c58 68%, #0a233c); }
 html[data-theme] .formation-login-artwork { position: absolute; inset: 0 0 0 auto; width: 88%; height: 100%; background: repeating-linear-gradient(130deg, transparent 0 38px, rgba(227, 184, 115, .25) 39px, transparent 40px 76px); pointer-events: none; }
 html[data-theme] .formation-photo-shade { background: linear-gradient(90deg, rgba(9, 43, 71, .98), rgba(9, 43, 71, .9) 44%, rgba(9, 43, 71, .28) 63%, transparent 82%); }
@@ -71,12 +79,18 @@ html[data-color-mode='dark'] .theme-palette-minimal i:nth-child(1) { background:
 html[data-color-mode='dark'] .theme-palette-minimal i:nth-child(2) { background: #a9dec7; }
 html[data-color-mode='dark'] .theme-palette-minimal i:nth-child(3) { background: #d7cbf6; }
 
-.color-mode-control { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; gap: 7px; }
-html[data-theme] .color-mode-switch { display: inline-flex; align-items: center; justify-content: center; width: 70px; min-width: 70px; height: 44px; padding: 4px 0; border: 0; border-radius: 999px; background: transparent; cursor: pointer; }
-.color-mode-track { display: block; position: relative; width: 68px; height: 36px; padding: 3px; border: 1px solid var(--control-border); border-radius: 999px; background: var(--navy-100); }
-.color-mode-thumb { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #fff; color: #99601f; box-shadow: 0 1px 4px rgba(0, 0, 0, .2); transition: transform 180ms ease, color 180ms ease; }
-.color-mode-switch[aria-checked='true'] .color-mode-thumb { transform: translateX(32px); color: #314c7d; }
-.color-mode-switch:disabled { opacity: .5; cursor: not-allowed; }
+.color-mode-control { position: relative; display: inline-flex; flex-direction: column; align-items: flex-end; flex: 0 0 auto; max-width: 100%; gap: 4px; }
+.color-mode-switch { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 244px; max-width: 100%; min-height: 44px; padding: 3px; border: 1px solid var(--control-border); border-radius: 999px; background: var(--navy-100); }
+.color-mode-thumb { position: absolute; inset: 3px auto 3px 3px; width: calc((100% - 6px) / 4); border: 1px solid color-mix(in srgb, var(--control-border) 70%, transparent); border-radius: 999px; background: var(--surface); box-shadow: 0 1px 4px rgb(0 0 0 / .14); transform: translateX(calc(var(--selected-mode) * 100%)); pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) { .color-mode-thumb { transition: transform 210ms ease; } }
+.color-mode-option { position: relative; display: flex; margin: 0; min-width: 0; cursor: pointer; }
+.color-mode-option input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.color-mode-icon { display: grid; place-items: center; width: 100%; border-radius: 999px; color: var(--muted); }
+.color-mode-option input:checked + .color-mode-icon { color: var(--ink); }
+.color-mode-option input:focus-visible + .color-mode-icon { outline: 2px solid var(--focus-ring, var(--navy-900)); outline-offset: -2px; }
+.color-mode-switch.is-disabled { opacity: .55; }
+.color-mode-switch.is-disabled .color-mode-option { cursor: not-allowed; }
+.color-mode-details { color: var(--muted); font-size: 12px; }
 .color-mode-error { position: absolute; right: 0; top: 100%; z-index: 60; width: 240px; max-width: calc(100vw - 28px); padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--red-700); box-shadow: var(--shadow); font-size: 12px; line-height: 1.6; }
 
 /* Native checkbox binding and fieldset disabling are retained for setting switches. */
@@ -198,6 +212,7 @@ html[data-theme][data-color-mode='dark'] .hero-copy .eyebrow { color: var(--spot
 html[data-theme][data-color-mode='dark'] .hero-artwork { opacity: .58; }
 html[data-theme][data-color-mode='dark'] .hero-illustration { filter: brightness(.8) saturate(.8); }
 html[data-theme][data-color-mode='dark'] :is(.crimson-login-artwork, .formation-login-artwork) { filter: brightness(.76) saturate(.8); }
+html[data-theme][data-color-mode='dark'] .login-crimson-frame { background: #44343a; }
 html[data-theme][data-color-mode='dark'] .hero-copy > p:not(.eyebrow),
 html[data-theme][data-color-mode='dark'] .training-ticket :is(span, p, small) { color: var(--muted); }
 html[data-theme][data-color-mode='dark'] .training-ticket > span { color: var(--spotlight-copy); }
@@ -221,8 +236,7 @@ html[data-theme][data-color-mode='dark'] .login-heading h2 { color: var(--ink); 
 html[data-theme][data-color-mode='dark'] :is(.login-story, .login-visual-formation) { background: var(--sidebar-background); }
 html[data-theme][data-color-mode='dark'] .formation-photo-shade { background: linear-gradient(90deg, rgba(11, 24, 41, .98), rgba(11, 24, 41, .9) 44%, rgba(11, 24, 41, .28) 63%, transparent 82%); }
 html[data-theme][data-color-mode='dark'] .login-visual-crimson { background: linear-gradient(145deg, #20151c, #35222c 68%, #231820); }
-html[data-theme][data-color-mode='dark'] .crimson-photo-shade { background: linear-gradient(90deg, rgba(32, 21, 28, .96), rgba(32, 21, 28, .86) 44%, rgba(32, 21, 28, .14) 66%, transparent 84%); }
-html[data-theme][data-color-mode='dark'] :is(.compact-themes button, .mobile-nav, .personal-tabs button.active, .batch-section-tabs, .loan-filter-tabs, .inbox-filter-tabs, .inventory-note, .asset-pin-options, .asset-pin-order article) { color: var(--ink); background: var(--surface); border-color: var(--line); }
+html[data-theme][data-color-mode='dark'] :is(.compact-themes button, .mobile-nav, .loan-filter-tabs, .inbox-filter-tabs, .inventory-note, .asset-pin-options, .asset-pin-order article) { color: var(--ink); background: var(--surface); border-color: var(--line); }
 html[data-theme][data-color-mode='dark'] .compact-themes button[aria-pressed='true'] { color: var(--ink); background: var(--action-tint); border-color: var(--control-border); }
 html[data-theme][data-color-mode='dark'] :is(.workbench-action:hover, .session-card.selected) { color: var(--ink); background: var(--action-tint); border-color: var(--control-border); }
 html[data-theme][data-color-mode='dark'] :is(.alert.success, .status-pill.approved, .status-pill.returned, .borrow-access-pill) { color: var(--success-copy); background: var(--success-surface); border-color: var(--success-surface); }
@@ -260,10 +274,10 @@ html[data-theme][data-color-mode='dark'] :is(.check-label, .muted, .selected-sem
 html[data-theme][data-color-mode='dark'] :is(.attendance-summary > div, .attendance-summary > .attendance-stat, .coefficient-row > div, .inbox-toolbar, .batch-toolbar, .loan-toolbar, .captain-chip, .squad-stage-note, .empty-symbol, .formula-box) { color: var(--ink); background: var(--surface-raised); border-color: var(--line); }
 html[data-theme][data-color-mode='dark'] :is(.attendance-summary span, .coefficient-row span, .squad-card-captains > span, .formula-box :is(span, p, small)) { color: var(--muted); }
 html[data-theme][data-color-mode='dark'] :is(.attendance-summary strong, .coefficient-row strong, .formula-box strong) { color: var(--ink); }
-html[data-theme][data-color-mode='dark'] :is(.count-badge, .squadron-mark, .squad-cohort-mark, .export-symbol, .captain-chip > b, .batch-section-tabs button.active b) { color: #fff; background: var(--action-accent); }
+html[data-theme][data-color-mode='dark'] :is(.count-badge, .squadron-mark, .squad-cohort-mark, .export-symbol, .captain-chip > b) { color: #fff; background: var(--action-accent); }
 html[data-theme][data-color-mode='dark'] :is(.position-tags span, .squad-stage-note > span) { color: var(--warning-copy); background: var(--warning-surface); }
-html[data-theme][data-color-mode='dark'] :is(.inbox-filter-tabs button, .loan-filter-tabs button, .batch-section-tabs button) { color: var(--muted); background: var(--surface-raised); border-color: var(--line); }
-html[data-theme][data-color-mode='dark'] :is(.batch-section-tabs, .inbox-filter-tabs, .loan-filter-tabs) button.active {
+html[data-theme][data-color-mode='dark'] :is(.inbox-filter-tabs button, .loan-filter-tabs button) { color: var(--muted); background: var(--surface-raised); border-color: var(--line); }
+html[data-theme][data-color-mode='dark'] :is(.inbox-filter-tabs, .loan-filter-tabs) button.active {
   color: var(--brand-highlight); background: var(--brand-tint); border-color: var(--brand-border);
 }
 html[data-theme][data-color-mode='dark'] .data-table td.positive { color: var(--success-copy); }
@@ -347,6 +361,18 @@ html[data-theme][data-color-mode='dark'] :is(.transition-kind.demote, .transitio
 @media (max-width: 1000px) {
   html[data-theme] .login-page { display: grid; grid-template-columns: 1fr; }
   html[data-theme] .login-story { display: none; }
+  html[data-theme='crimson-documentary'] .login-page { grid-template-rows: auto 1fr; }
+  html[data-theme='crimson-documentary'] .login-story { display: block; min-height: 0; }
+  html[data-theme] .login-visual-crimson {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+    min-height: 0; padding: 10px clamp(14px, 4vw, 32px); gap: 18px;
+  }
+  html[data-theme] .login-visual-crimson .login-intro-copy { display: none; }
+  .login-visual-crimson .login-brand { align-self: center; gap: 8px; }
+  .login-visual-crimson .login-brand > span { display: block; }
+  .login-visual-crimson .login-brand strong { font-size: 20px; }
+  html[data-theme] .login-visual-crimson .brand-mark.large { width: 34px; height: 34px; }
+  .login-crimson-frame { justify-self: end; max-width: 430px; max-height: 125px; }
 }
 @media (max-width: 680px) {
   html[data-theme] .topbar { gap: 12px; }
@@ -356,8 +382,38 @@ html[data-theme][data-color-mode='dark'] :is(.transition-kind.demote, .transitio
   html[data-theme][data-color-mode='dark'] .hero-artwork { opacity: .13; }
   html[data-theme] .hero-copy { max-width: none; grid-column: 1; grid-row: 1; }
   html[data-theme] .training-ticket { grid-column: 1; grid-row: 2; }
+  html[data-theme='crimson-documentary'] .hero-artwork {
+    grid-row: 2; aspect-ratio: 3; align-self: center; opacity: 1; mask-image: none;
+  }
+  html[data-theme='crimson-documentary'][data-color-mode='dark'] .hero-artwork { opacity: .88; }
+  html[data-theme='crimson-documentary'] .training-ticket { grid-row: 3; }
+  html[data-theme='dawn-formation'] .hero-artwork { grid-row: 2; aspect-ratio: 3; align-self: center; opacity: 1; mask-image: none; }
+  html[data-theme='dawn-formation'][data-color-mode='dark'] .hero-artwork { opacity: .85; }
+  html[data-theme='dawn-formation'] .training-ticket { grid-row: 3; }
   html[data-theme] .compact-themes button { width: 100%; }
   .login-appearance-bar { right: 18px; }
   html[data-theme] .login-panel { padding-top: 80px; }
 }
-@media (prefers-reduced-motion: reduce) { .color-mode-thumb { transition: none; } }
+
+/* The portrait login artwork has its own player; dashboard motion stays separate. */
+html[data-theme][data-color-mode='dark'] .crimson-login-illustration { filter: brightness(.76) saturate(.8); }
+@media (max-width: 1000px) {
+  html[data-theme] .login-visual-crimson { display: flex; align-items: flex-start; min-height: 220px; padding: 22px; }
+  .login-visual-crimson .login-brand { align-self: flex-start; }
+  html[data-theme] .login-visual-crimson .login-intro-copy { display: none; }
+}
+
+/* Site-wide login variants reuse their own layout without changing dashboards. */
+html[data-theme] .login-visual-crimson.login-visual-crimson-trio .login-intro-copy {
+  display: grid; grid-template-columns: 1.2fr 1fr; align-items: center;
+  gap: clamp(20px, 4vw, 64px); width: 100%; margin: auto 0;
+}
+.login-visual-crimson-trio .login-feature-list { margin: 0; }
+@media (max-width: 1000px) {
+  html[data-theme] .login-visual-crimson.login-visual-crimson-trio {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+    min-height: 0; padding: 10px clamp(14px, 4vw, 32px); gap: 18px;
+  }
+  html[data-theme] .login-visual-crimson.login-visual-crimson-trio .login-intro-copy { display: none; }
+  .login-visual-crimson-trio .login-brand { align-self: center; }
+}

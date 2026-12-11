@@ -8,6 +8,8 @@ import { IconSearch } from '@tabler/icons-vue';
 import { api } from '../api';
 import { useRoute } from 'vue-router';
 import EmptyState from '../components/EmptyState.vue';
+import ModuleSnowman from '../components/ModuleSnowman.vue';
+import { selectSnowmanSlots } from '../winter-snowmen';
 
 type InboxPriority = 'URGENT' | 'ACTION' | 'INFO';
 type InboxType = 'ATTENDANCE' | 'LEAVE' | 'UNIFORM_REQUEST' | 'RETURN_REQUEST' | 'SQUAD' | 'CATEGORY_PROPOSAL' | 'LOAN' | 'ASSET_NOTE' | 'REGISTRATION';
@@ -23,6 +25,7 @@ interface InboxResult {
 }
 
 const route = useRoute();
+const snowmen = selectSnowmanSlots(['urgent', 'action']);
 const items = ref<InboxItem[]>([]);
 const counts = reactive({ total: 0, unread: 0, urgent: 0, action: 0 });
 const loading = ref(true);
@@ -195,9 +198,9 @@ onBeforeUnmount(() => {
 
   <div v-if="error" class="alert error">{{ error }}<button type="button" @click="error = ''">×</button></div>
 
-  <section class="inbox-summary-grid">
-    <article class="inbox-summary-card urgent"><span>紧急事项</span><strong>{{ counts.urgent }}</strong><small>逾期提醒</small></article>
-    <article class="inbox-summary-card action"><span>待办事项</span><strong>{{ counts.action }}</strong><small>需要你操作</small></article>
+  <section class="inbox-summary-grid snowman-row">
+    <article class="inbox-summary-card urgent snowman-perch"><ModuleSnowman :variant="snowmen.urgent" /><span>紧急事项</span><strong>{{ counts.urgent }}</strong><small>逾期提醒</small></article>
+    <article class="inbox-summary-card action snowman-perch"><ModuleSnowman :variant="snowmen.action" /><span>待办事项</span><strong>{{ counts.action }}</strong><small>需要你操作</small></article>
     <article class="inbox-summary-card"><span>未读消息</span><strong>{{ counts.unread }}</strong><small>尚未阅读</small></article>
     <article class="inbox-summary-card"><span>事项总数</span><strong>{{ counts.total }}</strong><small>当前可见事项</small></article>
   </section>

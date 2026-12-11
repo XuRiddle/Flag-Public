@@ -145,7 +145,9 @@ export class SquadMembershipsController {
        LIMIT 30`,
       [semester.id, squad.trainee_squadron_id, keyword],
     );
-    return result.rows;
+    const checked = await Promise.all(result.rows.map(async member =>
+      await this.mayAssignSquadMember(actor,squadId,semester.id,member.id) ? member : null));
+    return checked.filter(member=>member!==null);
   }
 
   // The old URL also assigns immediately, so cached clients cannot create new invitations.
@@ -160,6 +162,9 @@ export class SquadMembershipsController {
         const semester = await this.requireWorkflowSemester(client);
         await this.lockMember(client, semester.id, dto.userId);
         const squad = await this.requireManagedSquad(actor, squadId, semester.id, true, client);
+        if (!await this.mayAssignSquadMember(actor,squadId,semester.id,dto.userId,client)) {
+          throw new ForbiddenException('该队员不在当前职务的任命范围内。');
+        }
         await this.requireEligibleReserve(client, semester.id, dto.userId, squad.trainee_squadron_id);
         const existing = (await client.query<{ id: string; squad_id: string }>(
           `SELECT id,squad_id FROM training_squad_memberships
@@ -265,6 +270,9 @@ export class SquadMembershipsController {
           if (request.user_id !== actor.id) throw new ForbiddenException('只有受邀队员本人可以确认邀请');
         } else {
           await this.requireManagedSquad(actor, request.squad_id, semester.id, false, client);
+          if (!await this.mayAssignSquadMember(actor,request.squad_id,semester.id,request.user_id,client)) {
+            throw new ForbiddenException('该申请人不在当前职务的管理范围内。');
+          }
         }
 
         if (dto.decision === 'ACCEPT') {
@@ -515,10 +523,7 @@ export class SquadMembershipsController {
          ON assignment.squad_id = squad.id AND assignment.ended_at IS NULL
        LEFT JOIN users captain ON captain.id = assignment.user_id
        WHERE squad.semester_id = $1
-         AND ($2::boolean OR EXISTS (
-           SELECT 1 FROM eligible_training_squad_captains own
-           WHERE own.squad_id = squad.id AND own.user_id = $3 AND own.ended_at IS NULL
-         ))
+         AND ($2::boolean OR organization_squad_allows($3,'organization.squad.manage',squad.id,squad.semester_id))
        GROUP BY squad.id, squadron.id
        ORDER BY CASE squad.status WHEN 'ACTIVE' THEN 0 ELSE 1 END, squad.name`,
       [semesterId, canConfigure, actorId],
@@ -711,16 +716,35 @@ export class SquadMembershipsController {
        FROM training_squads squad
        WHERE squad.id = $1 AND squad.semester_id = $2
          AND (NOT $3::boolean OR squad.status = 'ACTIVE')
-         AND ($4::boolean OR EXISTS (
-           SELECT 1 FROM eligible_training_squad_captains own
-           WHERE own.squad_id = squad.id AND own.user_id = $5 AND own.ended_at IS NULL
-         ))${client ? ' FOR UPDATE OF squad' : ''}`;
+         AND ($4::boolean OR organization_squad_allows($5,'organization.squad.manage',squad.id,squad.semester_id))${client ? ' FOR UPDATE OF squad' : ''}`;
     const params = [squadId, semesterId, requireActive, canConfigure, actor.id];
     const result = client
       ? await client.query<{ id: string; trainee_squadron_id: string }>(sql, params)
       : await this.db.query<{ id: string; trainee_squadron_id: string }>(sql, params);
     if (!result.rows[0]) throw new ForbiddenException('该分队不在你的管理范围内');
     return result.rows[0];
+  }
+
+  private async mayAssignSquadMember(
+    actor: AuthUser, squadId: string, semesterId: string, userId: string,
+    runner: Pick<DatabaseService,'query'> = this.db,
+  ) {
+    if (canConfigureAllSquads(actor)) return true;
+    const { rows: [result] } = await runner.query<{ allowed: boolean }>(
+      `SELECT organization_position_allows($1,'organization.squad.manage',$2,$3)
+         OR (
+           EXISTS (SELECT 1 FROM effective_organization_position_grants
+             WHERE user_id=$1 AND capability_code='organization.squad.manage' AND scope_type='ASSIGNED_SQUADS'
+               AND (semester_id=$3 OR semester_id IS NULL))
+           AND EXISTS (SELECT 1 FROM eligible_training_squad_captains WHERE user_id=$1 AND squad_id=$4 AND ended_at IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM user_capability_overrides override
+             WHERE override.user_id=$1 AND override.capability_code='organization.squad.manage'
+               AND override.effect='DENY' AND override.revoked_at IS NULL
+               AND override.starts_at<=NOW() AND (override.ends_at IS NULL OR override.ends_at>NOW())
+               AND organization_override_matches(override.scope_type,override.scope_id,$2,$3))
+         ) AS allowed`, [actor.id,userId,semesterId,squadId],
+    );
+    return result?.allowed === true;
   }
 
   private async requireEligibleReserve(

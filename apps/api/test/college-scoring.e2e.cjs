@@ -30,6 +30,9 @@ async function fixture(username, group, memberType='formal', positions=[], squad
   const user=(await db.query(`INSERT INTO users(username,display_name,password_hash,role,member_type,org_unit,must_change_password)
     SELECT $1,$1,password_hash,$2,$3,$4,FALSE FROM users WHERE username='command001' RETURNING id`,[username,role,memberType,group])).rows[0].id;
   await db.query('INSERT INTO semester_memberships(semester_id,user_id,member_type,org_unit,duty_group,account_role) VALUES($1,$2,$3,$4,$4,$5)',[semesterId,user,memberType,group,role]);
+  await db.query(`INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary)
+    SELECT $1,$2,id,TRUE FROM organization_departments WHERE code=$3`,[semesterId,user,group]);
+  if (role === 'admin') await db.query("INSERT INTO member_position_assignments(user_id,position_code) VALUES($1,'TEAM_ADMIN')",[user]);
   for (const position of positions) await db.query('INSERT INTO member_position_assignments(semester_id,user_id,position_code) VALUES($1,$2,$3)',[semesterId,user,position]);
   if(squad) await db.query("INSERT INTO training_squad_memberships(semester_id,squad_id,user_id,source) VALUES($1,$2,$3,'ADMIN')",[semesterId,squad,user]);
   ids[username]=user;tokens[username]=(await request('/auth/login','','POST',{username,password:'DemoOnly-1234'})).accessToken;return user;

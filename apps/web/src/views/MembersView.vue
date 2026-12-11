@@ -1,16 +1,20 @@
 <script setup lang="ts">
+import OrganizationDepartmentSelect from '../components/OrganizationDepartmentSelect.vue';
+import OrganizationPositionSelect from '../components/OrganizationPositionSelect.vue';
+import { loadOrganizationDirectory, organizationDirectory } from '../organization-directory';
+import { registrationDepartmentGroup, registrationDepartmentName } from '../registration';
 import ChineseDateInput from '../components/ChineseDateInput.vue';
 import { formatChineseDateTime } from '../date-display';
 import { displayAccountId } from '../account-display';
 import { computed, onMounted, reactive, ref } from 'vue';
 import { IconSearch } from '@tabler/icons-vue';
-import { api, session } from '../api';
+import { api, session, hasCapability } from '../api';
 import EmptyState from '../components/EmptyState.vue';
 import { colleges } from '../colleges';
 import GradeSelect from '../components/GradeSelect.vue';
 import MemberTypeSelect from '../components/MemberTypeSelect.vue';
 import { defaultMemberType, memberLabels, twoYearsAfter } from '../member-profile';
-import { registrationGroupLabels, registrationPositionLabels, groupPositions, presidiumPositions, registrationPositionDisabled, type RegistrationDutyGroup, type RegistrationPosition } from '../registration';
+import { registrationGroupLabels, registrationPositionLabels, type RegistrationDutyGroup, type RegistrationPosition } from '../registration';
 import type { MemberType, UserRole } from '../types';
 import MeasurementsFields from '../components/MeasurementsFields.vue';
 import MemberExportDialog from '../components/MemberExportDialog.vue';
@@ -32,6 +36,8 @@ interface Member extends Measurements {
   leftOn: string | null;
   accountPermanent:boolean;
   dutyGroup:RegistrationDutyGroup|null;
+  primaryDepartmentId?: string | null;
+  departmentIds?: string[];
   positionCodes:RegistrationPosition[];
   notes: string | null;
   isActive: boolean;
@@ -51,6 +57,8 @@ interface OrganizationMemberSummary {
   id: string;
   squadronName: string | null;
   dutyGroup: RegistrationDutyGroup | null;
+  primaryDepartmentId?: string | null;
+  departmentIds?: string[];
   positionCodes: RegistrationPosition[];
 }
 
@@ -76,7 +84,7 @@ const error = ref('');
 const notice = ref('');
 const search = ref('');
 const statusFilter = ref('active');
-const groupFilter = ref<'ALL' | RegistrationDutyGroup | 'NONE'>('ALL');
+const groupFilter = ref<string>('ALL');
 const showForm = ref(false);
 const editingId = ref<string | null>(null);
 const saving = ref(false);
@@ -121,25 +129,24 @@ const form = reactive({
   username: '', displayName: '', studentNo: '', role: 'member' as UserRole,
   memberType: 'reserve_first' as MemberType, gradeLabel: '大一', orgUnit: '预备役',
   college: '', phone: '', email: '', joinedOn: new Date().toISOString().slice(0, 10),
-  accountPermanent:false, dutyGroup:'TRAINING' as RegistrationDutyGroup|null, positionCodes:[] as RegistrationPosition[],
+  accountPermanent:false, dutyGroup:'TRAINING' as RegistrationDutyGroup|null, primaryDepartmentId: undefined as string | null | undefined, positionCodes:[] as RegistrationPosition[],
   leftOn: '', approverUsername: '', notes: '', isActive: true,
 });
 
 const originalForm = ref<Record<string,unknown>>({});
 function roleChanged() {
-  if (form.role === 'observer') Object.assign(form, { memberType: 'retired', dutyGroup: null, orgUnit: '已退队', positionCodes: [], approverUsername: '', accountPermanent: true, leftOn: '' });
-  else if (!editingId.value && form.role !== 'admin') form.positionCodes = form.positionCodes.filter((code) => !presidiumPositions.includes(code));
+  if (form.role === 'observer') Object.assign(form, { memberType: 'retired', dutyGroup: null, primaryDepartmentId: null, orgUnit: '已退队', positionCodes: [], approverUsername: '', accountPermanent: true, leftOn: '' });
+
 }
 function normalizeOrganization() {
   if (form.role === 'observer') { roleChanged(); return; }
-  if (form.dutyGroup) form.orgUnit=registrationGroupLabels[form.dutyGroup];
-  form.positionCodes=form.positionCodes.filter((code)=>!registrationPositionDisabled(code,form));
+  if (form.primaryDepartmentId) { form.dutyGroup = registrationDepartmentGroup(form.primaryDepartmentId); form.orgUnit = registrationDepartmentName(form.primaryDepartmentId, form.dutyGroup); }
+  else if (form.dutyGroup) form.orgUnit = registrationGroupLabels[form.dutyGroup];
 }
 function gradeChanged(value:string) { if (value && form.role !== 'observer' && !(props.embedded && editingId.value)) { form.memberType=defaultMemberType(value); normalizeOrganization(); } }
-function positionsChanged() { if (form.positionCodes.some((code)=>presidiumPositions.includes(code))) form.role='admin'; }
 function joinedChanged() { if (form.joinedOn && !form.accountPermanent) form.leftOn=twoYearsAfter(form.joinedOn); }
 function permanentChanged() { form.leftOn=form.accountPermanent ? '' : twoYearsAfter(form.joinedOn); }
-const canEdit = computed(() => session.user?.role === 'admin');
+const canEdit = computed(() => session.user?.role !== 'observer' && hasCapability('member.manage'));
 const canExport = computed(() => canEdit.value && (session.user?.capabilities?.includes('report.export') ?? false));
 const editingMember = computed(() => members.value.find((item) => item.id === editingId.value) ?? null);
 const canEditProfile = computed(() => canEdit.value && !editingMember.value?.departureId);
@@ -148,24 +155,27 @@ const organizationById = computed(() => new Map(props.organizationMembers.map((m
 const organizationFor = (memberId: string) => organizationById.value.get(memberId);
 const positionName = (code: RegistrationPosition) => props.positionOptions.find((item) => item.code === code)?.name ?? registrationPositionLabels[code];
 function groupText(member: Member) {
-  const group = organizationFor(member.id)?.dutyGroup;
+  const current = organizationFor(member.id);
+  const group = current?.dutyGroup ?? member.dutyGroup;
+  const departmentId = current?.primaryDepartmentId ?? member.primaryDepartmentId;
+  if (departmentId) return registrationDepartmentName(departmentId, group);
   if (group) return registrationGroupLabels[group];
   return member.isActive ? member.orgUnit || '未分组' : `历史组织：${member.orgUnit || '未分组'}`;
 }
 const filtered = computed(() => members.value.filter((member) => {
   const term = search.value.trim().toLowerCase();
   const organization = organizationFor(member.id);
-  const matchesSearch = !term || [member.username, member.displayName, member.studentNo, member.orgUnit, member.college, organization?.squadronName]
+  const matchesSearch = !term || [member.username, member.displayName, member.studentNo, member.orgUnit, member.college, organization?.squadronName, groupText(member), ...(organization?.positionCodes ?? member.positionCodes ?? []).map(code => registrationPositionLabels[code])]
     .some((value) => value?.toLowerCase().includes(term));
   const matchesStatus = statusFilter.value === 'all' || (statusFilter.value === 'departed' ? Boolean(member.departureId)
     : statusFilter.value === 'active' ? member.isActive : !member.isActive && !member.departureId);
   const matchesGroup = !props.embedded || groupFilter.value === 'ALL'
-    || (groupFilter.value === 'NONE' ? !organization?.dutyGroup : organization?.dutyGroup === groupFilter.value);
+    || (groupFilter.value === 'NONE' ? !(organization?.primaryDepartmentId ?? member.primaryDepartmentId ?? organization?.dutyGroup) : organization?.dutyGroup === groupFilter.value || (organization?.primaryDepartmentId ?? member.primaryDepartmentId) === groupFilter.value || Boolean(organization?.departmentIds?.includes(groupFilter.value) || member.departmentIds?.includes(groupFilter.value)));
   return matchesSearch && matchesStatus && matchesGroup;
 }));
 
 const memberTypeLabels = memberLabels;
-const roleLabels: Record<UserRole, string> = { observer: '参观者', member: '队员', leader: '历史角色（已停用）', admin: '系统管理员' };
+const roleLabels: Record<UserRole, string> = { observer: '参观者', member: '队员', leader: '历史角色（已停用）', admin: '队员' };
 
 async function load() {
   loading.value = true;
@@ -183,7 +193,7 @@ function resetForm() {
   Object.assign(form, {
     ...measurementsForm(),
     username: '', displayName: '', studentNo: '', role: 'member', memberType: 'reserve_first',
-    college: '', gradeLabel: '大一', orgUnit: '训练组', dutyGroup:'TRAINING', positionCodes:[], accountPermanent:false, phone: '', email: '',
+    college: '', gradeLabel: '大一', orgUnit: '训练组', dutyGroup:'TRAINING', primaryDepartmentId:undefined, positionCodes:[], accountPermanent:false, phone: '', email: '',
     joinedOn: new Date().toISOString().slice(0, 10), leftOn: '',
     approverUsername: '', notes: '', isActive: true,
   });
@@ -206,7 +216,7 @@ function openEdit(member: Member) {
     ...measurementsForm(member),
     username: member.username, displayName: member.displayName, studentNo: member.studentNo ?? '',
     college: member.college ?? '', role: member.role, memberType: member.memberType, gradeLabel: member.gradeLabel ?? '',
-    accountPermanent:member.accountPermanent ?? false, dutyGroup:member.dutyGroup ?? (Object.entries(registrationGroupLabels).find(([,label])=>label===member.orgUnit)?.[0] as RegistrationDutyGroup ?? null), positionCodes:[...(member.positionCodes ?? [])],
+    accountPermanent:member.accountPermanent ?? false, dutyGroup:member.dutyGroup ?? (Object.entries(registrationGroupLabels).find(([,label])=>label===member.orgUnit)?.[0] as RegistrationDutyGroup ?? null), positionCodes:[...(member.positionCodes ?? [])], primaryDepartmentId:member.primaryDepartmentId,
     orgUnit: member.orgUnit ?? '', phone: member.phone ?? '', email: member.email ?? '',
     joinedOn: member.joinedOn ?? '', leftOn: member.leftOn ?? '',
     approverUsername: member.approverUsername ?? '', notes: member.notes ?? '', isActive: member.isActive,
@@ -400,7 +410,7 @@ async function reactivateMember(member: Member) {
   finally { reactivatingId.value = ''; }
 }
 defineExpose({ refresh: load, openCreate, openImport });
-onMounted(load);
+onMounted(() => { void loadOrganizationDirectory(); void load(); });
 </script>
 
 <template>
@@ -423,7 +433,7 @@ onMounted(load);
     <article><span>预备役</span><strong>{{ members.filter((item) => item.isActive && item.memberType.startsWith('reserve')).length }}</strong><small>参与日常训练</small></article>
     <article><span>正式役</span><strong>{{ members.filter((item) => item.isActive && item.memberType === 'formal').length }}</strong><small>当前在队</small></article>
     <article v-if="embedded"><span>留队</span><strong>{{ members.filter((item) => item.isActive && item.memberType === 'retained').length }}</strong><small>当前留队成员</small></article>
-    <article><span>系统管理员</span><strong>{{ members.filter((item) => item.isActive && item.role === 'admin').length }}</strong><small>主席团级权限</small></article>
+    <article><span>{{ registrationPositionLabels.TEAM_ADMIN }}</span><strong>{{ members.filter(item => item.isActive && (organizationFor(item.id)?.positionCodes ?? item.positionCodes ?? []).includes('TEAM_ADMIN')).length }}</strong><small>当前已任命的长期职务</small></article>
     <article v-if="embedded"><span>停用账号</span><strong>{{ members.length - activeCount }}</strong><small>历史记录保留</small></article>
   </section>
 
@@ -436,7 +446,7 @@ onMounted(load);
     <div class="member-toolbar">
       <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="search" aria-label="搜索队员" placeholder="搜索姓名、账号、学号或组织" /></label>
       <select v-model="statusFilter" aria-label="筛选账号状态"><option value="active">启用账号</option><option value="inactive">已停用</option><option value="departed">已退队</option><option value="all">全部状态</option></select>
-      <select v-if="embedded" v-model="groupFilter" aria-label="筛选所属组别"><option value="ALL">全部组别</option><option value="TRAINING">训练组</option><option value="LOGISTICS">后勤组</option><option value="PUBLICITY">活动宣教组</option><option value="PRESIDIUM">主席团</option><option value="NONE">未分组</option></select>
+      <select v-if="embedded" v-model="groupFilter" aria-label="筛选所属部门"><option value="ALL">全部部门</option><template v-if="organizationDirectory"><option v-for="department in organizationDirectory.departments.filter(d => d.isActive)" :key="department.id" :value="department.id">{{ registrationDepartmentName(department.id) }}</option></template><template v-else><option v-for="(name, code) in registrationGroupLabels" :key="code" :value="code">{{ name }}</option></template><option value="NONE">未分配部门</option></select>
       <button v-if="canExport" class="secondary-button" type="button" data-tutorial="member-export" @click="showExport = true">导出人员信息 Excel</button>
       <span class="muted">显示 {{ filtered.length }} 人</span>
     </div>
@@ -451,7 +461,7 @@ onMounted(load);
             <td data-label="队员"><div class="member-cell"><span class="avatar small">{{ member.displayName.slice(-2) }}</span><div><strong>{{ member.displayName }}</strong><small>{{ displayAccountId(member.username) }}<template v-if="member.studentNo !== member.username"> · {{ member.studentNo || '未填学号' }}</template></small></div></div></td>
             <td data-label="身份 / 年级">{{ memberTypeLabels[member.memberType] }}<small>{{ member.gradeLabel || '未设置年级' }} · {{ roleLabels[member.role] }}</small></td>
             <td v-if="embedded" data-label="中队 / 组别"><span v-if="organizationFor(member.id)?.squadronName" class="organization-tag squadron">{{ organizationFor(member.id)?.squadronName }}</span><span v-else class="muted">{{ member.isActive ? '未分中队' : '不在当前架构' }}</span><small>{{ groupText(member) }} · {{ member.college || '书院未填写' }}</small></td>
-            <td v-else data-label="年级 / 组织">{{ member.gradeLabel || '—' }}<small>{{ member.orgUnit || '未分组' }} · {{ member.college || '书院未填写' }}</small></td>
+            <td v-else data-label="年级 / 组织">{{ member.gradeLabel || '—' }}<small>{{ groupText(member) }} · {{ member.college || '书院未填写' }}</small></td>
             <td v-if="embedded" data-label="兼任职务"><div v-if="organizationFor(member.id)?.positionCodes.length" class="position-tags"><span v-for="code in organizationFor(member.id)?.positionCodes" :key="code">{{ positionName(code) }}</span></div><span v-else class="muted">—</span></td>
             <td data-label="尺码信息"><span :class="{ muted: !sizingFilled(member) }">{{ sizingFilled(member) ? `已填 ${sizingFilled(member)} / ${sizingKeys.length} 项` : '未填写' }}</span><small v-if="member.clothingSize || member.shoeSize">{{ member.clothingSize ? `衣服 ${member.clothingSize}` : '' }}{{ member.clothingSize && member.shoeSize ? ' · ' : '' }}{{ member.shoeSize ? `鞋 ${member.shoeSize}` : '' }}</small></td>
             <td v-if="member.departureId" data-label="本学期"><span class="muted">考勤统计已暂停</span></td><td v-else-if="member.role === 'observer'" data-label="本学期"><span class="muted">不参与考勤计分</span></td>
@@ -507,22 +517,20 @@ onMounted(load);
         <label class="field-label"><span>账号</span><input v-model="form.username" :disabled="Boolean(editingId)" minlength="3" required /></label>
         <label class="field-label"><span>姓名</span><input v-model="form.displayName" minlength="2" required /></label>
         <label class="field-label"><span>学号</span><input v-model="form.studentNo" /></label>
-        <label class="field-label"><span>账号类别</span><select v-model="form.role" @change="roleChanged"><option value="member">普通账号（权限由组别和职务决定）</option><option value="admin">主席团级系统管理员</option><option value="observer">参观者账号（只读）</option></select></label>
+        <label class="field-label"><span>账号类别</span><select v-model="form.role" @change="roleChanged"><option value="member">普通账号（权限由当前任职决定）</option><option value="admin">队务管理员（对应长期职务）</option><option value="observer">参观者账号（只读）</option></select></label>
         <label v-if="!embedded || !editingId" class="field-label"><span>在队身份</span><MemberTypeSelect :disabled="form.role === 'observer'" v-model="form.memberType" @change="normalizeOrganization" /></label>
         <label class="field-label"><span>书院</span><select v-model="form.college"><option value="">未填写</option><option v-for="college in colleges" :key="college">{{ college }}</option></select></label>
         <label class="field-label"><span>年级</span><GradeSelect v-model="form.gradeLabel" @change="gradeChanged" /></label>
-        <label v-if="!embedded || !editingId" class="field-label"><span>所属组别</span><select v-model="form.dutyGroup" :disabled="form.role === 'observer'" :required="!editingId && form.role !== 'observer'" @change="normalizeOrganization"><option :value="null" disabled>{{ !form.dutyGroup && form.orgUnit ? '原有组织：'+form.orgUnit : '请选择组别' }}</option><option v-for="(label,value) in registrationGroupLabels" :key="value" :value="value">{{ label }}</option></select></label>
+        <label v-if="!embedded || !editingId" class="field-label"><span>主部门</span><OrganizationDepartmentSelect v-model="form.primaryDepartmentId" :legacy-group="form.dutyGroup" :disabled="form.role === 'observer'" :required="!editingId && form.role !== 'observer'" @group-change="form.dutyGroup = $event; normalizeOrganization()" /></label>
         <label class="field-label"><span>入队日期</span><ChineseDateInput v-model="form.joinedOn" type="date" @change="joinedChanged" /></label>
         <div class="field-label"><span>离队日期</span><div class="validity-fields"><ChineseDateInput v-model="form.leftOn" aria-label="离队日期" type="date" :disabled="form.accountPermanent" /><label class="check-label"><input v-model="form.accountPermanent" type="checkbox" @change="permanentChanged" />永久</label></div><small>{{ form.accountPermanent ? '不受离队日期限制，仍可人工停用' : '离队日期当天仍可使用，次日到期；可手动修改' }}</small></div>
         <label class="field-label"><span>联系电话</span><input v-model="form.phone" /></label>
         <label class="field-label"><span>邮箱</span><input v-model="form.email" type="email" /></label>
       </div>
       <section class="member-measurements"><h4>基础信息（选填）</h4><p class="muted">队员可自行填写，主席团也可代填或修改；保存后立即生效，无需审批。</p><MeasurementsFields :values="form" /></section>
-      <div v-if="form.dutyGroup && (!embedded || !editingId)" class="position-selector"><span>兼任职务（可不选）</span>
-        <label v-for="code in groupPositions[form.dutyGroup]" :key="code" :class="{ disabled: registrationPositionDisabled(code, form) || (presidiumPositions.includes(code) && form.role !== 'admin') }"><input v-model="form.positionCodes" type="checkbox" :value="code" :disabled="registrationPositionDisabled(code, form) || (presidiumPositions.includes(code) && form.role !== 'admin')" @change="positionsChanged" /><span><strong>{{ registrationPositionLabels[code] }}</strong><small>{{ positionOptions.find((item) => item.code === code)?.description || '当前组别的兼任职务' }}</small></span></label>
-        <p v-if="form.dutyGroup==='PUBLICITY' || form.dutyGroup==='LOGISTICS'" class="muted">按实际身份选择组长或组员，同组两项不能同时选择。</p>
-      </div>
-      <p v-if="embedded && editingId" class="form-note">若要将系统管理员降为普通账号，请先在“设置归属与职务”中解除该账号的主席团职务，再保存账号类别。</p>
+      <section v-if="!embedded || !editingId" class="position-selector"><h4>兼任职务（可不选）</h4><OrganizationPositionSelect v-model="form.positionCodes" :member-type="form.memberType" :disabled="form.role === 'observer'" /></section>
+      <p v-if="embedded && editingId" class="form-note">部门与任职请在“设置归属与职务”或“架构设置 → 成员任职”维护。未修改的账号类别不会恢复已经撤销的长期职务。</p>
+      <p v-if="!editingId && form.role === 'admin'" class="form-note">创建时会同时任命队务管理员长期职务，实际权限以该职务的当前配置为准。</p>
       <div v-if="error" class="alert error" role="alert">{{ error }}</div>
       <label v-if="editingId" class="field-label"><span>备注</span><textarea v-model="form.notes" rows="3"></textarea></label>
       <p v-if="form.role === 'observer'" class="form-note">参观者为非在役账号，不分配职务、不参与当前学期考勤与计分；可浏览队伍概况、基本成员名录与训练安排，可调整自己的外观和密码。可设置有效期或随时停用。</p>

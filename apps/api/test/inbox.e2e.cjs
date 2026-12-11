@@ -93,6 +93,9 @@ before(async () => {
     SELECT 'observer001','消息观察员',password_hash,'admin','retained','主席团',FALSE FROM users WHERE username='command001' RETURNING id`)).rows[0].id;
   await db.query(`INSERT INTO semester_memberships(semester_id,user_id,member_type,duty_group,org_unit,account_role)
     SELECT id,$1,'retained','PRESIDIUM','主席团','admin' FROM semesters WHERE is_active=TRUE`, [observer]);
+  // The second reviewer needs an active appointment to see the same queue.
+  await db.query(`INSERT INTO member_position_assignments(user_id,semester_id,position_code)
+    SELECT $1,id,'TEAM_ADMIN' FROM semesters WHERE is_active=TRUE`, [observer]);
   for (const username of ['command001', 'observer001', 'reserve001', 'captain001', 'saber001', 'logistics001', 'logisticslead001', 'publicity001']) {
     tokens[username] = (await request('/auth/login', '', 'POST', { username, password: 'DemoOnly-1234' })).accessToken;
   }

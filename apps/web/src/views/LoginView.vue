@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import ThemeArtwork from '../components/ThemeArtwork.vue';
 import { IconFlag, IconPalette } from '@tabler/icons-vue';
-import { currentUiTheme, login } from '../api';
+import { api, currentUiTheme, login } from '../api';
 import ColorModeSwitch from '../components/ColorModeSwitch.vue';
+import { DEFAULT_LOGIN_APPEARANCE, parseLoginAppearance, type LoginAppearanceSettings } from '../login-appearance';
 
 const router = useRouter();
 const username = ref('');
@@ -11,6 +13,32 @@ const password = ref('');
 const loading = ref(false);
 const error = ref('');
 const loginTheme = computed(currentUiTheme);
+const loginAppearance = ref<LoginAppearanceSettings>({ ...DEFAULT_LOGIN_APPEARANCE });
+const artworkReady = ref(false);
+const isCrimsonTrio = computed(() => artworkReady.value && loginAppearance.value.crimsonStyle === 'trio-reveal');
+const appearanceRequest = new AbortController();
+let disposed = false;
+let appearanceTimeout: ReturnType<typeof setTimeout> | undefined;
+
+onMounted(async () => {
+  // The form remains usable while decorative site settings are being read.
+  appearanceTimeout = setTimeout(() => appearanceRequest.abort(), 2500);
+  try {
+    const result = await api<unknown>('/public/login-appearance', { signal: appearanceRequest.signal, cache: 'no-store' });
+    const parsed = parseLoginAppearance(result);
+    if (!disposed && parsed) loginAppearance.value = parsed;
+  } catch {
+    // An older or temporarily unreachable API must not block signing in.
+  } finally {
+    clearTimeout(appearanceTimeout);
+    if (!disposed) artworkReady.value = true;
+  }
+});
+onBeforeUnmount(() => {
+  disposed = true;
+  clearTimeout(appearanceTimeout);
+  appearanceRequest.abort();
+});
 const showDemoAccounts = import.meta.env.VITE_ENABLE_DEMO_ACCOUNTS === 'true' || import.meta.env.DEV;
 
 const accounts = showDemoAccounts ? [
@@ -48,22 +76,30 @@ function useAccount(account: string) {
 <template>
   <main class="login-page">
     <section v-if="loginTheme !== 'minimal'" class="login-story" aria-label="国旗护卫队视觉展示">
-      <div class="login-visual" :class="loginTheme === 'crimson-documentary' ? 'login-visual-crimson' : 'login-visual-formation'">
-        <span :class="loginTheme === 'crimson-documentary' ? 'crimson-login-artwork' : 'formation-login-artwork'" aria-hidden="true"></span>
-        <span class="login-artwork-shade" :class="loginTheme === 'crimson-documentary' ? 'crimson-photo-shade' : 'formation-photo-shade'" aria-hidden="true"></span>
+      <div class="login-visual" :class="[loginTheme === 'crimson-documentary' ? 'login-visual-crimson' : 'login-visual-formation', { 'login-visual-crimson-trio': loginTheme === 'crimson-documentary' && isCrimsonTrio }]">
+        <template v-if="loginTheme === 'dawn-formation'">
+          <ThemeArtwork pattern="dawn" :animate="false" class="formation-login-artwork" />
+          <span class="login-artwork-shade formation-photo-shade" aria-hidden="true"></span>
+        </template>
+        <ThemeArtwork pattern="ribbon-orbit" class="ribbon-login-artwork" v-if="loginTheme === 'crimson-documentary' && artworkReady && !isCrimsonTrio" />
         <div class="login-brand">
           <IconFlag class="brand-mark large" aria-hidden="true" />
           <span><strong>队务平台</strong><small>国旗护卫队管理平台</small></span>
         </div>
-        <div class="login-intro-copy">
-          <p class="eyebrow">队务平台 · 日常队务</p>
-          <h1>国旗护卫队<br />日常管理平台</h1>
-          <p class="login-intro-description">训练考勤、请假审批、物资借还与队员资料，统一办理与记录。</p>
+        <div v-show="loginTheme !== 'crimson-documentary' || artworkReady" class="login-intro-copy">
+          <div>
+            <p class="eyebrow">队务平台 · 日常队务</p>
+            <h1>国旗护卫队<br />日常管理平台</h1>
+            <p class="login-intro-description">训练考勤、请假审批、物资借还与队员资料，统一办理与记录。</p>
+          </div>
           <ul class="login-feature-list" aria-label="平台主要功能">
             <li><span aria-hidden="true">01</span><div><strong>训练与请假</strong><small>训练安排 · 出勤记录 · 请假审批</small></div></li>
             <li><span aria-hidden="true">02</span><div><strong>志愿与统计</strong><small>计分维护 · 学期统计 · 资料导出</small></div></li>
             <li><span aria-hidden="true">03</span><div><strong>物资与队员</strong><small>库存借还 · 队员资料 · 组织管理</small></div></li>
           </ul>
+        </div>
+        <div v-if="loginTheme === 'crimson-documentary' && isCrimsonTrio" class="login-crimson-frame" aria-hidden="true">
+          <ThemeArtwork pattern="trio-reveal" class="crimson-login-artwork" />
         </div>
       </div>
     </section>
@@ -112,6 +148,7 @@ function useAccount(account: string) {
 </template>
 
 <style scoped>
+.login-panel { z-index: 1; }
 .registration-login-links { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding: 20px 0 4px; font-size: 13px; color: var(--red-700); }
 .registration-login-links a { text-decoration: underline; text-underline-offset: 4px; }
 </style>

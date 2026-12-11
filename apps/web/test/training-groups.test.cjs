@@ -18,6 +18,10 @@ const accessModule = { exports: {} };
 vm.runInNewContext(ts.transpileModule(readFileSync(path.join(__dirname, '../src/view-access.ts'), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText, { module: accessModule, exports: accessModule.exports });
+const teamNavigation = { exports: {} };
+vm.runInNewContext(ts.transpileModule(readFileSync(path.join(__dirname, '../src/team-management-navigation.ts'), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: teamNavigation.exports, require: () => accessModule.exports });
 function setup(file, names, globals = {}) {
   const source = readFileSync(path.join(__dirname, '../src', file), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
     .replaceAll('import.meta.env', '({ DEV: false, VITE_ENABLE_DEMO_ACCOUNTS: "false" })');
@@ -30,7 +34,7 @@ function setup(file, names, globals = {}) {
     Error, setTimeout, clearTimeout, setInterval, clearInterval, hasCapability: () => true, useRoute: () => ({ query: {} }), useRouter: () => ({ push: () => {} }),
     authSession: { user: { role: 'admin' } }, isObserver: vue.ref(false), displayAccountId: (value) => value,
     ...Object.fromEntries([...source.matchAll(/\bIcon[A-Z]\w*/g)].map(([name]) => [name, {}])),
-    ...plannerModule.exports, ...taskModule.exports, ...accessModule.exports, ...globals });
+    ...plannerModule.exports, ...taskModule.exports, ...accessModule.exports, ...teamNavigation.exports, ...globals });
   vm.runInContext(`${code}\nthis.subject={${names}};`, context);
   return context.subject;
 }
@@ -396,31 +400,24 @@ test('封存或删除已成功但刷新失败时保留成功状态，不能重�
   }
 });
 
-test('组织导航仅向训练管理范围开放统一小组页面，参观者和普通队员不能进入全队名单', () => {
-  const capabilities = new Set();
-  const state = setup('components/AppShell.vue', 'visibleNavGroups', {
-    session: { user: { role: 'member', capabilities: [] } },
-    hasCapability: (code) => capabilities.has(code),
-    visitorPaths: new Set(['/', '/attendance', '/organization', '/squads']),
-    useRoute: () => ({ path: '/' }), useRouter: () => ({}), appState: {},
-  });
-  const visible = () => state.visibleNavGroups.value.flatMap((item) => item.items).some((item) => item.to === '/training-groups');
-  assert.equal(visible(), false);
-  capabilities.add('attendance.read.managed');
-  // The capability set is external to Vue, so evaluate a new component for the changed account.
-  const manager = setup('components/AppShell.vue', 'visibleNavGroups', {
-    session: { user: { role: 'admin' } }, hasCapability: (code) => capabilities.has(code),
-    visitorPaths: new Set(), useRoute: () => ({ path: '/' }), useRouter: () => ({}), appState: {},
-  });
-  const organization = manager.visibleNavGroups.value.find((item) => item.label === '组织');
-  assert.ok(organization.items.some((item) => item.to === '/training-groups' && item.label === '备赛小组'));
-  const observer = setup('components/AppShell.vue', 'visibleNavGroups', {
-    session: { user: { role: 'observer' } }, isObserver: vue.ref(true), hasCapability: () => true,
-    visitorPaths: new Set(['/', '/attendance', '/squads']), useRoute: () => ({ path: '/' }), useRouter: () => ({}), appState: {},
-  });
-  assert.equal(observer.visibleNavGroups.value.flatMap((item) => item.items).some((item) => item.to === '/training-groups'), false);
-  const routes = readFileSync(path.join(__dirname, '../src/main.ts'), 'utf8');
-  assert.match(routes, /path: 'training-groups'.+anyCapabilities: \['attendance.read.managed'\]/);
+test('组织导航合并为队伍管理，按账号权限显示其中的备赛小组和分队栏目', () => {
+  const admin = { role: 'admin', capabilities: ['member.manage', 'organization.structure.manage', 'organization.squadron.manage',
+    'organization.squad.read.managed', 'attendance.read.managed'] };
+  const observer = { role: 'observer', capabilities: ['organization.squad.read.managed', 'attendance.read.managed'] };
+  const member = { role: 'member', capabilities: [] };
+  const organization = (user) => setup('components/AppShell.vue', 'visibleNavGroups', {
+    session: { user }, isObserver: vue.ref(user.role === 'observer'), hasCapability: (code) => user.capabilities.includes(code),
+  }).visibleNavGroups.value.find((group) => group.label === '组织');
+  assert.deepEqual(Array.from(organization(admin).items, (item) => item.label), ['队员管理', '队伍管理', '架构设置']);
+  assert.equal(organization(member), undefined);
+  assert.ok(organization(observer).items.some((item) => item.to === '/team-management'));
+
+  const tabs = (user) => setup('views/TeamManagementView.vue', 'pages', {
+    session: { user }, isObserver: vue.ref(user.role === 'observer'), hasCapability: (code) => user.capabilities.includes(code),
+  }).pages.value;
+  assert.deepEqual(Array.from(tabs(admin), (page) => page.label), ['中队管理', '分队管理', '备赛小组']);
+  assert.deepEqual(Array.from(tabs(observer), (page) => page.label), ['分队概况']);
+  assert.deepEqual(Array.from(tabs({ role: 'member', capabilities: ['organization.squad.join'] }), (page) => page.label), ['我的分队']);
 });
 
 test('创建已成功但列表刷新失败时保留新小组标识，重试不会再次创建', async () => {

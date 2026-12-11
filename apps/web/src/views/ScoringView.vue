@@ -128,7 +128,7 @@ onMounted(loadSummary);
 <template>
   <section class="page-heading-row">
     <div><p class="eyebrow">志愿时长</p><h2>完整计分与志愿时长</h2><p>基础分、请假、训练考勤、任务和竞赛统一进入可追溯流水，按书院和身份配置计算预计时长。</p></div>
-    <div v-if="canManage" class="page-heading-actions"><RouterLink class="secondary-button" to="/settings#volunteer-policy">配置制度</RouterLink><button v-if="canDeduct" class="primary-button" type="button" @click="showDeduction = true">登记扣分</button><button class="secondary-button" type="button" :disabled="!members.length" @click="openEventForm">＋ 添加计分事项</button></div>
+    <div v-if="canManage" class="page-heading-actions"><RouterLink class="secondary-button" :to="{ name: 'settings-volunteer-policy' }">配置制度</RouterLink><button v-if="canDeduct" class="primary-button" type="button" @click="showDeduction = true">登记扣分</button><button class="secondary-button" type="button" :disabled="!members.length" @click="openEventForm">＋ 添加计分事项</button></div>
   </section>
 
   <div v-if="notice" class="alert success">{{ notice }}<button @click="notice = ''">×</button></div>

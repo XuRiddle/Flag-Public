@@ -17,12 +17,12 @@ function setup(file, names, globals) {
 }
 const preview = { sessionId: 'session-a', name: '待删除训练', sessionDate: '2026-09-11', trainingPeriod: 'WEEKDAY',
   leaveCount: 2, cancellationCount: 1, attendanceCount: 2, leaveRefundPoints: 6, attendanceRefundPoints: 0, revision: 'a'.repeat(64) };
-function dialog(respond) {
+function dialog(respond, sessionType = 'TRAINING') {
   let now = 0, serial = 0;
   const timers = new Map(), intervals = new Map();
   const calls = [], emitted = [], unmount = [];
-  const props = { session: { id: 'session-a', name: '待删除训练', sessionDate: '2026-09-11' } };
-  const subject = setup('components/TrainingDeletionDialog.vue', 'preview,confirmed,canDelete,loading,deleting,deletionPending,deletionProgress,deletionSeconds,error,loadPreview,removeTraining,undoDeletion,close', {
+  const props = { session: { id: 'session-a', name: '待抹除场次', sessionDate: '2026-09-11', sessionType } };
+  const subject = setup('components/TrainingDeletionDialog.vue', 'preview,confirmed,canDelete,loading,deleting,deletionPending,deletionProgress,deletionSeconds,error,loadPreview,removeSession,undoDeletion,close', {
     defineProps: () => props,
     defineEmits: () => (...args) => emitted.push(args), onBeforeUnmount: (fn) => unmount.push(fn),
     Date: class extends Date { static now() { return now; } },
@@ -48,22 +48,22 @@ function dialog(respond) {
 test('抹除必须成功预览并确认，等待满3秒才提交，重复点击不会提前或重复提交', async () => {
   const state = dialog();
   state.confirmed.value = true;
-  await state.removeTraining();
+  await state.removeSession();
   assert.equal(state.calls.length, 0);
   await state.loadPreview();
   assert.equal(state.confirmed.value, false);
-  await state.removeTraining();
+  await state.removeSession();
   assert.equal(state.calls.length, 1);
   state.confirmed.value = true;
-  await state.removeTraining();
-  await state.removeTraining();
+  await state.removeSession();
+  await state.removeSession();
   assert.equal(state.deletionPending.value, true);
   assert.equal(state.deleting.value, false);
   assert.equal(state.canDelete.value, false);
   assert.equal(state.calls.length, 1);
   await state.advance(2000);
   assert.equal(state.deletionSeconds.value, 1);
-  await state.removeTraining();
+  await state.removeSession();
   await state.advance(999);
   assert.equal(state.calls.length, 1);
   assert.ok(state.deletionProgress.value > 0.99);
@@ -75,9 +75,20 @@ test('抹除必须成功预览并确认，等待满3秒才提交，重复点击�
   assert.equal(state.canDelete.value, false);
   assert.equal(state.deletionPending.value, false);
   assert.equal(state.timers.size + state.intervals.size, 0);
-  await state.removeTraining();
+  await state.removeSession();
   await state.advance(3000);
   assert.equal(state.calls.length, 2);
+});
+
+test('任务抹除使用任务确认内容，倒计时撤销后可重新确认', async () => {
+  const taskPreview = { ...preview, trainingPeriod: 'TASK', participantCount: 2 };
+  const state = dialog((_endpoint, options) => options?.method === 'DELETE' ? { message: '任务已抹除' } : taskPreview, 'TASK');
+  await state.loadPreview(); state.confirmed.value = true;
+  state.removeSession(); await state.advance(2999); state.undoDeletion(); await state.advance(3000);
+  assert.equal(state.calls.length, 1);
+  state.removeSession(); await state.advance(3000);
+  assert.deepEqual(state.calls[1].body, { revision: taskPreview.revision, confirmation: '删除任务' });
+  assert.deepEqual(state.emitted, [['deleted', '任务已抹除']]);
 });
 
 test('抹除请求提交后阻止双击、关闭和撤销，预览过期或网络失败后必须重新确认', async () => {
@@ -85,10 +96,10 @@ test('抹除请求提交后阻止双击、关闭和撤销，预览过期或网�
   const state = dialog((endpoint, options) => options?.method === 'DELETE'
     ? new Promise((resolve) => { finish = resolve; }) : preview);
   await state.loadPreview(); state.confirmed.value = true;
-  await state.removeTraining();
+  await state.removeSession();
   const deleting = state.advance(3000);
   assert.equal(state.deleting.value, true);
-  await state.removeTraining(); state.close(); state.undoDeletion();
+  await state.removeSession(); state.close(); state.undoDeletion();
   assert.equal(state.calls.length, 2); assert.equal(state.emitted.length, 0);
   finish({ message: '删除完成' }); await deleting;
   for (const message of ['训练或关联记录已变化，请重新预览并确认删除', '网络连接失败']) {
@@ -97,7 +108,7 @@ test('抹除请求提交后阻止双击、关闭和撤销，预览过期或网�
       return preview;
     });
     await failed.loadPreview(); failed.confirmed.value = true;
-    await failed.removeTraining(); await failed.advance(3000); await failed.removeTraining();
+    await failed.removeSession(); await failed.advance(3000); await failed.removeSession();
     assert.equal(failed.error.value, message); assert.equal(failed.preview.value, null);
     assert.equal(failed.confirmed.value, false); assert.equal(failed.emitted.length, 0);
     assert.equal(failed.calls.length, 2);
@@ -108,7 +119,7 @@ test('抹除请求提交后阻止双击、关闭和撤销，预览过期或网�
 test('最后一毫秒撤销不发送抹除请求，再次确认后重新等待完整3秒', async () => {
   const state = dialog();
   await state.loadPreview(); state.confirmed.value = true;
-  state.removeTraining(); await state.advance(2999);
+  state.removeSession(); await state.advance(2999);
   state.undoDeletion();
   assert.equal(state.deletionPending.value, false);
   assert.equal(state.deletionProgress.value, 0);
@@ -117,7 +128,7 @@ test('最后一毫秒撤销不发送抹除请求，再次确认后重新等待�
   await state.advance(10000);
   assert.equal(state.calls.length, 1);
   assert.equal(state.emitted.length, 0);
-  state.removeTraining(); await state.advance(2999);
+  state.removeSession(); await state.advance(2999);
   assert.equal(state.calls.length, 1);
   await state.advance(1);
   assert.equal(state.calls.filter((call) => call.method === 'DELETE').length, 1);
@@ -127,7 +138,7 @@ test('倒计时期间返回或卸载弹窗会撤销抹除并清理计时器', as
   for (const mode of ['close', 'unmount']) {
     const state = dialog();
     await state.loadPreview(); state.confirmed.value = true;
-    state.removeTraining(); await state.advance(1000);
+    state.removeSession(); await state.advance(1000);
     if (mode === 'close') state.close(); else state.unmount.forEach((fn) => fn());
     assert.equal(state.deletionPending.value, false);
     assert.equal(state.timers.size + state.intervals.size, 0);
@@ -140,14 +151,14 @@ test('倒计时期间返回或卸载弹窗会撤销抹除并清理计时器', as
 test('重新预览会撤销待抹除，须重新勾选确认后等待3秒', async () => {
   const state = dialog();
   await state.loadPreview(); state.confirmed.value = true;
-  state.removeTraining(); await state.advance(1000);
+  state.removeSession(); await state.advance(1000);
   await state.loadPreview();
   assert.equal(state.deletionPending.value, false);
   assert.equal(state.confirmed.value, false);
   assert.equal(state.canDelete.value, false);
   await state.advance(5000);
   assert.equal(state.calls.filter((call) => call.method === 'DELETE').length, 0);
-  state.confirmed.value = true; state.removeTraining(); await state.advance(3000);
+  state.confirmed.value = true; state.removeSession(); await state.advance(3000);
   assert.equal(state.calls.filter((call) => call.method === 'DELETE').length, 1);
 });
 
@@ -160,7 +171,7 @@ test('倒计时目标、预览版本或确认状态失效时不提交抹除', as
   ]) {
     const state = dialog();
     await state.loadPreview(); state.confirmed.value = true;
-    state.removeTraining(); await state.advance(1000); change(state); await state.advance(2000);
+    state.removeSession(); await state.advance(1000); change(state); await state.advance(2000);
     assert.equal(state.calls.length, 1);
     assert.equal(state.emitted.length, 0);
     assert.equal(state.deletionPending.value, false);
@@ -179,8 +190,9 @@ test('预览失败或弹窗卸载后返回的过期预览不能启用删除', as
 });
 
 function attendance(respond, canManage = true) {
-  return setup('views/AttendanceView.vue', 'sessions,selectedId,selected,members,canDeleteSelected,deletionTarget,notice,error,loadSessions,selectSession,onTrainingDeleted,cancelledSessions,showCancelledHistory,cancelledHistorySessionId,deleteCancelledTraining,cancelSession,cancelForm', {
+  return setup('views/AttendanceView.vue', 'sessions,selectedId,selected,members,canCancelSelected,cancelSessionLabel,deletionTarget,notice,error,loadSessions,selectSession,onSessionDeleted,cancelledSessions,showCancelledHistory,cancelledHistorySessionId,deleteCancelledSession,cancelSession,cancelForm', {
     isObserver: vue.ref(false), hasCapability: () => canManage, useRoute: () => ({ query: {} }), api: respond,
+    attendanceSessionType: (item) => item.sessionType ?? (item.trainingPeriod === 'TASK' ? 'TASK' : 'TRAINING'),
   });
 }
 test('删除所选训练后切换到剩余训练，删除最后一场后清空考勤详情', async () => {
@@ -194,12 +206,12 @@ test('删除所选训练后切换到剩余训练，删除最后一场后清空�
   });
   state.selectedId.value = 'deleted';
   await state.loadSessions();
-  assert.equal(state.selected.value.id, 'next'); assert.equal(state.canDeleteSelected.value, true);
+  assert.equal(state.selected.value.id, 'next'); assert.equal(state.canCancelSelected.value, true);
   rows = []; state.deletionTarget.value = state.selected.value;
-  await state.onTrainingDeleted('训练已删除');
+  await state.onSessionDeleted('训练已删除');
   assert.equal(state.selected.value, null); assert.equal(state.selectedId.value, '');
   assert.equal(state.members.value.length, 0); assert.equal(state.deletionTarget.value, null);
-  assert.equal(state.notice.value, '训练已删除'); assert.equal(state.canDeleteSelected.value, false);
+  assert.equal(state.notice.value, '训练已删除'); assert.equal(state.canCancelSelected.value, false);
 });
 
 test('快速切换训练时过期响应不覆盖当前选择，无权限、任务或封账不显示删除', async () => {
@@ -210,14 +222,18 @@ test('快速切换训练时过期响应不覆盖当前选择，无权限、任�
   secondResponse({ session: { id: 'second', sessionType: 'TRAINING', semesterStatus: 'REVIEW' }, members: [], options: [] });
   await second;
   firstResponse({ session: { id: 'first' }, members: [], options: [] }); await first;
-  assert.equal(state.selected.value.id, 'second'); assert.equal(state.canDeleteSelected.value, true);
-  state.selected.value.semesterStatus = 'CLOSED'; assert.equal(state.canDeleteSelected.value, false);
-  state.selected.value.semesterStatus = 'DRAFT'; assert.equal(state.canDeleteSelected.value, false);
+  assert.equal(state.selected.value.id, 'second'); assert.equal(state.canCancelSelected.value, true);
+  state.selected.value.semesterStatus = 'CLOSED'; assert.equal(state.canCancelSelected.value, false);
+  state.selected.value.semesterStatus = 'DRAFT'; assert.equal(state.canCancelSelected.value, false);
   state.selected.value.semesterStatus = 'ACTIVE'; state.selected.value.sessionType = 'TASK';
-  assert.equal(state.canDeleteSelected.value, false);
+  assert.equal(state.canCancelSelected.value, true);
+  assert.equal(state.cancelSessionLabel.value, '取消任务');
+  state.cancelForm.mode = 'ERASE'; await state.cancelSession();
+  assert.equal(state.deletionTarget.value.sessionType, 'TASK');
+  state.selected.value.finalizedAt = '2026-10-15'; assert.equal(state.canCancelSelected.value, false);
   const denied = attendance(() => {}, false);
   denied.selected.value = { sessionType: 'TRAINING', semesterStatus: 'ACTIVE' };
-  assert.equal(denied.canDeleteSelected.value, false);
+  assert.equal(denied.canCancelSelected.value, false);
 });
 
 test('取消后自动选中下一场，取消最后一场清空详情，原场次链接可打开取消存档', async () => {
@@ -251,16 +267,18 @@ test('取消后自动选中下一场，取消最后一场清空详情，原场�
   assert.equal(state.selected.value, null);
 });
 
-test('取消存档的抹除仍受管理权限、场次类别和学期状态保护', () => {
+test('取消存档可抹除训练与任务，需管理权限且场次和学期状态符合条件', () => {
   const state = attendance(() => {});
   const row = { id: 'cancelled', name: '取消训练', sessionDate: '2026-10-15', sessionType: 'TRAINING', status: 'CANCELLED', semesterStatus: 'REVIEW', finalizedAt: null };
-  for (const patch of [{ status: 'CLOSED' }, { sessionType: 'TASK' }, { semesterStatus: 'CLOSED' }, { semesterStatus: 'DRAFT' }, { finalizedAt: '2026-10-15' }]) {
-    state.deleteCancelledTraining({ ...row, ...patch }); assert.equal(state.deletionTarget.value, null);
+  for (const patch of [{ status: 'CLOSED' }, { semesterStatus: 'CLOSED' }, { semesterStatus: 'DRAFT' }, { finalizedAt: '2026-10-15' }]) {
+    state.deleteCancelledSession({ ...row, ...patch }); assert.equal(state.deletionTarget.value, null);
   }
-  state.showCancelledHistory.value = true; state.deleteCancelledTraining(row);
+  state.showCancelledHistory.value = true; state.deleteCancelledSession(row);
   assert.equal(state.showCancelledHistory.value, false); assert.equal(state.deletionTarget.value.id, row.id);
+  state.deleteCancelledSession({ ...row, sessionType: 'TASK' });
+  assert.equal(state.deletionTarget.value.sessionType, 'TASK');
   const denied = attendance(() => {}, false);
-  denied.deleteCancelledTraining(row); assert.equal(denied.deletionTarget.value, null);
+  denied.deleteCancelledSession(row); assert.equal(denied.deletionTarget.value, null);
 });
 
 test('普通场次和封账历史共用日期、中队、训练类型筛选，未筛选时按时间升序', async () => {

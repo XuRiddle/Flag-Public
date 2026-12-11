@@ -4,7 +4,7 @@ import type { MemberType, UserRole } from './types';
 
 export const REGISTRATION_MEMBER_TYPES = ['reserve_first', 'reserve_second', 'formal', 'retained'] as const;
 export const REGISTRATION_POSITIONS = POSITION_CODES;
-export type RegistrationPosition = (typeof REGISTRATION_POSITIONS)[number];
+export type RegistrationPosition = string;
 
 export const REGISTRATION_CATEGORIES = ['PRESIDIUM', 'FORMAL', 'RESERVE'] as const;
 export type RegistrationCategory = (typeof REGISTRATION_CATEGORIES)[number];
@@ -16,6 +16,7 @@ export function registrationCategory(profile: {
   memberType: MemberType;
   dutyGroup?: DutyGroup | null;
   positionCodes: readonly RegistrationPosition[];
+  primaryDepartmentId?: string | null;
 }): RegistrationCategory {
   // 主席团按组别和职务单独控制，不能通过更改在队身份绕过开关。
   if (profile.dutyGroup === 'PRESIDIUM' || profile.positionCodes.some((code) => PRESIDIUM_POSITIONS.includes(code))) return 'PRESIDIUM';
@@ -26,13 +27,14 @@ export function registrationProfileError(profile: {
   memberType: MemberType;
   dutyGroup?: DutyGroup | null;
   positionCodes: readonly RegistrationPosition[];
+  primaryDepartmentId?: string | null;
 }, approvedRole?: UserRole) {
   const positions: readonly PositionCode[] = profile.positionCodes;
   // 申报阶段仅验证职务组合；推导的角色不会保存或授权给申请人。
   const validationRole = approvedRole ?? (positions.some((code) => PRESIDIUM_POSITIONS.includes(code)) ? 'admin' : 'member');
-  const error = organizationProfileError(validationRole, profile.memberType, profile.dutyGroup ?? null, positions);
+  const error = organizationProfileError(validationRole, profile.memberType, profile.dutyGroup ?? null, positions, profile.primaryDepartmentId);
   if (error) return error;
-  if (profile.positionCodes.includes('SQUAD_CAPTAIN')
+  if (!profile.primaryDepartmentId && profile.positionCodes.includes('SQUAD_CAPTAIN')
     && !isTrainingSquadCaptainCandidate(profile.memberType, profile.dutyGroup ?? null)) {
     return '分队长必须是训练组正式役队员';
   }

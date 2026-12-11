@@ -3,12 +3,18 @@ import { canReadTeam } from './observer-policy';
 import { isSystemDeveloper } from './system-access';
 import type { AuthUser } from './types';
 
-type ScoreViewer = Pick<AuthUser, 'role' | 'capabilities'>;
+type ScoreViewer = Pick<AuthUser, 'role' | 'capabilities'> & Partial<Pick<AuthUser, 'globalCapabilities'>>;
+
+export function scoreReadCapability(user: ScoreViewer): AuthUser['capabilities'][number] {
+  const ordered = ['score.read.managed','score.workspace.read','score.workspace.read.squad'] as const;
+  return ordered.find(capability=>user.capabilities.includes(capability)) ?? 'score.read.managed';
+}
 
 export function scoreWorkspaceAccess(user: ScoreViewer) {
   if (user.role === 'observer') return null;
   if (canReadTeam(user)) return 'admin';
-  if (user.capabilities.includes('score.workspace.read')) return 'managed';
+  if (user.capabilities.includes('score.workspace.read') || user.globalCapabilities !== undefined
+    && user.capabilities.includes('score.read.managed')) return 'managed';
   if (user.capabilities.includes('score.workspace.read.squad')) return 'squad';
   return null;
 }

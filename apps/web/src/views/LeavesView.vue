@@ -310,7 +310,7 @@ onBeforeUnmount(() => { disposed = true; routingRevision++; window.clearInterval
         <strong>暂时无法提交</strong>
         <span>{{ routingLoading ? '正在读取本场审批关系，请稍候' : routingContext?.blockingReason || '请选择训练场次并核对审批关系' }}</span>
       </div>
-        <div class="form-note">训练类型和日期以所选场次为准。训练开始后或日期已过仍可补交，补交与提前提交使用相同审批和计分规则；场次关闭、封账或取消后停止提交。获批后可在“我的考勤”查看对应记录。</div>
+        <div class="form-note">训练类型和日期以所选场次为准。训练开始后或日期已过仍可补交，补交与提前提交使用相同审批和计分规则；场次关闭、封账或取消后停止提交。获批后可在“志愿计分 → 我的考勤”查看对应记录。</div>
       <div class="modal-actions"><button class="secondary-button" type="button" @click="showForm = false">取消</button><button class="primary-button" type="submit" :disabled="saving || trainingLoading || routingLoading || !selectedTraining || !routingContext?.available">{{ saving ? '提交中…' : '确认提交' }}</button></div>
     </form>
   </div>

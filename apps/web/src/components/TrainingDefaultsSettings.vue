@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onActivated, ref } from 'vue';
 import { api, isObserver } from '../api';
 import WeekdayBar from './WeekdayBar.vue';
 import { trainingPeriodLabels, trainingPeriods, type TrainingDefaults } from '../training-planner';
@@ -11,10 +11,14 @@ const config = ref<TrainingConfig | null>(null);
 const busy = ref(false);
 const error = ref('');
 const notice = ref('');
+let savedConfig = '';
 async function load() {
   if (busy.value) return;
   busy.value = true; error.value = ''; notice.value = '';
-  try { config.value = await api<TrainingConfig>('/scoring/training-config'); }
+  try {
+    config.value = await api<TrainingConfig>('/scoring/training-config');
+    savedConfig = JSON.stringify(config.value);
+  }
   catch (reason) { error.value = reason instanceof Error ? reason.message : '训练默认信息读取失败'; }
   finally { busy.value = false; }
 }
@@ -26,15 +30,19 @@ async function save() {
       method: 'PATCH', body: JSON.stringify({ expectedVersion: config.value.version, defaults: config.value.defaults, penalties: config.value.penalties }),
     });
     config.value.version = result.version;
+    savedConfig = JSON.stringify(config.value);
     notice.value = '训练默认信息已保存。下次发布使用新设置，已发布场次的类型、时间和请假扣分保持原规则。';
   } catch (reason) { error.value = reason instanceof Error ? reason.message : '训练默认信息保存失败'; }
   finally { busy.value = false; }
 }
-onMounted(load);
+onActivated(() => {
+  if (!config.value || JSON.stringify(config.value) === savedConfig) void load();
+});
 </script>
 <template>
   <section id="training-defaults" class="panel training-defaults-panel">
     <div class="panel-heading"><div><p class="eyebrow">训练默认信息</p><h3>训练发布与请假扣分设置</h3><p class="muted">{{ config?.semester.name }} · 管理员可修改，观察者只读</p></div><button class="text-button" type="button" :disabled="busy" @click="load">重新读取</button></div>
+    <p v-if="busy && !config" class="muted" role="status">正在读取训练默认信息…</p>
     <p v-if="error" class="alert error" role="alert">{{ error }}</p><p v-if="notice" class="alert success" role="status">{{ notice }}</p>
     <form v-if="config" @submit.prevent="save">
       <fieldset class="training-defaults-fields" :disabled="isObserver || busy || config.semester.status === 'CLOSED'">

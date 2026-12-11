@@ -25,6 +25,7 @@ import {
   AuthorizationService,
   CAPABILITIES_KEY,
   type CapabilityCode,
+  type DeveloperCapability,
 } from './authorization';
 import {
   DUMMY_PASSWORD_HASH,
@@ -33,10 +34,10 @@ import {
 } from './auth-security';
 import type { AuthenticatedRequest, AuthUser, MemberType, UiColorMode, UiTheme, UserRole } from './types';
 import { observerRequestAllowed } from './observer-policy';
-import { isSystemDeveloper } from './system-access';
+import { canUseDeveloperCapability, isSystemDeveloper } from './system-access';
 
 const UI_THEMES: UiTheme[] = ['crimson-documentary', 'dawn-formation', 'minimal'];
-const UI_COLOR_MODES: UiColorMode[] = ['light', 'dark'];
+const UI_COLOR_MODES: UiColorMode[] = ['light', 'dark', 'auto', 'system'];
 
 class LoginDto {
   @IsString()
@@ -87,10 +88,18 @@ interface UserRow {
   system_access_level: 'TEAM' | 'DEVELOPER';
 }
 
+// Some isolated tests inject the older minimal authorization fixture; the
+// production service always returns the full, live appointment projection.
+async function authorizationFor(service: AuthorizationService, row: Pick<UserRow, 'id' | 'role' | 'system_access_level'>) {
+  if (typeof service.resolveAccess === 'function') return service.resolveAccess(row.id, row.role, row.system_access_level);
+  return { role: row.role, capabilities: await service.getGlobalCapabilities(row.id, row.role) };
+}
+
 export const ROLE_KEY = 'roles';
 export const Roles = (...roles: UserRole[]) => SetMetadata(ROLE_KEY, roles);
 const SYSTEM_DEVELOPER_KEY = 'systemDeveloper';
 export const RequireSystemDeveloper = () => SetMetadata(SYSTEM_DEVELOPER_KEY, true);
+export const RequireDeveloperCapability = (capability: DeveloperCapability) => SetMetadata(SYSTEM_DEVELOPER_KEY, capability);
 const OBSERVER_SELF_SERVICE_KEY = 'observerSelfService';
 const OBSERVER_PUBLIC_READ_KEY = 'observerPublicRead';
 // Only explicitly projected public data may cross the visitor boundary.
@@ -156,12 +165,14 @@ export class AppAuthGuard implements CanActivate {
       throw new ForbiddenException('首次登录必须先修改初始密码，完成后才能使用其他功能');
     }
 
-    const capabilities = await this.authorization.getGlobalCapabilities(row.id, row.role);
+    const access = await authorizationFor(this.authorization, row);
+    const capabilities = access.capabilities;
     request.user = {
       id: row.id,
       username: row.username,
       displayName: row.display_name,
-      role: row.role,
+      ...access,
+      role: access.role,
       memberType: row.member_type,
       orgUnit: row.org_unit,
       capabilities,
@@ -171,14 +182,21 @@ export class AppAuthGuard implements CanActivate {
       uiColorMode: row.ui_color_mode,
     };
 
-    if (this.reflector.getAllAndOverride<boolean>(SYSTEM_DEVELOPER_KEY, [context.getHandler(), context.getClass()])
-      && !isSystemDeveloper(request.user)) throw new ForbiddenException('此功能仅向平台开发者开放');
+    const developerAccess = this.reflector.getAllAndOverride<true | DeveloperCapability>(
+      SYSTEM_DEVELOPER_KEY, [context.getHandler(), context.getClass()],
+    );
+    if (developerAccess === true && !isSystemDeveloper(request.user)) {
+      throw new ForbiddenException('此功能仅向平台开发者开放');
+    }
+    if (typeof developerAccess === 'string' && !canUseDeveloperCapability(request.user, developerAccess)) {
+      throw new ForbiddenException('当前职务缺少此功能的权限');
+    }
 
     const allowedRoles = this.reflector.getAllAndOverride<UserRole[]>(ROLE_KEY, [
       context.getHandler(),
       context.getClass(),
     ]);
-    if (allowedRoles && !allowedRoles.includes(row.role)) {
+    if (allowedRoles && !allowedRoles.includes(request.user.role)) {
       throw new ForbiddenException('当前账号无权执行此操作');
     }
     const requiredCapabilities = this.reflector.getAllAndOverride<CapabilityCode[]>(CAPABILITIES_KEY, [
@@ -228,12 +246,14 @@ export class AuthService {
        WHERE id = $1`,
       [row.id],
     );
-    const capabilities = await this.authorization.getGlobalCapabilities(row.id, row.role);
+    const access = await authorizationFor(this.authorization, row);
+    const capabilities = access.capabilities;
     const user: AuthUser = {
       id: row.id,
       username: row.username,
       displayName: row.display_name,
-      role: row.role,
+      ...access,
+      role: access.role,
       memberType: row.member_type,
       orgUnit: row.org_unit,
       capabilities,
@@ -243,7 +263,7 @@ export class AuthService {
       uiColorMode: row.ui_color_mode,
     };
     return {
-      accessToken: await this.jwt.signAsync({ sub: row.id, role: row.role, ver: row.auth_version }),
+      accessToken: await this.jwt.signAsync({ sub: row.id, role: user.role, ver: row.auth_version }),
       user: { ...user, mustChangePassword: row.must_change_password },
       mustChangePassword: row.must_change_password,
     };

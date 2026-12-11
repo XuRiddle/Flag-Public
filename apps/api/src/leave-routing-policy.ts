@@ -17,6 +17,7 @@ export type LeaveApproverType =
   | 'CAPTAIN'
   | 'COACH'
   | 'PRESIDIUM'
+  | 'POSITION'
   | 'LEGACY_RELATION';
 
 export function organizationLeaveRoutingType(

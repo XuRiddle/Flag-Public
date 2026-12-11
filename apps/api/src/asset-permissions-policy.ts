@@ -1,3 +1,4 @@
+import { isGlobalCapability } from './organization-access';
 import { canReadTeam } from './observer-policy';
 import type { AuthUser } from './types';
 
@@ -17,20 +18,21 @@ export interface AssetPermissions {
 }
 
 export function assetPermissions(user: AuthUser): AssetPermissions {
+  const configured = user.globalCapabilities !== undefined;
   const admin = user.role === 'admin';
   const has = (capability: AuthUser['capabilities'][number]) =>
-    user.role !== 'observer' && (admin || user.capabilities.includes(capability));
+    user.role !== 'observer' && (admin && !configured || user.capabilities.includes(capability));
   const canMaintainInventory = admin || has('asset.uniform.dispatch');
-  const canManageStock = canMaintainInventory && has('asset.stock.manage');
-  const canManageCatalog = canMaintainInventory && has('asset.catalog.manage');
-  const canIssueNonUniform = has('asset.non_uniform.issue');
+  const canManageStock = configured ? isGlobalCapability(user,'asset.stock.manage') : canMaintainInventory && has('asset.stock.manage');
+  const canManageCatalog = configured ? isGlobalCapability(user,'asset.catalog.manage') : canMaintainInventory && has('asset.catalog.manage');
+  const canIssueNonUniform = configured ? isGlobalCapability(user,'asset.non_uniform.issue') : has('asset.non_uniform.issue');
   const canDispatchUniform = has('asset.uniform.dispatch');
 
   return {
     canReviewUniform: has('asset.uniform.review'),
     canDispatchUniform,
-    canManageReturns: has('asset.loan.return.manage')
-      && (canDispatchUniform || (!has('asset.uniform.review') && canIssueNonUniform)),
+    canManageReturns: configured ? has('asset.loan.return.manage') || isGlobalCapability(user,'asset.non_uniform.return_issued')
+      : has('asset.loan.return.manage') && (canDispatchUniform || (!has('asset.uniform.review') && canIssueNonUniform)),
     canProposeCategory: has('asset.category.propose') && !canMaintainInventory,
     canReviewCategory: has('asset.category.review'),
     canManageCatalog,
@@ -38,8 +40,10 @@ export function assetPermissions(user: AuthUser): AssetPermissions {
     canManageNotes: has('asset.note.manage'),
     canDirectIssue: canManageStock || canIssueNonUniform,
     canConsumeNonUniform: canManageStock || has('asset.non_uniform.consume'),
-    canViewMovements: canManageStock || has('asset.loan.read.managed') || canReadTeam(user),
-    directIssueScope: admin || canDispatchUniform
+    canViewMovements: canManageStock
+      || (configured ? isGlobalCapability(user,'asset.loan.read.managed') : has('asset.loan.read.managed'))
+      || canReadTeam(user),
+    directIssueScope: (configured ? isGlobalCapability(user,'asset.uniform.dispatch') : admin || canDispatchUniform)
       ? 'ALL'
       : canManageStock || canIssueNonUniform
         ? 'NON_UNIFORM'
@@ -75,6 +79,8 @@ export function canManageLoanRecord(
   containsUniform: boolean,
 ) {
   if (user.role === 'observer') return false;
+  if (user.globalCapabilities !== undefined) return isGlobalCapability(user,'asset.loan.return.manage')
+    || issuedByUser && !containsUniform && isGlobalCapability(user,'asset.non_uniform.return_issued');
   if (user.role === 'admin') return true;
   if (user.capabilities.includes('asset.uniform.review')) {
     return user.capabilities.includes('asset.uniform.dispatch')

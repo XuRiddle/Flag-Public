@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   ConflictException,
+  ForbiddenException,
   Controller,
   Get,
   NotFoundException,
@@ -37,13 +38,16 @@ import {
 } from 'class-validator';
 import type { DatabaseError, PoolClient } from 'pg';
 import { assertAdministratorAvailable, lockAdministratorAvailability } from './administrator-availability';
-import { RequireCapabilities } from './authorization';
+import { RequireCapabilities, AuthorizationService } from './authorization';
+import { OrganizationAccessService, isGlobalCapability, assertGlobalCapability } from './organization-access';
+import { resolveOrganizationSelection, syncMemberDepartmentSelection, assertOrganizationSelectionDelegable, assertDepartmentOperation, ensureTeamAdminAppointment, organizationSelectionChangesAppointments, type OrganizationSelection } from './organization-directory';
+import { isSystemDeveloper } from './system-access';
 import { AppAuthGuard, CurrentUser, Roles } from './auth';
 import { DatabaseService } from './database.service';
 import { COLLEGES, type College } from './volunteer-policy';
 import { ScoringSummaryService } from './scoring-summary.service';
 import { dutyGroupFromOrganizationUnit, DUTY_GROUPS, POSITION_CODES, organizationProfileError, organizationUnitLabel, type DutyGroup, type PositionCode } from './organization-policy';
-import { endIneligibleSquadAssignments, replaceMemberPositions } from './member-organization';
+import { addLegacyTrainingReadPosition, endIneligibleSquadAssignments, replaceMemberPositions } from './member-organization';
 import { reserveTypeForSemester, twoYearsAfter } from './member-profile-policy';
 import type { AuthUser, MemberType, UserRole } from './types';
 import { assertMeasurementFormats, MeasurementsDto, MEASUREMENT_COLUMNS, measurementKeys, measurementsSelect, personalInfoValues, savePersonalInfo } from './personal-info.dto';
@@ -68,7 +72,8 @@ const NullableText = () => Transform(({ value }: { value: unknown }) => typeof v
 export class CreateMemberDto extends MeasurementsDto {
   @NullableText() @IsOptional() @IsIn(COLLEGES) college?: College | null;
   @IsOptional() @IsIn(DUTY_GROUPS) dutyGroup?: DutyGroup | null;
-  @IsOptional() @IsArray() @ArrayUnique() @ArrayMaxSize(POSITION_CODES.length) @IsIn(POSITION_CODES, { each: true }) positionCodes?: PositionCode[];
+  @IsOptional() @IsArray() @ArrayUnique() @ArrayMaxSize(100) @IsString({ each:true }) @MinLength(1,{each:true}) @MaxLength(40,{each:true}) positionCodes?: PositionCode[];
+  @IsOptional() @IsUUID() primaryDepartmentId?: string | null;
   @ValidateIf((_object, value) => value !== undefined) @IsBoolean() accountPermanent?: boolean;
 
   @IsString() @MinLength(3) @MaxLength(50) username!: string;
@@ -89,7 +94,8 @@ export class CreateMemberDto extends MeasurementsDto {
 export class UpdateMemberDto extends MeasurementsDto {
   @NullableText() @IsOptional() @IsIn(COLLEGES) college?: College | null;
   @IsOptional() @IsIn(DUTY_GROUPS) dutyGroup?: DutyGroup | null;
-  @IsOptional() @IsArray() @ArrayUnique() @ArrayMaxSize(POSITION_CODES.length) @IsIn(POSITION_CODES, { each: true }) positionCodes?: PositionCode[];
+  @IsOptional() @IsArray() @ArrayUnique() @ArrayMaxSize(100) @IsString({ each:true }) @MinLength(1,{each:true}) @MaxLength(40,{each:true}) positionCodes?: PositionCode[];
+  @IsOptional() @IsUUID() primaryDepartmentId?: string | null;
   @ValidateIf((_object, value) => value !== undefined) @IsBoolean() accountPermanent?: boolean;
 
   @ValidateIf((_object, value) => value !== undefined) @IsString() @MinLength(2) @MaxLength(80) displayName?: string;
@@ -144,13 +150,12 @@ interface UploadedWorkbook {
 
 @Controller('members')
 @UseGuards(AppAuthGuard)
-@Roles('admin', 'observer')
 export class MembersController {
   constructor(private readonly db: DatabaseService, private readonly summaries: ScoringSummaryService) {}
 
   @Get('approval-relations')
-  @Roles('admin', 'observer')
-  async approvalRelations() {
+  @RequireCapabilities('approval.relation.manage')
+  async approvalRelations(@CurrentUser() actor: AuthUser) {
     const semesterResult = await this.db.query<{
       id: string;
       name: string;
@@ -160,6 +165,7 @@ export class MembersController {
     );
     const semester = semesterResult.rows[0];
     if (!semester) return { semester: null, members: [], approvers: [] };
+    const scope=await new OrganizationAccessService(this.db).managedUserIds(actor,'approval.relation.manage',semester.id);
     const [members, approvers] = await Promise.all([
       this.db.query(
         `SELECT u.id, u.username, u.display_name AS "displayName", u.role,
@@ -172,7 +178,7 @@ export class MembersController {
          WHERE sm.semester_id = $1 AND sm.is_active = TRUE AND u.is_active = TRUE
            AND sm.member_type IN ('reserve_first', 'reserve_second', 'formal')
          ORDER BY sm.grade_label DESC NULLS LAST, sm.org_unit, u.username`,
-        [semester.id],
+        [semester.id,scope],
       ),
       this.db.query(
         `SELECT u.id, u.username, u.display_name AS "displayName", u.role,
@@ -180,7 +186,7 @@ export class MembersController {
          FROM semester_memberships sm
          JOIN users u ON u.id = sm.user_id
          WHERE sm.semester_id = $1 AND sm.is_active = TRUE AND u.is_active = TRUE
-           AND u.role = 'admin'
+           AND EXISTS(SELECT 1 FROM effective_organization_position_grants g WHERE g.user_id=u.id AND g.capability_code IN ('leave.review.assigned','leave.review.squad','leave.review.formal'))
          ORDER BY u.display_name`,
         [semester.id],
       ),
@@ -189,7 +195,7 @@ export class MembersController {
   }
 
   @Post('approval-relations')
-  @Roles('admin')
+  @RequireCapabilities('approval.relation.manage')
   async saveApprovalRelations(@CurrentUser() actor: AuthUser, @Body() dto: SaveApprovalRelationsDto) {
     if (!Array.isArray(dto.assignments) || dto.assignments.length > 500) {
       throw new BadRequestException('审批关系数量不能超过 500 条');
@@ -221,13 +227,14 @@ export class MembersController {
         throw new BadRequestException('审批关系中存在不属于当前学期的队员');
       }
 
+      for(const assignment of dto.assignments) await new OrganizationAccessService(this.db).assertMemberScope(actor,'approval.relation.manage',assignment.memberId,semesterId,client);
       const approverIds = [...new Set(dto.assignments.map((item) => item.approverId).filter(Boolean))] as string[];
       const validApprovers = approverIds.length
         ? await client.query<{ id: string }>(
           `SELECT u.id FROM users u
            JOIN semester_memberships sm ON sm.user_id = u.id AND sm.semester_id = $1
            WHERE u.id = ANY($2::uuid[]) AND u.is_active = TRUE AND sm.is_active = TRUE
-             AND u.role = 'admin'`,
+             AND EXISTS(SELECT 1 FROM effective_organization_position_grants g WHERE g.user_id=u.id AND g.capability_code IN ('leave.review.assigned','leave.review.squad','leave.review.formal'))`,
           [semesterId, approverIds],
         )
         : { rows: [] };
@@ -236,6 +243,7 @@ export class MembersController {
       }
 
       for (const assignment of dto.assignments) {
+        if(assignment.approverId)await this.assertReviewer(client,assignment.approverId,assignment.memberId,semesterId);
         if (!assignment.approverId) {
           await client.query(
             'DELETE FROM approval_relations WHERE semester_id = $1 AND member_id = $2',
@@ -262,12 +270,18 @@ export class MembersController {
   }
 
   @Get()
-  async list() {
+  async list(@CurrentUser() actor: AuthUser) {
+    if (actor.role==='observer' || !actor.capabilities.some(code=>code==='member.manage'||code==='member.read.managed')) throw new ForbiddenException('当前职务无权查看队员资料');
     const semester = await this.db.query<{ id: string; base_volunteer_hours: string }>(
       'SELECT id, base_volunteer_hours::text FROM semesters WHERE is_active = TRUE LIMIT 1',
     );
     const semesterId = semester.rows[0]?.id ?? null;
     const baseHours = Number(semester.rows[0]?.base_volunteer_hours ?? 0);
+    const access = new OrganizationAccessService(this.db);
+    const scopes = semesterId ? await Promise.all((['member.read.managed','member.manage'] as const).filter(code=>actor.capabilities.includes(code)).map(code=>access.managedUserIds(actor,code,semesterId))) : actor.globalCapabilities?.some(code=>code==='member.read.managed'||code==='member.manage') ? [null] : [[]];
+    const scope = scopes.some(value=>value===null) ? null : [...new Set(scopes.flatMap(value=>value??[]))];
+    const manageable = semesterId && actor.capabilities.includes('member.manage') ? await access.managedUserIds(actor,'member.manage',semesterId) : [];
+
     const result = await this.db.query<{
       id: string;
       username: string;
@@ -292,14 +306,15 @@ export class MembersController {
       scoreDelta: string;
     }>(
       `SELECT u.id, u.username, u.display_name AS "displayName", u.student_no AS "studentNo",
-              u.role, COALESCE(sm.member_type, u.member_type) AS "memberType",
+              u.role, u.role AS "accountRole", COALESCE(sm.member_type, u.member_type) AS "memberType",
               COALESCE(sm.grade_label, u.grade_label) AS "gradeLabel",
               COALESCE(sm.org_unit, u.org_unit) AS "orgUnit", u.college, u.phone, u.email, ${measurementsSelect('u')},
               TO_CHAR(u.joined_on, 'YYYY-MM-DD') AS "joinedOn",
               TO_CHAR(u.left_on, 'YYYY-MM-DD') AS "leftOn", u.account_permanent AS "accountPermanent", sm.duty_group AS "dutyGroup",
+              (SELECT department_id FROM member_department_memberships dm WHERE dm.user_id=u.id AND dm.semester_id=$1 AND dm.is_primary AND dm.ended_at IS NULL LIMIT 1) AS "primaryDepartmentId",
               (SELECT md.id FROM member_departures md WHERE md.user_id=u.id AND md.reactivated_at IS NULL) AS "departureId",
               (SELECT md.departed_at FROM member_departures md WHERE md.user_id=u.id AND md.reactivated_at IS NULL) AS "departedAt",
-              ARRAY(SELECT p.position_code FROM member_position_assignments p WHERE p.user_id=u.id AND p.semester_id=$1::uuid AND p.ended_at IS NULL ORDER BY p.position_code) AS "positionCodes", u.notes, u.is_active AS "isActive",
+              ARRAY(SELECT p.position_code FROM member_position_assignments p WHERE p.user_id=u.id AND (p.semester_id=$1::uuid OR p.semester_id IS NULL) AND p.ended_at IS NULL ORDER BY p.position_code) AS "positionCodes", u.notes, u.is_active AS "isActive",
               u.must_change_password AS "mustChangePassword",
               u.failed_login_attempts AS "failedLoginAttempts", u.locked_until AS "lockedUntil",
               u.last_login_at AS "lastLoginAt",
@@ -310,29 +325,29 @@ export class MembersController {
        LEFT JOIN approval_relations ar ON ar.member_id = u.id AND ar.semester_id = $1::uuid
        LEFT JOIN users approver ON approver.id = ar.approver_id
        LEFT JOIN score_events se ON se.user_id = u.id
+       WHERE ($2::uuid[] IS NULL OR u.id=ANY($2::uuid[]))
        GROUP BY u.id, sm.member_type, sm.grade_label, sm.org_unit, sm.duty_group,
                 approver.username, approver.display_name
        ORDER BY u.is_active DESC,
                 CASE u.role WHEN 'admin' THEN 0 WHEN 'leader' THEN 1 ELSE 2 END,
                 COALESCE(sm.grade_label, u.grade_label) DESC NULLS LAST, u.username`,
-      [semesterId],
+      [semesterId,scope],
     );
     const summary = semesterId ? await this.summaries.get(semesterId) : null;
     return result.rows.map((row) => {
       const value = summary?.members.find((m) => m.id === row.id);
-      return { ...row, score: value?.score ?? 0, coefficient: value?.coefficient ?? 0,
+      const visible:Record<string,unknown>={...row};
+      if (manageable!==null && !manageable.includes(row.id)) for (const key of ['mustChangePassword','failedLoginAttempts','lockedUntil','lastLoginAt','accountPermanent']) delete visible[key];
+      return { ...visible, score: value?.score ?? 0, coefficient: value?.coefficient ?? 0,
         volunteerHours: value?.volunteerHours ?? 0 };
     });
   }
 
   @Post()
-  @Roles('admin')
+  @RequireCapabilities('member.manage')
   async create(@CurrentUser() actor: AuthUser, @Body() dto: CreateMemberDto) {
-    const group = dto.dutyGroup ?? dutyGroupFromOrganizationUnit(dto.orgUnit);
-    const positions = dto.positionCodes ?? [];
-    const profileError = organizationProfileError(dto.role, dto.memberType, group, positions);
-    if (profileError) throw new BadRequestException(profileError);
-    dto.orgUnit = organizationUnitLabel(dto.memberType, group, dto.orgUnit ?? null);
+    if (dto.role==='admin' && !isSystemDeveloper(actor) && !(await new AuthorizationService(this.db).hasFullAdministratorPermissions(actor))) throw new ForbiddenException('只有完整管理权限可以创建管理员级账号');
+    if ((dto.role==='observer'||dto.accountPermanent) && !isGlobalCapability(actor,'member.manage')) throw new ForbiddenException('此账号设置需要全队范围权限');
     const leftOn = dto.accountPermanent ? null : dto.leftOn !== undefined ? dto.leftOn : dto.joinedOn ? twoYearsAfter(dto.joinedOn) : null;
     if (leftOn && dto.joinedOn && leftOn < dto.joinedOn) throw new BadRequestException('离队日期不能早于入队日期');
     const initialPassword = dto.initialPassword ?? `Fg8@${randomBytes(18).toString('base64url')}`;
@@ -342,6 +357,11 @@ export class MembersController {
         const currentSemesterId = await this.ensureCurrentSemesterWritable(client, false);
         const semesterDate=(await client.query<{starts_on:string}>("SELECT TO_CHAR(starts_on,'YYYY-MM-DD') AS starts_on FROM semesters WHERE id=$1",[currentSemesterId])).rows[0].starts_on;
         dto.memberType=reserveTypeForSemester(dto.memberType,dto.joinedOn,semesterDate);
+        const selection=await resolveOrganizationSelection(client,{...dto,dutyGroup:dto.dutyGroup??dutyGroupFromOrganizationUnit(dto.orgUnit)},{semesterId:currentSemesterId});
+        const group=selection.dutyGroup;dto.orgUnit=selection.orgUnit;
+        const profileError=organizationProfileError(dto.role,dto.memberType,group,selection.positionCodes,dto.primaryDepartmentId);if(profileError)throw new BadRequestException(profileError);
+        await assertOrganizationSelectionDelegable(client,actor,currentSemesterId,selection,undefined,'member.manage');
+        if(selection.positionCodes.length)await assertOrganizationSelectionDelegable(client,actor,currentSemesterId,selection,undefined,'organization.structure.manage');
         const result = await client.query<{ id: string }>(
           `INSERT INTO users(
              username, password_hash, display_name, student_no, role, member_type,
@@ -375,21 +395,14 @@ export class MembersController {
             dto.role,
           ],
         );
-        await replaceMemberPositions(client, currentSemesterId, result.rows[0].id, actor.id, positions);
-        if (dto.approverUsername) {
-          const approver = await client.query<{ id: string }>(
-            `SELECT u.id FROM users u
-             JOIN semester_memberships sm ON sm.user_id = u.id AND sm.semester_id = $2 AND sm.is_active = TRUE
-             WHERE u.username = $1 AND u.role = 'admin' AND u.is_active = TRUE`,
-            [dto.approverUsername.trim(), currentSemesterId],
-          );
-          if (!approver.rows[0]) throw new BadRequestException('审批负责人账号不存在或没有审批权限');
-          await client.query(
-            `INSERT INTO approval_relations(semester_id, member_id, approver_id)
-             VALUES ($1, $2, $3)`,
-            [currentSemesterId, result.rows[0].id, approver.rows[0].id],
-          );
+        await syncMemberDepartmentSelection(client,currentSemesterId,result.rows[0].id,actor.id,selection);
+        await assertOrganizationSelectionDelegable(client,actor,currentSemesterId,selection,result.rows[0].id,'member.manage');
+        await replaceMemberPositions(client, currentSemesterId, result.rows[0].id, actor.id, selection.positionCodes);
+        if (dto.primaryDepartmentId===undefined && !selection.positionCodes.length && dto.memberType==='formal' && group==='TRAINING') {
+          await addLegacyTrainingReadPosition(client,currentSemesterId,result.rows[0].id,actor.id);
         }
+        if(dto.role==='admin')await ensureTeamAdminAppointment(client,result.rows[0].id,actor);
+        if(dto.approverUsername)await this.saveReviewerChoice(client,actor,result.rows[0].id,currentSemesterId,dto.approverUsername);
         await client.query(
           `INSERT INTO audit_logs(actor_id, action, entity_type, entity_id, details)
            VALUES ($1, 'member.create', 'user', $2, $3::jsonb)`,
@@ -407,12 +420,14 @@ export class MembersController {
   }
 
   @Post('import/preview')
-  @Roles('admin')
+  @RequireCapabilities('member.manage')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
   async previewImport(
+    @CurrentUser() actor: AuthUser,
     @UploadedFile() file: UploadedWorkbook | undefined,
     @Body('memberType') defaultMemberType?: string,
   ) {
+    assertGlobalCapability(actor,'member.manage');
     if (!file) throw new BadRequestException('请选择 Excel 文件');
     if (!/\.xlsx$/i.test(file.originalname)) throw new BadRequestException('仅支持 .xlsx 文件');
     if (!defaultMemberType || !memberTypes.includes(defaultMemberType as MemberType)) {
@@ -519,8 +534,11 @@ export class MembersController {
   }
 
   @Post('import/confirm')
-  @Roles('admin')
+  @RequireCapabilities('member.manage')
   async confirmImport(@CurrentUser() actor: AuthUser, @Body() dto: ConfirmMemberImportDto) {
+    assertGlobalCapability(actor,'member.manage');
+    if(dto.approverUsername?.trim())assertGlobalCapability(actor,'approval.relation.manage');
+    const mayChangeAccountAvailability=isSystemDeveloper(actor)||await new AuthorizationService(this.db).hasFullAdministratorPermissions(actor);
     if (!Array.isArray(dto.rows) || !dto.rows.length || dto.rows.length > 500) {
       throw new BadRequestException('导入名单数量应为 1 至 500 人');
     }
@@ -565,6 +583,7 @@ export class MembersController {
     );
 
     const result = await this.db.transaction(async (client) => {
+      await client.query('SELECT revision FROM organization_schema_state WHERE id=TRUE FOR SHARE');
       const currentSemesterId = await this.ensureCurrentSemesterWritable(client, false);
       let created = 0;
       let updated = 0;
@@ -573,46 +592,68 @@ export class MembersController {
         const approver = await client.query<{ id: string }>(
           `SELECT u.id FROM users u
            JOIN semester_memberships sm ON sm.user_id = u.id AND sm.semester_id = $2 AND sm.is_active = TRUE
-           WHERE u.username = $1 AND u.role = 'admin' AND u.is_active = TRUE`,
+           WHERE u.username = $1 AND u.is_active = TRUE AND EXISTS(SELECT 1 FROM effective_organization_position_grants g WHERE g.user_id=u.id AND g.capability_code IN ('leave.review.assigned','leave.review.squad','leave.review.formal'))`,
           [dto.approverUsername.trim(), currentSemesterId],
         );
         if (!approver.rows[0]) throw new BadRequestException('默认审批负责人不存在或没有审批权限');
         approverId = approver.rows[0].id;
       }
       for (const row of validRows) {
-        const existing = await client.query<{ id: string }>(
-          'SELECT id FROM users WHERE student_no = $1 OR username = $1 LIMIT 1 FOR UPDATE',
-          [row.studentNo.trim()],
+        const existing = await client.query<{ id: string; role: UserRole; member_type: MemberType; is_active: boolean; semester_active: boolean | null }>(
+          `SELECT u.id,u.role,COALESCE(sm.member_type,u.member_type) AS member_type,u.is_active,sm.is_active AS semester_active
+           FROM users u LEFT JOIN semester_memberships sm ON sm.user_id=u.id AND sm.semester_id=$2
+           WHERE u.student_no=$1 OR u.username=$1 LIMIT 1 FOR UPDATE OF u`,
+          [row.studentNo, currentSemesterId],
         );
+        const before = existing.rows[0];
+        if (before?.role === 'observer') throw new BadRequestException(`第 ${row.rowNumber} 行对应参观者账号，不能通过队员名单导入改变其身份。`);
+        if (before) await this.assertMemberProfileWritable(client, before.id);
+        const directory = await resolveOrganizationSelection(client, {
+          role: before?.role ?? 'member', memberType: row.memberType,
+          dutyGroup: dutyGroupFromOrganizationUnit(row.orgUnit) ?? undefined,
+        }, { semesterId: currentSemesterId, userId: before?.id, allowTeamFallback: true });
+        if (before) {
+          const affectsAppointments = directory.previousPositionCodes.length > 0
+            && ((row.memberType === 'retired') !== (before.member_type === 'retired')
+              || row.memberType !== 'retired' && (before.semester_active !== true || !before.is_active && mayChangeAccountAvailability));
+          await assertOrganizationSelectionDelegable(client, actor, currentSemesterId, directory, before.id, 'member.manage');
+          if (organizationSelectionChangesAppointments(directory) || affectsAppointments) {
+            await assertOrganizationSelectionDelegable(client, actor, currentSemesterId, directory, before.id,
+              'organization.structure.manage', { recheckRetainedPositions: affectsAppointments });
+          }
+        } else {
+          await assertOrganizationSelectionDelegable(client, actor, currentSemesterId, directory, undefined, 'member.manage');
+        }
+        const orgUnit = directory.departments.find(department => department.id === directory.primaryDepartmentId)?.code === 'TEAM'
+          ? row.orgUnit?.trim() || directory.orgUnit : directory.orgUnit;
         let memberId: string;
-        if (existing.rows[0]) {
-          memberId = existing.rows[0].id;
-          await this.assertMemberProfileWritable(client, memberId);
+        if (before) {
+          memberId = before.id;
           await client.query(
             `UPDATE users SET display_name = $1, student_no = $2, member_type = $3,
                grade_label = COALESCE($4, grade_label), org_unit = COALESCE($5, org_unit),
-               phone = COALESCE($6, phone), is_active = TRUE, left_on = NULL, updated_at = NOW()
+               phone = COALESCE($6, phone), is_active = CASE WHEN $8 THEN TRUE ELSE is_active END, left_on = CASE WHEN $8 THEN NULL ELSE left_on END, updated_at = NOW()
              WHERE id = $7`,
-            [row.displayName.trim(), row.studentNo.trim(), row.memberType, row.gradeLabel, row.orgUnit, row.phone, memberId],
+            [row.displayName.trim(), row.studentNo.trim(), row.memberType, row.gradeLabel, orgUnit, row.phone, memberId,mayChangeAccountAvailability],
           );
           await client.query(
             `INSERT INTO semester_memberships(
                semester_id, user_id, member_type, grade_label, org_unit, is_active, duty_group, account_role
              )
-             SELECT s.id, $1, $2, $3, $4, TRUE, $5, u.role
+             SELECT s.id, $1, $2, $3, $4, u.is_active AND u.role<>'observer', $5, u.role
              FROM semesters s CROSS JOIN users u
              WHERE s.is_active = TRUE AND s.status = 'ACTIVE' AND u.id = $1
              ON CONFLICT (semester_id, user_id) DO UPDATE SET
                member_type = EXCLUDED.member_type, grade_label = EXCLUDED.grade_label,
                org_unit = EXCLUDED.org_unit, duty_group = EXCLUDED.duty_group,
                account_role = EXCLUDED.account_role,
-               is_active = TRUE, updated_at = NOW()`,
+               is_active = EXCLUDED.is_active, updated_at = NOW()`,
             [
               memberId,
               row.memberType,
               row.gradeLabel,
-              row.orgUnit,
-              row.memberType === 'formal' ? dutyGroupFromOrganizationUnit(row.orgUnit) : null,
+              orgUnit,
+              directory.dutyGroup,
             ],
           );
           updated += 1;
@@ -627,32 +668,35 @@ export class MembersController {
                grade_label, org_unit, phone, joined_on
              ) VALUES ($1, $2, $3, $4, 'member', $5, $6, $7, $8, CURRENT_DATE)
              RETURNING id`,
-            [row.studentNo, passwordHash, row.displayName, row.studentNo, row.memberType, row.gradeLabel, row.orgUnit, row.phone],
+            [row.studentNo, passwordHash, row.displayName, row.studentNo, row.memberType, row.gradeLabel, orgUnit, row.phone],
           );
           memberId = inserted.rows[0].id;
           await client.query(
             `INSERT INTO semester_memberships(
                semester_id, user_id, member_type, grade_label, org_unit, is_active, duty_group, account_role
              )
-              SELECT s.id, $1, $2, $3, $4, TRUE, $5, u.role
+              SELECT s.id, $1, $2, $3, $4, u.is_active AND u.role<>'observer', $5, u.role
               FROM semesters s CROSS JOIN users u
               WHERE s.is_active = TRUE AND s.status = 'ACTIVE' AND u.id = $1`,
             [
               memberId,
               row.memberType,
               row.gradeLabel,
-              row.orgUnit,
-              row.memberType === 'formal' ? dutyGroupFromOrganizationUnit(row.orgUnit) : null,
+              orgUnit,
+              directory.dutyGroup,
             ],
           );
           created += 1;
         }
+        await syncMemberDepartmentSelection(client,currentSemesterId,memberId,actor.id,directory);
+        if (before) await endIneligibleSquadAssignments(client, currentSemesterId, memberId, actor.id);
         // Missing or invalid optional cells never erase an existing member's details.
         await savePersonalInfo(client, memberId, Object.fromEntries(
           Object.entries(personalInfoValues(row)).filter(([, value]) => value !== null),
         ));
         if (row.college) await client.query('UPDATE users SET college=$1,updated_at=NOW() WHERE id=$2', [row.college, memberId]);
         if (approverId && memberId !== approverId) {
+          await this.assertReviewer(client,approverId,memberId,currentSemesterId);
           await client.query(
             `INSERT INTO approval_relations(semester_id, member_id, approver_id)
              VALUES ($1, $2, $3)
@@ -678,7 +722,7 @@ export class MembersController {
   }
 
   @Patch(':id')
-  @Roles('admin')
+  @RequireCapabilities('member.manage')
   async update(
     @CurrentUser() actor: AuthUser,
     @Param('id') id: string,
@@ -695,11 +739,20 @@ export class MembersController {
       await this.db.transaction(async (client) => {
         // All member edits use the same order as activation, which updates users
         // in bulk after taking semester locks.
+        await client.query('SELECT revision FROM organization_schema_state WHERE id=TRUE FOR SHARE');
         await lockAdministratorAvailability(client);
-        const existing = await client.query<{role:UserRole;member_type:MemberType;org_unit:string|null;joined_on:string|null;left_on:string|null;account_permanent:boolean;clothingSize:string|null;trouserSize:string|null;shoeSize:string|null}>(
-          `SELECT role,member_type,org_unit,TO_CHAR(joined_on,'YYYY-MM-DD') AS joined_on,TO_CHAR(left_on,'YYYY-MM-DD') AS left_on,account_permanent,clothing_size AS "clothingSize",trouser_size AS "trouserSize",shoe_size AS "shoeSize" FROM users WHERE id=$1 FOR UPDATE`, [id]);
+        const currentScopeSemester=(await client.query<{id:string}>('SELECT id FROM semesters WHERE is_active=TRUE LIMIT 1')).rows[0];
+        if(!currentScopeSemester && !isGlobalCapability(actor,'member.manage'))throw new ForbiddenException('当前没有可管理的学期');
+        if(currentScopeSemester)await new OrganizationAccessService(this.db).assertMemberScope(actor,'member.manage',id,currentScopeSemester.id,client);
+        const existing = await client.query<{role:UserRole;member_type:MemberType;org_unit:string|null;joined_on:string|null;left_on:string|null;account_permanent:boolean;is_active:boolean;clothingSize:string|null;trouserSize:string|null;shoeSize:string|null}>(
+          `SELECT role,member_type,org_unit,TO_CHAR(joined_on,'YYYY-MM-DD') AS joined_on,TO_CHAR(left_on,'YYYY-MM-DD') AS left_on,account_permanent,is_active,clothing_size AS "clothingSize",trouser_size AS "trouserSize",shoe_size AS "shoeSize" FROM users WHERE id=$1 FOR UPDATE`, [id]);
         const before = existing.rows[0];
         if (!before) throw new NotFoundException('队员不存在');
+        const securityChanged=(dto.role!==undefined&&dto.role!==before.role)||(dto.isActive!==undefined&&dto.isActive!==before.is_active)
+          ||(dto.accountPermanent!==undefined&&dto.accountPermanent!==before.account_permanent)||(dto.joinedOn!==undefined&&dto.joinedOn!==before.joined_on)
+          ||(dto.leftOn!==undefined&&dto.leftOn!==before.left_on);
+        if(securityChanged&&(!isGlobalCapability(actor,'member.manage')||!isSystemDeveloper(actor)&&!(await new AuthorizationService(this.db).hasFullAdministratorPermissions(actor))))throw new ForbiddenException('账号安全和权限类别调整需要完整的全队管理权限');
+
         await this.assertMemberProfileWritable(client, id);
         assertMeasurementFormats(dto, before);
         const permanent = dto.accountPermanent ?? before.account_permanent;
@@ -708,19 +761,35 @@ export class MembersController {
         else if (!permanent && dto.joinedOn !== undefined && joinedOn && dto.leftOn === undefined) dto.leftOn = twoYearsAfter(joinedOn);
         const leftOn = dto.leftOn !== undefined ? dto.leftOn : before.left_on;
         if (!permanent && leftOn && joinedOn && leftOn < joinedOn) throw new BadRequestException('离队日期不能早于入队日期');
-        const organizationChanged = ['role','memberType','orgUnit','dutyGroup','positionCodes'].some((key) => (dto as Record<string,unknown>)[key] !== undefined);
+        const organizationChanged = ['role','memberType','orgUnit','dutyGroup','positionCodes','primaryDepartmentId'].some((key) => (dto as Record<string,unknown>)[key] !== undefined);
         const membershipChanged = organizationChanged || dto.gradeLabel !== undefined || dto.isActive !== undefined || dto.joinedOn !== undefined;
         const semester = membershipChanged ? (await client.query<{id:string;starts_on:string}>(`SELECT id,TO_CHAR(starts_on,'YYYY-MM-DD') AS starts_on FROM semesters WHERE is_active=TRUE AND status IN ('ACTIVE','REVIEW') LIMIT 1 FOR UPDATE`)).rows[0] : null;
         let group = dto.dutyGroup !== undefined ? dto.dutyGroup : dutyGroupFromOrganizationUnit(dto.orgUnit !== undefined ? dto.orgUnit : before.org_unit);
         const type = dto.memberType ?? before.member_type;
         if (semester && (dto.joinedOn !== undefined || dto.memberType !== undefined)) dto.memberType = reserveTypeForSemester(type, joinedOn, semester.starts_on);
+        let selection:OrganizationSelection|undefined;
         if (organizationChanged) {
           if (!semester) throw new BadRequestException('当前学期不允许修改队伍架构');
-          const positions = dto.positionCodes ?? (await client.query<{position_code:PositionCode}>(`SELECT position_code FROM member_position_assignments WHERE user_id=$1 AND semester_id=$2 AND ended_at IS NULL`,[id,semester.id])).rows.map((row)=>row.position_code);
-          const profileError = organizationProfileError(dto.role ?? before.role, type, group, positions);
-          if (profileError) throw new BadRequestException(profileError);
-          dto.orgUnit = organizationUnitLabel(type,group,dto.orgUnit ?? before.org_unit);
-          if (dto.positionCodes !== undefined) await replaceMemberPositions(client,semester.id,id,actor.id,positions);
+          selection=await resolveOrganizationSelection(client,{role:dto.role??before.role,memberType:dto.memberType??type,dutyGroup:dto.dutyGroup,
+            primaryDepartmentId:dto.primaryDepartmentId,positionCodes:dto.positionCodes},{semesterId:semester.id,userId:id});
+          group=selection.dutyGroup;
+          const appointmentsChanged=organizationSelectionChangesAppointments(selection);
+          const identityChanged=(dto.role!==undefined&&dto.role!==before.role)||(dto.memberType!==undefined&&dto.memberType!==before.member_type);
+          // A full old form may resend unchanged identity and permanent roles
+          // while editing only a name or phone. Do not turn that into an appointment.
+          if(appointmentsChanged||identityChanged){
+            const profileError=organizationProfileError(dto.role??before.role,dto.memberType??type,group,selection.positionCodes,dto.primaryDepartmentId);
+            if(profileError)throw new BadRequestException(profileError);
+          }
+          const changesRetirement = (before.member_type === 'retired') !== ((dto.memberType ?? type) === 'retired');
+          await assertOrganizationSelectionDelegable(client,actor,semester.id,selection,id,'member.manage');
+          if (appointmentsChanged || identityChanged && selection.positionCodes.length) {
+            await assertOrganizationSelectionDelegable(client,actor,semester.id,selection,id,'organization.structure.manage',
+              { recheckRetainedPositions: changesRetirement });
+          }
+          dto.orgUnit=selection.orgUnit;
+          if(dto.positionCodes!==undefined&&appointmentsChanged)await replaceMemberPositions(client,semester.id,id,actor.id,selection.positionCodes,{replaceCustom:dto.primaryDepartmentId!==undefined});
+          if(dto.role==='admin' && before.role!=='admin')await ensureTeamAdminAppointment(client,id,actor);
         }
         const updates: string[] = [];
         const values: unknown[] = [];
@@ -738,33 +807,10 @@ export class MembersController {
             SELECT $2,id,member_type,grade_label,org_unit,(is_active AND role <> 'observer'),$3,role FROM users WHERE id=$1
             ON CONFLICT (semester_id,user_id) DO UPDATE SET member_type=EXCLUDED.member_type,grade_label=EXCLUDED.grade_label,
               org_unit=EXCLUDED.org_unit,is_active=EXCLUDED.is_active,duty_group=EXCLUDED.duty_group,account_role=EXCLUDED.account_role,updated_at=NOW()`,[id,semester.id,group]);
+          if(selection)await syncMemberDepartmentSelection(client,semester.id,id,actor.id,selection);
           await endIneligibleSquadAssignments(client,semester.id,id,actor.id);
         }
-        if (dto.approverUsername !== undefined) {
-          const currentSemesterId = await this.ensureCurrentSemesterWritable(client, true);
-          if (!dto.approverUsername.trim()) {
-            await client.query(
-              'DELETE FROM approval_relations WHERE semester_id = $1 AND member_id = $2',
-              [currentSemesterId, id],
-            );
-          } else {
-            const approver = await client.query<{ id: string }>(
-              `SELECT u.id FROM users u
-               JOIN semester_memberships sm ON sm.user_id = u.id AND sm.semester_id = $2 AND sm.is_active = TRUE
-               WHERE u.username = $1 AND u.role = 'admin' AND u.is_active = TRUE`,
-              [dto.approverUsername.trim(), currentSemesterId],
-            );
-            if (!approver.rows[0]) throw new BadRequestException('审批负责人账号不存在或没有审批权限');
-            if (approver.rows[0].id === id) throw new BadRequestException('不能把自己设为自己的审批人');
-            await client.query(
-              `INSERT INTO approval_relations(semester_id, member_id, approver_id)
-               VALUES ($1, $2, $3)
-               ON CONFLICT (semester_id, member_id) DO UPDATE SET
-                 approver_id = EXCLUDED.approver_id, updated_at = NOW()`,
-              [currentSemesterId, id, approver.rows[0].id],
-            );
-          }
-        }
+        if(dto.approverUsername!==undefined){const currentSemesterId=await this.ensureCurrentSemesterWritable(client,true);await this.saveReviewerChoice(client,actor,id,currentSemesterId,dto.approverUsername);}
         await client.query(
           `INSERT INTO audit_logs(actor_id, action, entity_type, entity_id, details)
            VALUES ($1, 'member.update', 'user', $2, $3::jsonb)`,
@@ -779,9 +825,9 @@ export class MembersController {
   }
 
   @Post(':id/depart')
-  @Roles('admin')
   @RequireCapabilities('organization.structure.manage')
   async departMember(@CurrentUser() actor: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: DepartMemberDto) {
+    if(!isGlobalCapability(actor,'organization.structure.manage'))throw new ForbiddenException('账号离队归档需要全队范围权限');
     if (dto.confirmation !== '确认离队') throw new BadRequestException('请输入“确认离队”');
     if (id === actor.id) throw new BadRequestException('不能将自己设为退队');
     await this.db.transaction(async (client) => {
@@ -810,9 +856,9 @@ export class MembersController {
   }
 
   @Post(':id/reactivate')
-  @Roles('admin')
   @RequireCapabilities('organization.structure.manage')
   async reactivateMember(@CurrentUser() actor: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ReactivateMemberDto) {
+    assertGlobalCapability(actor,'organization.structure.manage');
     await this.db.transaction(async (client) => {
       await lockAdministratorAvailability(client);
       const semesterId = await this.ensureCurrentSemesterWritable(client, true);
@@ -841,6 +887,28 @@ export class MembersController {
     return { message: '队员账号已重新启用，离队期间的考勤不会补记。' };
   }
 
+  private async saveReviewerChoice(client:PoolClient,actor:AuthUser,memberId:string,semesterId:string,username:string){
+    const before=(await client.query<{username:string}>(`SELECT approver.username FROM approval_relations relation
+      JOIN users approver ON approver.id=relation.approver_id WHERE relation.semester_id=$1 AND relation.member_id=$2`,[semesterId,memberId])).rows[0]?.username??'';
+    const desired=username.trim();if(before===desired)return;
+    await new OrganizationAccessService(this.db).assertMemberScope(actor,'approval.relation.manage',memberId,semesterId,client);
+    if(!desired){await client.query('DELETE FROM approval_relations WHERE semester_id=$1 AND member_id=$2',[semesterId,memberId]);return;}
+    const approver=(await client.query<{id:string}>(`SELECT u.id FROM users u JOIN semester_memberships sm ON sm.user_id=u.id AND sm.semester_id=$2 AND sm.is_active
+      WHERE u.username=$1 AND u.is_active`,[desired,semesterId])).rows[0];
+    if(!approver)throw new BadRequestException('审批负责人不存在或不属于当前学期');
+    await this.assertReviewer(client,approver.id,memberId,semesterId);
+    await client.query(`INSERT INTO approval_relations(semester_id,member_id,approver_id) VALUES($1,$2,$3)
+      ON CONFLICT(semester_id,member_id) DO UPDATE SET approver_id=EXCLUDED.approver_id,updated_at=NOW()`,[semesterId,memberId,approver.id]);
+  }
+
+  private async assertReviewer(client: PoolClient, reviewerId: string, memberId: string, semesterId: string) {
+    if(reviewerId===memberId)throw new BadRequestException('不能把本人设为审批负责人');
+    const row=(await client.query<{allowed:boolean}>(`SELECT organization_position_allows($1,'leave.review.assigned',$2,$3)
+      OR organization_position_allows($1,'leave.review.formal',$2,$3)
+      OR organization_position_allows($1,'leave.review.squad',$2,$3) AS allowed`,[reviewerId,memberId,semesterId])).rows[0];
+    if(!row?.allowed)throw new BadRequestException('所选负责人没有该队员范围内的审批权限');
+  }
+
   private async assertMemberProfileWritable(client: PoolClient, id: string) {
     const state = await client.query<{ departed: boolean }>(`SELECT ${openDepartureSql('$1')} AS departed`, [id]);
     if (state.rows[0]?.departed) throw new ConflictException('该队员已退队归档，请先在队员管理中重新启用');
@@ -857,6 +925,8 @@ export class MembersController {
     @CurrentUser() actor: AuthUser,
     @Param('id') id: string,
   ) {
+    assertGlobalCapability(actor,'member.manage');
+    if(!isSystemDeveloper(actor)&&!(await new AuthorizationService(this.db).hasFullAdministratorPermissions(actor)))throw new ForbiddenException('账号凭据操作需要完整管理权限');
     if (id === actor.id) {
       throw new BadRequestException('不能在这里重置当前登录账号，请使用“修改密码”功能');
     }
@@ -901,6 +971,8 @@ export class MembersController {
     @CurrentUser() actor: AuthUser,
     @Param('id') id: string,
   ) {
+    assertGlobalCapability(actor,'member.manage');
+    if(!isSystemDeveloper(actor)&&!(await new AuthorizationService(this.db).hasFullAdministratorPermissions(actor)))throw new ForbiddenException('账号安全操作需要完整管理权限');
     const target = await this.db.transaction(async (client) => {
       const member = await client.query<{
         username: string;

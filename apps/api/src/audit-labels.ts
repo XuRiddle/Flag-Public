@@ -1,9 +1,19 @@
 const actionLabels: Record<string, string> = {
+  'organization.department.create': '新增部门',
+  'organization.department.update': '调整部门',
+  'organization.position.create': '新增职务',
+  'organization.position.update': '调整职务与权限',
+  'organization.appointments.update': '调整部门归属与任职',
+  'developer.seasonal_effects.update': '调整全站季节特效',
+  'developer.christmas_decor.update': '调整全站圣诞装饰',
+  'developer.login_appearance.update': '调整全站登录页外观',
   'notification.send': '发布队务通知或催办',
   'notification.retry': '重试失败的通知邮件',
+  'notification.image_settings.update': '调整邮件图片限制',
   'attendance.session.finalize': '封账训练场次',
   'attendance.session.auto_close': '自动保存并关闭训练场次',
   'attendance.session.auto_finalize': '自动封账训练场次',
+  'attendance.automation.update': '调整考勤自动处理时间',
   'profile.contacts.update': '修改本人联系方式',
   'profile.personal_info.update': '修改本人尺码与个人资料',
   'profile.college.update': '修改本人书院',
@@ -59,8 +69,8 @@ const actionLabels: Record<string, string> = {
   'training.group.seal': '封存备赛小组',
   'training.group.delete': '删除备赛小组',
   'attendance.session.update': '修改训练场次',
-  'attendance.session.cancel': '取消训练场次',
-  'attendance.session.delete': '删除训练场次',
+  'attendance.session.cancel': '取消考勤场次',
+  'attendance.session.delete': '彻底抹除考勤场次',
   'score_event.create': '新增计分',
   'asset.loan.create': '登记物资借出',
   'asset.loan.return': '登记物资归还',
@@ -104,7 +114,13 @@ const actionLabels: Record<string, string> = {
 };
 
 const entityLabels: Record<string, string> = {
+  organization_department: '部门',
+  organization_position: '职务',
+  seasonal_effect_settings: '全站季节特效',
+  christmas_decor_settings: '全站圣诞装饰',
+  login_appearance_settings: '全站登录页外观',
   team_notification: '队务通知',
+  notification_image_settings: '邮件图片设置',
   college_change_request: '书院变更申请',
   registration_application: '注册申请',
   user: '队员账号',
@@ -132,6 +148,8 @@ const entityLabels: Record<string, string> = {
 };
 
 const detailKeyLabels: Record<string, string> = {
+  maxImageMiB: '单张图片上限（MiB）',
+  maxTotalMiB: '每封图片总上限（MiB）',
   recipientCount: '收件人数', emailRequested: '同时发送邮件', title: '标题',
   gender: '性别', heightCm: '身高（cm）', weightKg: '体重（kg）', clothingSize: '衣服尺码', trouserSize: '裤子尺码', shoeSize: '鞋码', headCircumferenceCm: '头围（cm）',
   fields: '导出字段', scopeType: '人员范围', scopeId: '组织编号', scopeName: '组织名称', accountStatus: '账号状态',

@@ -14,10 +14,11 @@ interface Report<T> {
   members: T[];
 }
 
-export function useParticipationReport<T>(endpoint: string) {
+export function useParticipationReport<T, Extras extends object = object>(endpoint: string) {
   const semesters = ref<SemesterOption[]>([]);
   const selectedSemesterId = ref('');
-  const members = shallowRef<T[]>([]);
+  const report = shallowRef<(Report<T> & Extras) | null>(null);
+  const members = computed<T[]>(() => report.value?.members ?? []);
   const loading = ref(true);
   const error = ref('');
   const canView = computed(() => canViewParticipationStatistics(session.user));
@@ -29,16 +30,16 @@ export function useParticipationReport<T>(endpoint: string) {
     const current = new AbortController();
     request = current;
     selectedSemesterId.value = semesterId;
-    members.value = [];
+    report.value = null;
     error.value = '';
     loading.value = true;
     try {
       const query = semesterId ? '?semesterId=' + encodeURIComponent(semesterId) : '';
-      const result = await api<Report<T>>(endpoint + query, { signal: current.signal });
+      const result = await api<Report<T> & Extras>(endpoint + query, { signal: current.signal });
       if (current.signal.aborted) return;
       semesters.value = result.semesters;
       selectedSemesterId.value = result.semesterId ?? '';
-      members.value = result.members;
+      report.value = result;
     } catch (failure) {
       if (!current.signal.aborted) error.value = failure instanceof Error ? failure.message : '统计加载失败，请重试。';
     } finally {
@@ -50,11 +51,11 @@ export function useParticipationReport<T>(endpoint: string) {
     if (allowed) void load();
     else {
       request?.abort();
-      members.value = [];
+      report.value = null;
     }
   });
   onMounted(() => void load());
   onBeforeUnmount(() => request?.abort());
 
-  return { semesters, selectedSemesterId, members, loading, error, canView, load };
+  return { semesters, selectedSemesterId, members, report, loading, error, canView, load };
 }

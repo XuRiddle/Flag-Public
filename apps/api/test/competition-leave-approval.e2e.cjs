@@ -48,6 +48,8 @@ before(async () => {
   const second = (await db.query(`INSERT INTO users(username,password_hash,display_name,role,member_type,must_change_password)
     SELECT 'command002',password_hash,'主席团002','admin','retained',FALSE FROM users WHERE username='command001' RETURNING id`)).rows[0];
   await db.query("INSERT INTO semester_memberships(semester_id,user_id,member_type,duty_group) VALUES($1,$2,'retained','PRESIDIUM')", [semesterId, second.id]);
+  // This account is created after migration, so give it the actual position.
+  await db.query("INSERT INTO member_position_assignments(semester_id,user_id,position_code) VALUES(NULL,$1,'TEAM_ADMIN')", [second.id]);
   await db.query("UPDATE users SET email=username||'@example.test'");
   for (const username of ['command001', 'command002', 'saber001', 'captain001', 'reserve001', 'logistics001', 'visitor001']) {
     ids[username] = (await db.query('SELECT id FROM users WHERE username=$1', [username])).rows[0].id;
@@ -155,13 +157,13 @@ test('主席团申请人不能自批请假或销假，其他主席团可处理',
   await request(`/leaves/cancellation-requests/${cancellation.id}/review`, 'command002', 'PATCH', { status: 'REJECTED', reviewNote: '仍需按时参加训练' });
 });
 
-test('无有效主席团时预备役仍可提交等待处理，不回退刀手；账号到期和角色变更即时退出审批资格', async () => {
+test('无有效主席团时预备役仍可提交等待处理，不回退刀手；账号到期和撤任即时退出审批资格', async () => {
   const session = await publish(['reserve001']);
   const leave = await createLeave(session);
   const waiting = await publish(['reserve001', 'logistics001']);
   try {
     await db.query("UPDATE users SET left_on=$1,account_permanent=FALSE WHERE id=$2", [day(-1), ids.command001]);
-    await db.query("UPDATE users SET role='member' WHERE id=$1", [ids.command002]);
+    await db.query("UPDATE member_position_assignments SET ended_at=NOW() WHERE user_id=$1 AND position_code='TEAM_ADMIN' AND semester_id IS NULL", [ids.command002]);
     const context = await route(session);
     assert.equal(context.available, true); assert.deepEqual(context.eligibleApproverNames, []); assert.equal(context.blockingReason, null);
     const submitted = await createLeave(waiting);
@@ -175,7 +177,7 @@ test('无有效主席团时预备役仍可提交等待处理，不回退刀手�
     await request(`/leaves/${leave.id}/review`, 'command002', 'PATCH', { status: 'APPROVED' }, 400);
   } finally {
     await db.query('UPDATE users SET left_on=NULL,account_permanent=FALSE WHERE id=$1', [ids.command001]);
-    await db.query("UPDATE users SET role='admin' WHERE id=$1", [ids.command002]);
+    await db.query("UPDATE member_position_assignments SET ended_at=NULL WHERE user_id=$1 AND position_code='TEAM_ADMIN' AND semester_id IS NULL", [ids.command002]);
   }
 });
 
@@ -303,4 +305,25 @@ test('已发布训练在小组和全队之间切换时，待审批权限跟随�
   assert.equal((await pending(leave, 'command001')).canReview, true);
   const after = (await db.query('SELECT to_jsonb(lr) AS record FROM leave_requests lr WHERE id=$1', [leave.id])).rows[0].record;
   assert.deepEqual(after, before);
+});
+
+test('自定义部门请假查阅职务可查看范围内备赛记录，且不获得审批权', async () => {
+  const session = await publish(['reserve001', 'logistics001']);
+  const reserveLeave = await createLeave(session, 'reserve001');
+  const logisticsLeave = await createLeave(session, 'logistics001');
+  assert.equal(await pending(reserveLeave, 'captain001'), undefined);
+  assert.equal(await pending(logisticsLeave, 'captain001'), undefined);
+
+  await db.query(`INSERT INTO organization_positions(code,name,description,sort_order,department_id)
+    SELECT 'QA_COMP_READ','测试请假查阅','隔离测试',999,id FROM organization_departments WHERE code='TRAINING'`);
+  await db.query(`INSERT INTO organization_position_grants(position_code,capability_code,scope_type)
+    VALUES('QA_COMP_READ','leave.read.managed','DEPARTMENT')`);
+  await db.query(`INSERT INTO member_position_assignments(semester_id,user_id,position_code)
+    VALUES($1,$2,'QA_COMP_READ')`, [semesterId, ids.captain001]);
+
+  const visible = await pending(reserveLeave, 'captain001');
+  assert.ok(visible);
+  assert.equal(visible.canReview, false);
+  assert.equal(await pending(logisticsLeave, 'captain001'), undefined);
+  await request(`/leaves/${reserveLeave.id}/review`, 'captain001', 'PATCH', { status: 'APPROVED' }, 400);
 });

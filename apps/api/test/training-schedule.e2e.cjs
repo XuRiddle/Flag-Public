@@ -84,6 +84,70 @@ test('系统开发者是独立持久级别，每次请求校验，不由主席�
   await db.query("UPDATE users SET system_access_level='DEVELOPER' WHERE id=$1",[ids.developer001]);
   assert.equal((await request('/auth/me','developer001')).user.systemAccessLevel,'DEVELOPER');
 });
+
+test('开发者设置和操作日志可按职务分别授权，使用全队范围并随取消授权立即收回', async () => {
+  const developer = 'developer001';
+  const recipient = 'publicity001';
+  const schemaPath = '/developer/organization-schema';
+  const positionPath = schemaPath + '/positions/PUBLICITY_MEMBER';
+  const logPath = '/admin/audit-logs';
+  const developerPaths = ['/developer/overview', '/developer/login-appearance', '/developer/seasonal-effects', '/developer/christmas-decor'];
+  const settings = { capabilityCode: 'developer.settings.manage', scopeType: 'GLOBAL' };
+  const logs = { capabilityCode: 'audit.logs.read', scopeType: 'GLOBAL' };
+  let catalog = await request(schemaPath, developer);
+  const original = catalog.positions.find(item => item.code === 'PUBLICITY_MEMBER').grants;
+  for (const grant of [settings, logs]) {
+    assert.deepEqual(catalog.capabilityOptions.find(item => item.code === grant.capabilityCode).scopeTypes, ['GLOBAL']);
+  }
+  const configure = async (...grants) => {
+    catalog = await request(positionPath, developer, 'PATCH', { expectedRevision:catalog.revision, grants:[...original, ...grants] });
+  };
+  for (const endpoint of [...developerPaths, logPath]) {
+    await request(endpoint, developer);
+    await request(endpoint, recipient, 'GET', undefined, 403);
+    await request(endpoint, 'command001', 'GET', undefined, 403);
+  }
+  await request(positionPath, developer, 'PATCH', { expectedRevision:catalog.revision, grants:[...original, { ...settings, scopeType:'DEPARTMENT' }] }, 400);
+  try {
+    await configure(logs);
+    const first = (await request('/auth/me', recipient)).user;
+    assert.equal(first.systemAccessLevel, 'TEAM');
+    assert.ok(first.globalCapabilities.includes(logs.capabilityCode));
+    assert.ok(!first.capabilities.includes(settings.capabilityCode));
+    assert.ok(Array.isArray((await request(`${logPath}?limit=5`, recipient)).items));
+    await request('/developer/overview', recipient, 'GET', undefined, 403);
+    await request('/developer/christmas-decor', recipient, 'PATCH', {}, 403);
+    await request(logPath, recipient, 'PATCH', {}, 404);
+    await request('/reports/backup.json', recipient, 'GET', undefined, 403);
+
+    await configure(settings);
+    assert.equal((await request('/developer/overview', recipient)).systemAccessLevel, 'TEAM');
+    await request(logPath, recipient, 'GET', undefined, 403);
+    await request(schemaPath, recipient, 'GET', undefined, 403);
+    await request(positionPath, recipient, 'PATCH', { expectedRevision:catalog.revision, grants:[...original, settings, logs] }, 403);
+    await request('/auth/preferences', recipient, 'PATCH', { systemAccessLevel:'DEVELOPER' }, 400);
+    for (const [endpoint, rotate] of [
+      ['/developer/login-appearance', data => ({ ...data, crimsonStyle: data.crimsonStyle === 'trio-reveal' ? 'ribbon-orbit' : 'trio-reveal' })],
+      ['/developer/seasonal-effects', data => ({ ...data, enabled: !data.enabled })],
+      ['/developer/christmas-decor', data => ({ ...data, headerEnabled: !data.headerEnabled })],
+    ]) {
+      const { revision, ...old } = await request(endpoint, recipient);
+      const changes = rotate(old);
+      const saved = await request(endpoint, recipient, 'PATCH', { expectedRevision:revision, ...changes });
+      assert.deepEqual(saved, { revision:revision+1,...changes });
+      await request(endpoint, recipient, 'PATCH', { expectedRevision:saved.revision,...old });
+    }
+    await configure(settings, logs);
+    await request('/developer/overview', recipient);
+    await request(logPath, recipient);
+    const audit = await request(`${logPath}?limit=100`, developer);
+    assert.ok(audit.items.some(item => item.actorUsername === recipient && item.action === 'developer.seasonal_effects.update'));
+    assert.equal((await request('/auth/me', recipient)).user.systemAccessLevel, 'TEAM');
+  } finally {
+    await configure();
+  }
+  for (const endpoint of [...developerPaths, logPath]) await request(endpoint, recipient, 'GET', undefined, 403);
+});
 test('展示全队未来训练和任务，区分本人名单并仅公开姓名与身份，备赛和任务使用冻结名单',async()=>{
   const ordinary=await publish(), group=await publish({groupMembers:['reserve001','logistics001']}), task=await publish({taskMembers:['logistics001']});
   const listing=(await request('/training-schedule')).sessions;
@@ -192,4 +256,43 @@ test('日程查询拒绝缺失、非法日期、反向或过大范围和非法�
     '?from=2026-10-01T00:00:00Z&to=2026-10-30', '?from=2026-10-01&to=2026-10-30&semesterId=invalid']) {
     await request('/calendar' + query, 'command001', 'GET', undefined, 400);
   }
+});
+
+test('旧未冻结训练只向考勤范围内的队员开放请假，已冻结名单仍按发布快照判断', async () => {
+  const ordinary = await publish();
+  const frozen = await publish({groupMembers:['reserve001']});
+  await db.query('UPDATE training_sessions SET roster_frozen=FALSE WHERE id=$1',[ordinary.id]);
+  const { rows: [previous] } = await db.query('SELECT member_type FROM semester_memberships WHERE semester_id=$1 AND user_id=$2',[semesterId,ids.reserve001]);
+  await db.query("UPDATE semester_memberships SET member_type='retained' WHERE semester_id=$1 AND user_id=$2",[semesterId,ids.reserve001]);
+  try {
+    const detail = await request('/training-schedule/'+ordinary.id);
+    assert.equal(detail.isParticipant,false);
+    assert.equal(detail.canApplyForLeave,false);
+    const options = await request('/leaves/training-options');
+    assert.ok(!options.some(row=>row.id===ordinary.id),'未进入旧场次名单的队员不应看到请假选项');
+    assert.ok(options.some(row=>row.id===frozen.id),'已冻结场次按发布时名单判断');
+    await request('/leaves/routing-context?trainingSessionId='+ordinary.id,'reserve001','GET',undefined,400);
+    await request('/leaves','reserve001','POST',{trainingSessionId:ordinary.id,leaveType:'PRIVATE',reason:'不在旧场次名单不可请假'},400);
+  } finally {
+    await db.query('UPDATE semester_memberships SET member_type=$3 WHERE semester_id=$1 AND user_id=$2',[semesterId,ids.reserve001,previous.member_type]);
+  }
+});
+
+test('批量考勤拒绝非法编号和大小写不同的重复队员，并保存有效的混合记录', async () => {
+  const session = await publish({ groupMembers: ['reserve001', 'logistics001'] });
+  const endpoint = '/attendance/sessions/' + session.id;
+  const reserve = { userId: ids.reserve001, status: 'PRESENT' };
+  const logistics = { userId: ids.logistics001.toUpperCase(), status: 'ABSENT' };
+
+  await request(endpoint + '/records', 'command001', 'PUT', {
+    records: [reserve, { ...logistics, userId: 'invalid' }],
+  }, 400);
+  await request(endpoint + '/records', 'command001', 'PUT', {
+    records: [reserve, { ...reserve, userId: reserve.userId.toUpperCase() }],
+  }, 400);
+  await request(endpoint + '/records', 'command001', 'PUT', { records: [reserve, logistics] });
+
+  const { members } = await request(endpoint, 'command001');
+  assert.equal(members.find(member => member.id === ids.reserve001).attendanceStatus, 'PRESENT');
+  assert.equal(members.find(member => member.id === ids.logistics001).attendanceStatus, 'ABSENT');
 });

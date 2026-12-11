@@ -50,7 +50,9 @@ test('三个物资路由分别创建页面实例，参观者不能通过新页�
   const session = { user: { role: 'member' } };
   const context = vm.createContext({
     ...navigation, session, hasToken: () => true, hasCapability: () => false,
-    visitorPaths: new Set(['/']), canViewScores: () => false,
+    systemSettingsPages: [], legacySystemSettingsRedirect: () => null,
+    teamManagementPages: [], teamManagementPath: '/team-management',
+    visitorPaths: new Set(['/']), canViewScores: () => false, attendanceWorkspaceCapabilities: [],
     App: {}, AppShell: {}, AssetsView: {},
     defineComponent: (definition) => definition, h: (component, props) => ({ component, props }),
     createWebHistory: () => {}, createRouter: (config) => {

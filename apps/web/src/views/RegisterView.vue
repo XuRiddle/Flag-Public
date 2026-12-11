@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { loadOrganizationDirectory } from '../organization-directory';
+import { registrationDepartmentName } from '../registration';
 import { computed, onMounted, reactive, ref } from 'vue';
+import { IconSearch, IconUserPlus } from '@tabler/icons-vue';
 import { useRoute } from 'vue-router';
 import { api } from '../api';
 import RegistrationProfileFields from '../components/RegistrationProfileFields.vue';
@@ -74,7 +77,7 @@ async function revise() {
   finally { busy.value = false; }
 }
 
-onMounted(loadOptions);
+onMounted(() => { void loadOrganizationDirectory(true); void loadOptions(); });
 </script>
 
 <template>
@@ -88,7 +91,10 @@ onMounted(loadOptions);
         <p class="registration-help">已有导入或管理员创建的账号？请直接登录；忘记密码时联系管理员核验后重置。</p>
       </aside>
       <section class="panel registration-card" aria-label="队员注册">
-        <div class="registration-tabs"><button type="button" :class="{ active: mode === 'apply' }" :disabled="busy" @click="changeMode('apply')">申请注册</button><button type="button" :class="{ active: mode === 'lookup' }" :disabled="busy" @click="changeMode('lookup')">查询／修改申请</button></div>
+        <nav class="section-tabs" aria-label="注册栏目">
+          <button type="button" :aria-pressed="mode === 'apply'" :disabled="busy" @click="changeMode('apply')"><IconUserPlus :size="18" :stroke-width="1.7" aria-hidden="true" />申请注册</button>
+          <button type="button" :aria-pressed="mode === 'lookup'" :disabled="busy" @click="changeMode('lookup')"><IconSearch :size="18" :stroke-width="1.7" aria-hidden="true" />查询／修改申请</button>
+        </nav>
         <div v-if="error" class="alert error" role="alert">{{ error }}</div><div v-if="notice" class="alert success" role="status">{{ notice }}</div>
         <template v-if="mode === 'apply'">
           <h2>申请队员账号</h2><p class="registration-description">{{ options?.message || '正在获取注册信息…' }}</p>
@@ -117,7 +123,7 @@ onMounted(loadOptions);
           <p v-if="application.status === 'PENDING'" class="registration-description">管理员正在核验资料。审核通过前，你可以在这里查询、补充资料。</p>
           <div v-if="application.reviewNote" class="registration-review-note"><strong>审核意见</strong><p>{{ application.reviewNote }}</p></div>
           <p v-if="application.mustChangePassword" class="registration-description">管理员已重置申请密码。可在修改申请时设置新密码；否则首次正式登录时必须改密。</p>
-          <dl v-if="!editing" class="registration-details"><div><dt>{{ application.status === 'APPROVED' ? '确认身份' : '申报身份' }}</dt><dd>{{ registrationMemberLabels[(application.approvedProfile ?? application).memberType] }}</dd></div><div><dt>组别</dt><dd>{{ (application.approvedProfile ?? application).dutyGroup ? registrationGroupLabels[(application.approvedProfile ?? application).dutyGroup!] : '不适用' }}</dd></div><div><dt>职务</dt><dd>{{ (application.approvedProfile ?? application).positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '普通队员' }}</dd></div><div v-if="application.approvedProfile?.squadronName"><dt>中队</dt><dd>{{ application.approvedProfile.squadronName }}</dd></div><div v-if="application.approvedProfile?.squadName"><dt>分队</dt><dd>{{ application.approvedProfile.squadName }}</dd></div><div v-if="application.approvedProfile?.captainSquadNames?.length"><dt>管理分队</dt><dd>{{ application.approvedProfile.captainSquadNames.join('、') }}</dd></div></dl>
+          <dl v-if="!editing" class="registration-details"><div><dt>{{ application.status === 'APPROVED' ? '确认身份' : '申报身份' }}</dt><dd>{{ registrationMemberLabels[(application.approvedProfile ?? application).memberType] }}</dd></div><div><dt>组别</dt><dd>{{ registrationDepartmentName((application.approvedProfile ?? application).primaryDepartmentId, (application.approvedProfile ?? application).dutyGroup) }}</dd></div><div><dt>职务</dt><dd>{{ (application.approvedProfile ?? application).positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '普通队员' }}</dd></div><div v-if="application.approvedProfile?.squadronName"><dt>中队</dt><dd>{{ application.approvedProfile.squadronName }}</dd></div><div v-if="application.approvedProfile?.squadName"><dt>分队</dt><dd>{{ application.approvedProfile.squadName }}</dd></div><div v-if="application.approvedProfile?.captainSquadNames?.length"><dt>管理分队</dt><dd>{{ application.approvedProfile.captainSquadNames.join('、') }}</dd></div></dl>
           <form v-if="editing" @submit.prevent="revise"><fieldset class="registration-form-body" :disabled="busy || !options?.accepting"><RegistrationProfileFields v-model="profile" :allowed-categories="options?.allowedCategories ?? []" /><div class="registration-passwords"><label class="field-label"><span>新密码（不修改可留空）</span><input v-model="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="72" /></label><label class="field-label"><span>确认新密码</span><input v-model="confirmNewPassword" type="password" autocomplete="new-password" maxlength="72" /></label></div><div class="registration-actions"><button class="secondary-button" type="button" @click="editing = false">取消修改</button><button class="primary-button" type="submit" :disabled="!canSubmitProfile">{{ busy ? '正在提交…' : '保存并提交审核' }}</button></div></fieldset></form>
           <div v-else class="registration-actions"><button class="secondary-button" type="button" :disabled="busy" @click="lookup">刷新进度</button><RouterLink v-if="application.status === 'APPROVED'" class="primary-button" to="/login">审核已通过，前往登录</RouterLink><button v-else class="primary-button" type="button" :disabled="busy || !options?.accepting" @click="edit">修改申请</button></div>
           <p v-if="!options?.accepting && application.status !== 'APPROVED'" class="registration-description">{{ options?.message }}</p>
@@ -138,7 +144,6 @@ onMounted(loadOptions);
 .registration-intro ol { padding: 22px 0 12px 24px; }.registration-intro li { padding: 0 0 28px 10px; color: var(--red-700); }.registration-intro li strong { color: var(--ink); display: block; margin-bottom: 8px; }.registration-intro li span { color: var(--muted); line-height: 1.7; font-size: 13px; }
 .registration-help { border-top: 1px solid var(--line); padding-top: 22px; }
 .registration-card { padding: clamp(20px, 3vw, 36px); min-width: 0; }.registration-card h2 { font-size: 23px; margin-bottom: 12px; }
-.registration-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 28px; }.registration-tabs button { border: 0; border-bottom: 3px solid transparent; padding: 0 0 14px; background: none; color: var(--muted); font-weight: 600; }.registration-tabs button.active { color: var(--red-700); border-color: var(--red-700); }
 .registration-description { color: var(--muted); font-size: 13px; line-height: 1.9; }.registration-semester { display: inline-block; padding: 8px 12px; background: var(--navy-100); border-radius: 7px; font-size: 12px; }
 .registration-form-body { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 20px; }.registration-form-body:disabled { opacity: .65; }.registration-form-body .field-label { margin: 0; }
 .registration-passwords { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }.registration-submit { width: 100%; min-height: 46px; }

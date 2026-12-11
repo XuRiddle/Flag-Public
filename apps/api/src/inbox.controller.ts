@@ -231,10 +231,8 @@ export class InboxController {
                   JOIN asset_categories category ON category.id = variant.category_id
                   WHERE item.request_id = request.id AND category.overview_group IS DISTINCT FROM '礼服'
                 ) AS "containsNonUniform",
-                EXISTS (
-                  SELECT 1 FROM asset_loan_request_approvers assigned
-                  WHERE assigned.request_id = request.id AND assigned.approver_id = $1
-                ) AS "isAssigned",
+                organization_position_allows($1,'asset.uniform.review',request.requester_id,request.semester_id) AS "canReview",
+                organization_position_allows($1,'asset.uniform.dispatch',request.requester_id,request.semester_id) AS "canDispatch",
                 COALESCE((
                   SELECT STRING_AGG(category.name || ' ' || CONCAT_WS(' · ', CASE variant.fit WHEN 'MEN' THEN '男款' WHEN 'WOMEN' THEN '女款' WHEN 'UNISEX' THEN '通用' ELSE NULL END, variant.label) || ' ×' || item.quantity, '、' ORDER BY category.name, variant.fit, variant.label)
                   FROM asset_loan_request_items item
@@ -245,13 +243,12 @@ export class InboxController {
          FROM asset_loan_requests request
          JOIN users requester ON requester.id = request.requester_id
          JOIN semesters semester ON semester.id = request.semester_id
-         WHERE (request.requester_id = $1 OR $2::boolean OR EXISTS (
-             SELECT 1 FROM asset_loan_request_approvers assigned_scope
-             WHERE assigned_scope.request_id = request.id AND assigned_scope.approver_id = $1
-           ))
-           AND ($3::boolean OR request.status IN ('PENDING', 'APPROVED')
-                OR request.updated_at >= $4::timestamptz)`,
-        [user.id, canReadTeam(user), includeHistory, weekStart],
+         WHERE (request.requester_id=$1
+           OR organization_position_allows($1,'asset.uniform.review',request.requester_id,request.semester_id)
+           OR organization_position_allows($1,'asset.uniform.dispatch',request.requester_id,request.semester_id))
+           AND ($2::boolean OR request.status IN ('PENDING', 'APPROVED')
+                OR request.updated_at >= $3::timestamptz)`,
+        [user.id, includeHistory, weekStart],
       ),
       this.db.query<any>(
         `SELECT loan.id, loan.borrower_id AS "borrowerId", loan.issued_by AS "issuedById",
@@ -384,16 +381,21 @@ export class InboxController {
                 request.status, request.note, request.review_note AS "reviewNote",
                 request.created_at AS "createdAt", request.updated_at AS "updatedAt",
                 request.reviewed_by AS "reviewedBy", request.completed_by AS "completedBy",
-                borrower.display_name AS "borrowerName",
-                loan.purpose
+                borrower.display_name AS "borrowerName",loan.purpose,
+                EXISTS(SELECT 1 FROM semesters term WHERE term.is_active
+                  AND organization_position_allows($1,'asset.uniform.review',request.requester_id,term.id)) AS "canReview",
+                EXISTS(SELECT 1 FROM semesters term WHERE term.is_active
+                  AND organization_position_allows($1,'asset.uniform.dispatch',request.requester_id,term.id)) AS "canReceive"
          FROM asset_loan_return_requests request
          JOIN asset_loans loan ON loan.id = request.loan_id
          JOIN users borrower ON borrower.id = request.requester_id
-         WHERE (request.requester_id = $1 OR $2::boolean)
-           AND ($3::boolean OR request.status IN ('PENDING', 'APPROVED')
-                OR request.updated_at >= $4::timestamptz)
+         WHERE (request.requester_id=$1 OR EXISTS(SELECT 1 FROM semesters term WHERE term.is_active AND (
+           organization_position_allows($1,'asset.uniform.review',request.requester_id,term.id)
+           OR organization_position_allows($1,'asset.uniform.dispatch',request.requester_id,term.id))))
+           AND ($2::boolean OR request.status IN ('PENDING', 'APPROVED')
+                OR request.updated_at >= $3::timestamptz)
          ORDER BY request.created_at DESC LIMIT 1000`,
-        [user.id, permissions.canReviewUniform, includeHistory, weekStart],
+        [user.id, includeHistory, weekStart],
       ),
       this.db.query<any>(
         `SELECT reminder.id, reminder.loan_id AS "loanId", reminder.created_at AS "createdAt",
@@ -488,10 +490,10 @@ export class InboxController {
       const own = row.requesterId === user.id;
       const canReview = row.status === 'PENDING' && (own
         ? canSelfProcessUniformRequest(user, row.containsNonUniform)
-        : canActOnUniformRequest(user, row.isAssigned, row.routingType, 'review'));
+        : Boolean(row.canReview));
       const canDispatch = row.status === 'APPROVED' && (own
         ? canSelfProcessUniformRequest(user, row.containsNonUniform)
-        : canActOnUniformRequest(user, row.isAssigned, row.routingType, 'dispatch'));
+        : Boolean(row.canDispatch));
       const canAct = canReview || canDispatch;
       const isCompleted = !['PENDING', 'APPROVED'].includes(row.status);
       items.push({
@@ -526,9 +528,8 @@ export class InboxController {
 
     for (const row of returnRequests.rows) {
       const own = row.requesterId === user.id;
-      const canReview = row.status === 'PENDING' && permissions.canReviewUniform
-        && (!own || user.role === 'admin');
-      const canReceive = row.status === 'APPROVED' && permissions.canDispatchUniform;
+      const canReview = row.status === 'PENDING' && row.canReview && (!own || user.role === 'admin');
+      const canReceive = row.status === 'APPROVED' && row.canReceive;
       const canAct = canReview || canReceive;
       const isCompleted = !['PENDING', 'APPROVED'].includes(row.status);
       items.push({

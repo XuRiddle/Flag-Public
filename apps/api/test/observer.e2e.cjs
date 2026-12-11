@@ -283,7 +283,7 @@ test('外观、已读、教程与资料只影响本人，首次改密可完成�
   const otherMode=(await request('/auth/me')).user.uiColorMode;
   for (const uiTheme of ['crimson-documentary','dawn-formation','minimal']) {
     await request('/auth/preferences','visitor001','PATCH',{uiTheme});
-    for (const uiColorMode of ['light','dark']) {
+    for (const uiColorMode of ['light','dark','auto','system']) {
       await request('/auth/preferences','visitor001','PATCH',{uiColorMode});
       const own=(await request('/auth/me','visitor001')).user;
       assert.equal(own.uiTheme,uiTheme);assert.equal(own.uiColorMode,uiColorMode);
@@ -292,7 +292,7 @@ test('外观、已读、教程与资料只影响本人，首次改密可完成�
   const unaffected=(await request('/auth/me')).user;
   assert.equal(unaffected.uiTheme,other);assert.equal(unaffected.uiColorMode,otherMode);
   await request('/auth/preferences','visitor001','PATCH',{uiTheme:'crimson-documentary'});
-  assert.equal((await request('/auth/me','visitor001')).user.uiColorMode,'dark');
+  assert.equal((await request('/auth/me','visitor001')).user.uiColorMode,'system');
   for (const body of [{},{uiColorMode:'unknown'},{uiTheme:null},{uiColorMode:null}]) {
     await request('/auth/preferences','visitor001','PATCH',body,400);
   }

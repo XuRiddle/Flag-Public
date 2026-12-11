@@ -1,13 +1,26 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
-import { api } from '../api';
+import { IconHierarchy3, IconSettings, IconUsers } from '@tabler/icons-vue';
+import { api, hasCapability, isObserver, refreshSession, session } from '../api';
+import { isSystemDeveloper } from '../view-access';
+import OrgSchemaManager from '../components/OrgSchemaManager.vue';
+import OrgMemberAppointments from '../components/OrgMemberAppointments.vue';
+import { createOrganizationRequests, organizationErrorMessage, type OrganizationCatalog } from '../organization-schema';
 import EmptyState from '../components/EmptyState.vue';
+import { installOrganizationDirectory } from '../organization-directory';
 import { memberLabels } from '../member-profile';
-import { presidiumPositions, registrationPositionLabels, type RegistrationPosition, type RegistrationDutyGroup } from '../registration';
+import { presidiumPositions, registrationPositionLabels, registrationDepartmentName, type RegistrationPosition, type RegistrationDutyGroup } from '../registration';
 import { organizationSummary, membersForSquadron, type OrganizationData, type OrganizationSquad } from '../organization-types';
 
 const data = ref<OrganizationData | null>(null);
+const catalog = ref<OrganizationCatalog | null>(null), catalogLoading = ref(false), catalogError = ref(''), notice = ref('');
+const tab = ref<'overview' | 'schema' | 'appointments'>('overview');
+const canDefine = computed(() => !isObserver.value && isSystemDeveloper(session.user));
+const canAppoint = computed(() => !isObserver.value && (canDefine.value || hasCapability('organization.structure.manage')));
+const canReadSquads = computed(() => hasCapability('organization.squad.read.managed') || hasCapability('organization.squad.join'));
+let catalogRequests: ReturnType<typeof createOrganizationRequests> | undefined;
+let catalogRequestVersion = 0;
 const squads = ref<OrganizationSquad[]>([]);
 const loading = ref(true);
 const error = ref('');
@@ -42,53 +55,72 @@ const positionName = (code: RegistrationPosition) => data.value?.positionOptions
 async function load() {
   const request = ++requestVersion;
   loading.value = true; error.value = '';
+  if (!hasCapability('organization.structure.read') && !hasCapability('organization.structure.manage') && !isObserver.value) {
+    data.value = null; squads.value = []; loading.value = false; return;
+  }
   try {
     const [organization, squadData] = await Promise.all([
       api<OrganizationData>('/organization'),
-      api<{ semester: OrganizationData['semester']; squads: OrganizationSquad[] }>('/squads'),
+      canReadSquads.value ? api<{ semester: OrganizationData['semester']; squads: OrganizationSquad[] }>('/squads') : Promise.resolve({ semester: null, squads: [] as OrganizationSquad[] }),
     ]);
     if (request !== requestVersion) return;
-    if (organization.semester?.id !== squadData.semester?.id) throw new Error('当前学期已变化，请重新加载队伍架构');
+    if (canReadSquads.value && organization.semester?.id !== squadData.semester?.id) throw new Error('当前学期已变化，请重新加载架构设置');
     data.value = organization; squads.value = squadData.squads;
   } catch (reason) {
-    if (request === requestVersion) error.value = reason instanceof Error ? reason.message : '队伍架构加载失败，请重试';
+    if (request === requestVersion) error.value = reason instanceof Error ? reason.message : '架构设置加载失败，请重试';
   } finally { if (request === requestVersion) loading.value = false; }
 }
-onMounted(load);
-onBeforeUnmount(() => { requestVersion++; });
+async function loadCatalog() {
+  const request = ++catalogRequestVersion;
+  catalogLoading.value = true; catalogError.value = '';
+  catalogRequests ??= createOrganizationRequests();
+  try { const next = await catalogRequests.catalog(); if (request === catalogRequestVersion) { catalog.value = next; installOrganizationDirectory(next); } }
+  catch (reason) { if (request === catalogRequestVersion) catalogError.value = organizationErrorMessage(reason, '组织目录读取失败。'); }
+  finally { if (request === catalogRequestVersion) catalogLoading.value = false; }
+}
+async function refreshAll() { await Promise.all([load(), loadCatalog()]); }
+function catalogUpdated(next: OrganizationCatalog) { catalog.value = next; installOrganizationDirectory(next); }
+async function catalogSaved(next: OrganizationCatalog) {
+  catalog.value = next; installOrganizationDirectory(next); notice.value = '部门与职务目录已保存。成员按最新职务权限执行。';
+  try { await refreshSession(); } catch { notice.value += ' 请刷新页面同步当前权限。'; }
+  await load();
+}
+onMounted(refreshAll);
+onBeforeUnmount(() => { requestVersion++; catalogRequestVersion++; catalogRequests?.dispose(); });
 </script>
 
 <template>
   <section class="page-heading-row">
-    <div><p class="eyebrow">全队概览</p><h2>队伍架构</h2><p>纵览当前学期的人员组成、主席团职务、职能组与中队分队结构。</p></div>
-    <div class="heading-actions"><button class="secondary-button" type="button" :disabled="loading" @click="load">{{ loading ? '加载中…' : '刷新看板' }}</button><RouterLink class="secondary-button" to="/squadrons">中队管理</RouterLink><RouterLink class="primary-button" to="/members">队员管理</RouterLink></div>
+    <div><p class="eyebrow">组织与任职</p><h2>架构设置</h2><p>按部门层级查看职务与人员，维护当前范围内的成员归属和兼任关系。</p></div>
+    <div class="heading-actions"><button class="secondary-button" type="button" :disabled="loading || catalogLoading" @click="refreshAll">{{ loading || catalogLoading ? '读取中…' : '重新读取' }}</button><RouterLink v-if="hasCapability('organization.squadron.manage')" class="secondary-button" to="/squadrons">中队管理</RouterLink><RouterLink v-if="hasCapability('member.manage')" class="primary-button" to="/members">队员管理</RouterLink></div>
   </section>
   <p v-if="error" class="alert error" role="alert">{{ error }}<button type="button" :disabled="loading" @click="load">重新加载</button></p>
   <div v-if="loading && !data" class="loading-panel">正在整理全队组成与管理结构…</div>
-  <template v-if="data">
+  <p v-if="catalogError" class="alert error" role="alert">{{ catalogError }}<button type="button" :disabled="catalogLoading" @click="loadCatalog">重新读取目录</button></p>
+  <p v-if="notice" class="alert success" role="status">{{ notice }}</p>
+  <nav v-if="catalog" class="section-tabs" aria-label="组织管理栏目">
+    <button type="button" :aria-pressed="tab === 'overview'" @click="tab = 'overview'"><IconHierarchy3 :size="18" :stroke-width="1.7" aria-hidden="true" />架构总览</button>
+    <button v-if="canDefine" type="button" :aria-pressed="tab === 'schema'" @click="tab = 'schema'"><IconSettings :size="18" :stroke-width="1.7" aria-hidden="true" />部门与职务设置</button>
+    <button v-if="canAppoint" type="button" :aria-pressed="tab === 'appointments'" @click="tab = 'appointments'"><IconUsers :size="18" :stroke-width="1.7" aria-hidden="true" />成员任职</button>
+  </nav>
+  <section v-if="catalog && !loading && !data && tab === 'overview'" class="panel dynamic-org-panel"><OrgSchemaManager :catalog="catalog" /></section>
+  <section v-if="catalog && tab === 'schema' && canDefine" class="panel dynamic-org-panel"><OrgSchemaManager :catalog="catalog" :members="data?.members" editable @saved="catalogSaved" @updated="catalogUpdated" /></section>
+  <section v-if="catalog && tab === 'appointments' && canAppoint" class="panel dynamic-org-panel"><OrgMemberAppointments :catalog="catalog" @catalog-updated="catalogUpdated" @changed="refreshAll" /></section>
+  <template v-if="data && tab === 'overview'">
     <section class="directory-stats organization-stats" data-tutorial="organization-overview">
       <article><span>当前学期</span><strong class="organization-semester-name">{{ data.semester?.name || '未启用' }}</strong><small>以当前学期有效组织关系为准</small></article>
-      <article><span>当前架构人数</span><strong>{{ summary.memberCount }}</strong><small>兼任多个职务只计一人</small></article>
+      <article><span>当前可见成员</span><strong>{{ summary.memberCount }}</strong><small>兼任多个职务只计一人</small></article>
       <article><span>现役中队</span><strong>{{ summary.activeSquadronCount }}</strong><small>按届别建立的中队档案</small></article>
       <article><span>现役分队</span><strong>{{ activeSquads.length }}</strong><small>当前学期使用中的训练分队</small></article>
     </section>
     <div v-if="!data.semester" class="form-note">当前没有启用的学期。中队档案仍保留；启用学期后显示本学期的队员、职务与分队。</div>
     <section class="panel composition-panel">
-      <div class="panel-heading"><div><p class="eyebrow">人员组成</p><h3>全队 {{ summary.memberCount }} 人</h3></div><span class="muted">已有兼任职务 {{ summary.appointedCount }} 人</span></div>
+      <div class="panel-heading"><div><p class="eyebrow">人员组成</p><h3>当前可见 {{ summary.memberCount }} 人</h3></div><span class="muted">已有兼任职务 {{ summary.appointedCount }} 人</span></div>
       <div class="composition-bar" role="img" :aria-label="identities.map((item) => item.name + ' ' + item.count + ' 人').join('，')"><span v-for="item in identities" :key="item.name" :style="{ width: summary.memberCount ? item.count / summary.memberCount * 100 + '%' : '0%', background: item.color }"></span></div>
       <div class="composition-legend"><span v-for="item in identities" :key="item.name"><i :style="{ background: item.color }"></i>{{ item.name }} <strong>{{ item.count }}</strong> 人</span></div>
-      <p v-if="summary.unassignedSquadronCount || summary.unassignedGroupCount" class="composition-unassigned">未分配中队 {{ summary.unassignedSquadronCount }} 人 · 未分组 {{ summary.unassignedGroupCount }} 人，可在队员管理中核对归属。</p>
+      <p v-if="summary.unassignedSquadronCount || summary.unassignedGroupCount" class="composition-unassigned">未分配中队 {{ summary.unassignedSquadronCount }} 人 · 未分配部门 {{ summary.unassignedGroupCount }} 人，可在队员管理中核对归属。</p>
     </section>
-    <section class="panel command-panel" data-tutorial="organization-command">
-      <div class="panel-heading"><div><p class="eyebrow">管理结构</p><h3>主席团</h3><p>显示当前学期已任命人员及兼任职务。</p></div></div>
-      <div class="presidium-grid"><article v-for="code in presidiumPositions" :key="code" class="command-card"><span>{{ positionName(code) }}</span><strong v-if="!holders(code).length" class="unfilled-position">暂未任命</strong><div v-else class="command-holders"><strong v-for="member in holders(code)" :key="member.id">{{ member.displayName }}</strong></div></article></div>
-      <p v-if="extraPresidium.length" class="composition-unassigned">其他主席团成员：{{ extraPresidium.map((member) => member.displayName).join('、') }}（尚未设置主席团职务）</p>
-      <div class="group-branches"><article v-for="group in dutyGroups" :key="group.code" class="duty-group-card">
-        <div class="group-title"><h4>{{ group.name }}</h4><span>{{ group.members.length }} 人</span></div>
-        <p class="group-position-holders">负责人：{{ group.members.filter((member) => member.positionCodes.some((code) => groupLeaderPositions[group.code]?.includes(code))).map((member) => member.displayName).join('、') || '暂未任命' }}</p>
-        <details v-if="group.members.length"><summary>查看组内成员</summary><ul class="board-member-list"><li v-for="member in group.members" :key="member.id"><strong>{{ member.displayName }}</strong><span>{{ member.squadronName || '未分配中队' }} · {{ memberLabels[member.memberType] }}</span></li></ul></details>
-      </article></div>
-    </section>
+    <section v-if="catalog" class="panel dynamic-org-panel" data-tutorial="organization-command"><OrgSchemaManager :catalog="catalog" :members="data.members" /></section>
     <section class="panel organization-cohorts" data-tutorial="organization-cohorts">
       <div class="panel-heading"><div><p class="eyebrow">中队与分队</p><h3>届别编制与训练分队</h3><p>中队按届别组织，职能组按职责划分；队员可同时属于中队与职能组。</p></div><RouterLink class="text-button" to="/squadrons">查看中队档案 →</RouterLink></div>
       <EmptyState v-if="!visibleSquadrons.length" title="暂无当前中队编制" description="可在中队管理中创建中队，并在队员管理中配置人员归属。" />
@@ -96,16 +128,16 @@ onBeforeUnmount(() => { requestVersion++; });
         <div class="cohort-heading"><span class="cohort-code">{{ squadron.code }}</span><div><h4>{{ squadron.name }}</h4><small>{{ squadron.entryYear }} 年入学届别<template v-if="squadron.status === 'ARCHIVED'"> · 已归档</template></small></div><strong>{{ roster(squadron.id).length }} 人</strong></div>
         <div class="cohort-composition"><span>预备役 {{ roster(squadron.id).filter((member) => member.memberType.startsWith('reserve')).length }}</span><span>正式役 {{ roster(squadron.id).filter((member) => member.memberType === 'formal').length }}</span><span>留队 {{ roster(squadron.id).filter((member) => member.memberType === 'retained').length }}</span></div>
         <div v-if="activeSquads.some((squad) => squad.traineeSquadronId === squadron.id)" class="cohort-squads"><div v-for="squad in activeSquads.filter((item) => item.traineeSquadronId === squadron.id)" :key="squad.id" class="cohort-squad"><div><strong>{{ squad.name }}</strong><span>{{ squad.memberCount }} 名队员</span></div><p>分队长：{{ squad.captains.map((captain) => captain.displayName).join('、') || '暂未任命' }}</p></div></div>
-        <p v-else class="muted cohort-no-squads">本学期未设置使用中的训练分队</p>
-        <details v-if="roster(squadron.id).length"><summary>查看中队成员</summary><ul class="board-member-list"><li v-for="member in roster(squadron.id)" :key="member.id"><strong>{{ member.displayName }}</strong><span>{{ member.orgUnit || '未分组' }}</span></li></ul></details>
+        <p v-else class="muted cohort-no-squads">当前范围没有可见训练分队</p>
+        <details v-if="roster(squadron.id).length"><summary>查看中队成员</summary><ul class="board-member-list"><li v-for="member in roster(squadron.id)" :key="member.id"><strong>{{ member.displayName }}</strong><span>{{ member.primaryDepartmentId ? registrationDepartmentName(member.primaryDepartmentId, member.dutyGroup) : member.orgUnit || '未分配部门' }}</span></li></ul></details>
       </article></div>
-      <div class="board-footnote"><span>训练分队按学期归属于目标中队，由已任命分队长带领。</span><RouterLink to="/squads">前往分队管理 →</RouterLink></div>
+      <div class="board-footnote"><span>训练分队按学期归属于目标中队，由已任命分队长带领。</span><RouterLink v-if="canReadSquads" to="/squads">前往分队管理 →</RouterLink></div>
     </section>
   </template>
 </template>
 
 <style scoped>
-.composition-panel, .command-panel, .organization-cohorts { margin-bottom: 18px; }
+.composition-panel, .dynamic-org-panel, .organization-cohorts { margin-bottom: 18px; }
 .composition-bar { display: flex; overflow: hidden; height: 12px; border-radius: 6px; background: var(--line); }
 .composition-legend { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; margin-top: 18px; color: var(--muted); font-size: 13px; }
 .composition-legend > span { display: inline-flex; align-items: center; gap: 6px; }

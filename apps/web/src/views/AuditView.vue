@@ -23,6 +23,7 @@ const limit = 50;
 const offset = ref(0);
 
 const actionLabels: Record<string, string> = {
+  'notification.image_settings.update': '调整邮件图片限制',
   'registration.submit': '提交注册申请', 'registration.resubmit': '修改并提交注册申请',
   'registration.approve': '批准注册并创建账号', 'registration.reject': '退回注册申请',
   'registration.reset': '重置申请密码', 'registration.settings': '调整注册设置',
@@ -32,9 +33,11 @@ const actionLabels: Record<string, string> = {
   'member.password_reset': '重置队员密码',
   'attendance.batch_save': '保存考勤', 'attendance.session.auto_close': '自动保存并关闭训练场次',
   'attendance.session.auto_finalize': '自动封账训练场次', 'attendance.session.create': '新建训练场次',
+  'attendance.automation.update': '调整考勤自动处理时间',
   'attendance.sessions.batch_create': '批量创建训练场次',
   'training.group.create': '创建备赛小组', 'training.group.update': '调整备赛小组',
-  'attendance.session.update': '修改训练场次', 'attendance.session.cancel': '取消训练场次',
+  'attendance.session.update': '修改训练场次', 'attendance.session.cancel': '取消考勤场次',
+  'attendance.session.delete': '彻底抹除考勤场次',
   'score_event.create': '新增计分',
   'asset.loan.create': '登记借出', 'asset.loan.return': '登记归还',
   'asset.loan.return_request.create': '提交归还申请', 'asset.loan.return_request.review': '审批归还申请', 'asset.loan.remind': '催促归还',
@@ -134,7 +137,7 @@ onMounted(() => load());
 
 <template>
   <section class="page-heading-row">
-    <div><p class="eyebrow">操作审计</p><h2>管理员审计日志</h2><p>查看关键操作的人员、时间、对象和摘要；日志只允许管理员访问。</p></div>
+    <div><p class="eyebrow">操作审计</p><h2>操作日志</h2><p>按业务模块查询操作人、时间、对象和详情。</p></div>
   </section>
   <div v-if="error" class="alert error">{{ error }}<button @click="error = ''">×</button></div>
   <section class="panel audit-panel">

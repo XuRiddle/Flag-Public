@@ -18,7 +18,8 @@ function fixture({mobile=false, saved='false', storageBlocked=false}={}) {
   const brand=control('brand'),trigger=control('trigger'),link=control('link'),logout=control('logout'),controls=[brand,link,logout];
   const context=vm.createContext({...Object.fromEntries([...source.matchAll(/\bIcon[A-Z]\w*/g)].map(([n])=>[n,{}])),
     computed:vue.computed,ref:vue.ref,watch:vue.watch,nextTick:vue.nextTick,onMounted:fn=>mounted.push(fn),onBeforeUnmount:fn=>unmounted.push(fn),
-    useRoute:()=>route,useRouter:()=>({push:()=>{}}),canViewTrainingSchedule:()=>false,isSystemDeveloper:()=>false,visitorPaths:new Set(),
+    useRoute:()=>route,useRouter:()=>({push:()=>{}}),canUseDeveloperCapability:()=>false,canViewTrainingSchedule:()=>false,isSystemDeveloper:()=>false,visitorPaths:new Set(),
+    teamManagementPath:'/team-management',accessibleTeamManagementPages:()=>[],attendanceWorkspaceCapabilities:[],
     appearance:{theme:'dawn-formation',colorMode:'light'},isObserver:vue.ref(false),appState:{},hasCapability:()=>true,logout:()=>{},
     session:{user:{role:'admin',displayName:'验收',memberType:'formal',capabilities:[]}},api:async endpoint=>endpoint==='/semesters/current'?{name:'测试学期'}:{unread:3},
     document,window:{matchMedia:()=>media,requestAnimationFrame:fn=>fn(),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}},
