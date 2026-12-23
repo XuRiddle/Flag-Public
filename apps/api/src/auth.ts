@@ -32,12 +32,13 @@ import {
   newPasswordPolicyError,
   nextFailedLoginState,
 } from './auth-security';
-import type { AuthenticatedRequest, AuthUser, MemberType, UiColorMode, UiTheme, UserRole } from './types';
+import type { AuthenticatedRequest, AuthUser, MemberType, UiColorMode, UiFontSize, UiTheme, UserRole } from './types';
 import { observerRequestAllowed } from './observer-policy';
 import { canUseDeveloperCapability, isSystemDeveloper } from './system-access';
 
 const UI_THEMES: UiTheme[] = ['crimson-documentary', 'dawn-formation', 'minimal'];
 const UI_COLOR_MODES: UiColorMode[] = ['light', 'dark', 'auto', 'system'];
+const UI_FONT_SIZES: UiFontSize[] = ['small', 'smaller', 'default', 'larger', 'large'];
 
 class LoginDto {
   @IsString()
@@ -66,9 +67,24 @@ export class UpdatePreferencesDto {
   @IsString()
   @IsIn(UI_COLOR_MODES)
   uiColorMode?: UiColorMode;
+
+  @IsOptional()
+  @IsString()
+  @IsIn(UI_FONT_SIZES)
+  uiFontSize?: UiFontSize;
 }
 
-interface UserRow {
+interface AppearanceRow {
+  ui_theme: UiTheme;
+  ui_color_mode: UiColorMode;
+  ui_font_size: UiFontSize;
+}
+
+function appearanceFor(row: AppearanceRow) {
+  return { uiTheme: row.ui_theme, uiColorMode: row.ui_color_mode, uiFontSize: row.ui_font_size };
+}
+
+interface UserRow extends AppearanceRow {
   id: string;
   username: string;
   password_hash: string;
@@ -83,8 +99,6 @@ interface UserRow {
   failed_login_attempts: number;
   last_failed_login_at: Date | null;
   locked_until: Date | null;
-  ui_theme: UiTheme;
-  ui_color_mode: UiColorMode;
   system_access_level: 'TEAM' | 'DEVELOPER';
 }
 
@@ -140,7 +154,7 @@ export class AppAuthGuard implements CanActivate {
     const result = await this.db.query<UserRow>(
       `SELECT id, username, password_hash, display_name, role, member_type,
               org_unit, is_active, must_change_password, auth_version,
-              failed_login_attempts, last_failed_login_at, locked_until, ui_theme, ui_color_mode, system_access_level,
+              failed_login_attempts, last_failed_login_at, locked_until, ui_theme, ui_color_mode, ui_font_size, system_access_level,
               (NOT account_permanent AND left_on < (NOW() AT TIME ZONE 'Asia/Shanghai')::date) AS account_expired
        FROM users WHERE id = $1`,
       [payload.sub],
@@ -178,8 +192,7 @@ export class AppAuthGuard implements CanActivate {
       capabilities,
       systemAccessLevel: row.system_access_level,
       mustChangePassword: row.must_change_password,
-      uiTheme: row.ui_theme,
-      uiColorMode: row.ui_color_mode,
+      ...appearanceFor(row),
     };
 
     const developerAccess = this.reflector.getAllAndOverride<true | DeveloperCapability>(
@@ -222,7 +235,7 @@ export class AuthService {
     const result = await this.db.query<UserRow>(
       `SELECT id, username, password_hash, display_name, role, member_type,
               org_unit, is_active, must_change_password, auth_version,
-              failed_login_attempts, last_failed_login_at, locked_until, ui_theme, ui_color_mode, system_access_level,
+              failed_login_attempts, last_failed_login_at, locked_until, ui_theme, ui_color_mode, ui_font_size, system_access_level,
               (NOT account_permanent AND left_on < (NOW() AT TIME ZONE 'Asia/Shanghai')::date) AS account_expired
        FROM users WHERE username = $1`,
       [dto.username.trim()],
@@ -259,8 +272,7 @@ export class AuthService {
       capabilities,
       systemAccessLevel: row.system_access_level,
       mustChangePassword: row.must_change_password,
-      uiTheme: row.ui_theme,
-      uiColorMode: row.ui_color_mode,
+      ...appearanceFor(row),
     };
     return {
       accessToken: await this.jwt.signAsync({ sub: row.id, role: user.role, ver: row.auth_version }),
@@ -304,24 +316,29 @@ export class AuthService {
   }
 
   async updatePreferences(user: AuthUser, dto: UpdatePreferencesDto) {
-    if (dto.uiTheme === undefined && dto.uiColorMode === undefined) throw new BadRequestException('请选择界面皮肤或日夜模式');
+    if (dto.uiTheme === undefined && dto.uiColorMode === undefined && dto.uiFontSize === undefined) {
+      throw new BadRequestException('请选择界面皮肤、日夜模式或字号');
+    }
     if (dto.uiTheme !== undefined && !UI_THEMES.includes(dto.uiTheme)) throw new BadRequestException('界面皮肤无效');
     if (dto.uiColorMode !== undefined && !UI_COLOR_MODES.includes(dto.uiColorMode)) throw new BadRequestException('日夜模式无效');
+    if (dto.uiFontSize !== undefined && !UI_FONT_SIZES.includes(dto.uiFontSize)) throw new BadRequestException('界面字号无效');
     const preferences = await this.db.transaction(async (client) => {
-      const result = await client.query<{ ui_theme: UiTheme; ui_color_mode: UiColorMode }>(
+      const result = await client.query<AppearanceRow>(
         `UPDATE users
-         SET ui_theme = COALESCE($1, ui_theme), ui_color_mode = COALESCE($2, ui_color_mode), updated_at = NOW()
-         WHERE id = $3
-         RETURNING ui_theme, ui_color_mode`,
-        [dto.uiTheme ?? null, dto.uiColorMode ?? null, user.id],
+         SET ui_theme = COALESCE($1, ui_theme), ui_color_mode = COALESCE($2, ui_color_mode),
+             ui_font_size = COALESCE($3, ui_font_size), updated_at = NOW()
+         WHERE id = $4
+         RETURNING ui_theme, ui_color_mode, ui_font_size`,
+        [dto.uiTheme ?? null, dto.uiColorMode ?? null, dto.uiFontSize ?? null, user.id],
       );
       if (!result.rows[0]) throw new UnauthorizedException('账号不可用');
+      const saved = appearanceFor(result.rows[0]);
       await client.query(
         `INSERT INTO audit_logs(actor_id, action, entity_type, entity_id, details)
          VALUES ($1, 'auth.ui_theme_update', 'user', $1, $2::jsonb)`,
-        [user.id, JSON.stringify({ uiTheme: result.rows[0].ui_theme, uiColorMode: result.rows[0].ui_color_mode })],
+        [user.id, JSON.stringify(saved)],
       );
-      return { uiTheme: result.rows[0].ui_theme, uiColorMode: result.rows[0].ui_color_mode };
+      return saved;
     });
     return { message: '外观偏好已保存', ...preferences };
   }

@@ -70,10 +70,7 @@ onMounted(load);
 <template>
   <section id="mail-image-settings" class="panel mail-image-settings" aria-labelledby="mail-image-settings-title">
     <div class="panel-heading">
-      <div>
-        <h3 id="mail-image-settings-title">邮件图片限制</h3>
-        <p class="muted">设置适用于全站新提交的邮件。</p>
-      </div>
+      <h3 id="mail-image-settings-title">图片大小上限</h3>
       <button class="text-button" type="button" :disabled="loading || saving" @click="load">重新读取</button>
     </div>
     <p v-if="error" class="alert error" role="alert">{{ error }}</p>
@@ -94,7 +91,7 @@ onMounted(load);
           </label>
         </div>
         <p id="mail-image-settings-hint" class="muted">
-          可填写 1 至 {{ settings.maxConfigurableMiB }} 的整数，单张上限须小于或等于每封总上限。发件和收件邮箱还可能限制整封邮件的大小。
+          填写 1 至 {{ settings.maxConfigurableMiB }} 的整数，单张上限不能超过每封总上限。保存后适用于全站新邮件，仍受收发邮箱大小限制。
         </p>
         <button v-if="!isObserver" class="primary-button" type="submit" :disabled="!changed">
           {{ saving ? '保存中…' : '保存邮件图片限制' }}
@@ -105,7 +102,7 @@ onMounted(load);
 </template>
 
 <style scoped>
-.mail-image-settings { margin-bottom: 24px; scroll-margin-top: 24px; }
-.panel-heading p { margin: 8px 0 0; font-size: 13px; }
+.mail-image-settings { scroll-margin-top: 20px; }
+.field-label { min-width: 0; }
 #mail-image-settings-hint { margin: 0 0 16px; font-size: 13px; line-height: 1.7; }
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import { formatChineseDate } from '../date-display';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
@@ -189,30 +190,29 @@ onMounted(() => void load());
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div><p class="eyebrow">批量操作</p><h2>批量工作台</h2><p>集中处理重复日常事务；每条业务仍独立执行权限、联动与审计校验。</p></div>
+  <PageHeading eyebrow="日常事务" title="批量工作台">
     <div class="heading-actions"><button v-if="canManageMembers" class="primary-button" type="button" :disabled="running" @click="openBatchRegistration">批量注册队员账号</button><button class="secondary-button" type="button" :disabled="loading || running" @click="load">刷新数据</button></div>
-  </section>
+  </PageHeading>
+  <nav class="section-tabs" aria-label="批量工作台栏目">
+    <button v-for="item in sections" :key="item.value" type="button" :aria-pressed="section === item.value" :disabled="running" @click="switchSection(item.value)">
+      <component :is="{ leaves: IconCalendarX, uniform: IconHandMove, returns: IconArrowBack, members: IconUsers }[item.value]" :size="18" :stroke-width="1.7" aria-hidden="true" />
+      <span>{{ item.label }}</span><b class="section-tab-count">{{ item.count }}</b>
+    </button>
+  </nav>
   <div v-if="error" class="alert error">{{ error }}<button type="button" @click="error = ''">×</button></div>
   <div v-if="notice" class="alert success">{{ notice }}<button type="button" @click="notice = ''">×</button></div>
 
   <section class="panel batch-workbench">
-    <nav class="section-tabs" aria-label="批量工作台栏目">
-      <button v-for="item in sections" :key="item.value" type="button" :aria-pressed="section === item.value" :disabled="running" @click="switchSection(item.value)">
-        <component :is="{ leaves: IconCalendarX, uniform: IconHandMove, returns: IconArrowBack, members: IconUsers }[item.value]" :size="18" :stroke-width="1.7" aria-hidden="true" />
-        <span>{{ item.label }}</span><b class="section-tab-count">{{ item.count }}</b>
-      </button>
-    </nav>
 
     <div class="batch-toolbar">
-      <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="search" :disabled="running" placeholder="搜索人员、账号或事由" /></label>
+      <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="search" aria-label="搜索批量事项" :disabled="running" placeholder="搜索人员、账号或事由" /></label>
       <button class="secondary-button compact" type="button" :disabled="loading || running || !currentRows.length" @click="toggleAll">{{ allSelected ? '取消全选' : '全选当前结果' }}</button>
       <span class="muted">已选择 {{ selectedCount }} 条</span>
     </div>
 
     <div v-if="loading" class="loading-panel compact">正在读取可批量处理的事项…</div>
     <EmptyState v-else-if="!sections.length" title="当前账号没有批量操作权限" description="普通队员仍可在消息中心查看本人事项。" />
-    <EmptyState v-else-if="!currentRows.length" title="当前没有可处理事项" description="调整搜索条件，或等待新的业务申请。" />
+    <EmptyState v-else-if="!currentRows.length" title="暂无待处理事项" />
 
     <div v-else class="batch-table-wrap">
       <table v-if="section === 'leaves'" class="data-table batch-table"><thead><tr><th>选择</th><th>队员</th><th>训练日期</th><th>类型</th><th>原因</th><th>审批路径</th></tr></thead><tbody><tr v-for="item in pendingLeaves" :key="item.id" :class="{ selected: selected.has(item.id) }" @click="toggle(item.id)"><td><input type="checkbox" :checked="selected.has(item.id)" :disabled="running" @click.stop="toggle(item.id)" /></td><td><strong>{{ item.displayName }}</strong><small>{{ displayAccountId(item.username) }}</small></td><td>{{ formatChineseDate(item.trainingDate) }}</td><td>{{ item.leaveType }}</td><td>{{ item.reason }}</td><td>{{ item.routingLabel }}</td></tr></tbody></table>
@@ -222,7 +222,7 @@ onMounted(() => void load());
     </div>
 
     <section v-if="selectedCount" class="batch-execution-card">
-      <div class="batch-execution-heading"><div><p class="eyebrow">执行预览</p><h3>准备处理 {{ selectedCount }} 条记录</h3></div><span>逐条执行 · 失败不中断 · 全程留痕</span></div>
+      <div class="batch-execution-heading"><div><h3>准备处理 {{ selectedCount }} 条记录</h3></div><span>单项失败时继续处理其余记录</span></div>
       <div v-if="section === 'leaves' || section === 'uniform'" class="batch-option-grid">
         <label class="field-label"><span>批量结论</span><select v-model="reviewForm.decision" :disabled="running"><option value="APPROVED">批准</option><option value="REJECTED">驳回</option></select></label>
         <label class="field-label"><span>{{ reviewForm.decision === 'REJECTED' ? '驳回原因（必填）' : '审批说明（选填）' }}</span><input v-model="reviewForm.note" :disabled="running" maxlength="500" placeholder="所有选中记录使用相同说明" /></label>
@@ -245,7 +245,7 @@ onMounted(() => void load());
     </section>
 
     <section v-if="results.length" class="batch-results">
-      <div><p class="eyebrow">执行结果</p><h3>执行结果</h3><span class="success-text">成功 {{ resultSummary.success }}</span><span class="error-text">失败 {{ resultSummary.failed }}</span></div>
+      <div><h3>执行结果</h3><span class="success-text">成功 {{ resultSummary.success }}</span><span class="error-text">失败 {{ resultSummary.failed }}</span></div>
       <ul><li v-for="item in results" :key="item.id" :class="item.success ? 'success' : 'failed'"><b>{{ item.success ? '成功' : '失败' }}</b><strong>{{ item.name }}</strong><span>{{ item.message }}</span></li></ul>
     </section>
   </section>

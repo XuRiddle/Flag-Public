@@ -22,7 +22,7 @@ const code = ts.transpileModule(ast.statements.filter((node) => !ts.isImportDecl
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function setup(api = async () => ({}), { route = { query: {} }, replace = () => {} } = {}) {
+function setup(api = async () => ({}), { route = { query: {} }, replace = () => {}, confirm } = {}) {
   const context = vm.createContext({
     ...attendanceNavigation,
     matchesMemberCategory: memberProfile.matchesMemberCategory,
@@ -30,15 +30,194 @@ function setup(api = async () => ({}), { route = { query: {} }, replace = () => 
     onMounted: () => {}, onBeforeUnmount: () => {},
     isObserver: vue.ref(false), hasCapability: () => true, useRoute: () => route, useRouter: () => ({ push: () => {}, replace }),
     displayAccountId: (value) => value, api, setTimeout, clearTimeout, setInterval, clearInterval,
-    Date, Math, Object, Error,
+    Date, Math, Object, Error, window: { confirm },
+    ApiError: class extends Error { constructor(message, status) { super(message); this.status = status; } },
   });
-  vm.runInContext(`${code}\nthis.subject = { members, memberSearch, memberStatusFilter, visibleMembers, leaveCount, exceptionCount, sessions, historySessions, cancelledSessions, filteredSessions, filteredHistorySessions, filteredCancelledSessions, filters, showHistory, historySessionId, loadSessions, selectedId, selected, toggleMemberStatusFilter, selectSession, saveAttendance, canEmailSelected, unsavedAttendanceStatus, trainingCategory, setAllPresent };`, context);
+  vm.runInContext(`${code}\nthis.subject = {
+    members, memberSearch, memberStatusFilter, visibleMembers, leaveCount, exceptionCount,
+    sessions, historySessions, cancelledSessions, filteredSessions, filteredArchiveSessions, filters,
+    archiveKind, archiveSessionId, openArchive, archiveLoading, loading, detailLoading, loadSessions,
+    selectedId, selected, toggleMemberStatusFilter, selectSession, saveAttendance, canEmailSelected,
+    unsavedAttendanceStatus, trainingCategory, setAllPresent, showClosed, nextSessionId, now, onlyClosed, confirmHideClosed,
+    refreshSessions, staleDraft, canEditAttendance
+  };`, context);
   return context.subject;
 }
 
 const person = (id, name, status, memberType = 'formal') => ({
   id, username: `2026000${id}`, displayName: name, memberType,
   attendanceStatus: status, savedStatus: status, notes: '', savedNotes: '', hasApprovedLeave: status === 'LEAVE_APPROVED',
+});
+
+test('训练和任务按北京时间正序展示，已关闭场次按需显示，下一场随时间和筛选更新', async () => {
+  for (const type of ['TRAINING', 'TASK']) {
+    const row = (id, scheduledAt, status = 'OPEN') => ({
+      id, sessionType: type, status, sessionDate: '2026-12-12', scheduledAt,
+      trainingPeriod: type === 'TASK' ? 'TASK' : 'WEEKDAY', taskSize: type === 'TASK' ? 'SMALL' : null,
+    });
+    const rows = [
+      row('unknown', null),
+      row('later', '2026-12-12T11:00:00Z', 'PLANNED'),
+      row('closed', '2026-12-12T17:30:00+08:00', 'CLOSED'),
+      row('past', '2026-12-12T08:00:00+08:00'),
+      row('next', '2026-12-12T18:00:00+08:00'),
+      row('cancelled', '2026-12-12T17:10:00+08:00', 'CANCELLED'),
+      { ...row('sealed', '2026-12-12T07:00:00+08:00', 'CLOSED'), finalizedAt: '2026-12-12T04:00:00Z' },
+    ];
+    const calls = [];
+    const state = setup(async (path) => {
+      calls.push(path);
+      if (path === '/attendance/sessions?sessionType=' + type) return rows;
+      return { session: rows.find(item => path.endsWith('/' + item.id)), members: [], options: [] };
+    }, { route: { meta: { attendanceType: type }, query: {} } });
+    const ids = () => Array.from(state.filteredSessions.value, item => item.id);
+    state.now.value = Date.parse('2026-12-12T17:00:00+08:00');
+    await state.loadSessions();
+    assert.deepEqual(ids(), ['past', 'next', 'later', 'unknown']);
+    assert.equal(state.nextSessionId.value, 'next');
+    state.showClosed.value = true;
+    await vue.nextTick();
+    assert.deepEqual(ids(), ['past', 'closed', 'next', 'later', 'unknown']);
+    assert.equal(state.nextSessionId.value, 'next');
+    assert.equal(calls.length, 2);
+    await state.selectSession('closed');
+    state.showClosed.value = false;
+    await vue.nextTick();
+    assert.equal(state.selectedId.value, 'past');
+    state.now.value = Date.parse('2026-12-12T18:01:00+08:00');
+    assert.equal(state.nextSessionId.value, 'later');
+    assert.equal(state.selectedId.value, 'past');
+    state.filters.startDate = '2026-12-13';
+    assert.equal(state.nextSessionId.value, undefined);
+    state.filters.startDate = '';
+    state.now.value = Date.parse('2026-12-12T20:00:00+08:00');
+    assert.equal(state.nextSessionId.value, 'unknown');
+    state.now.value = Date.parse('2026-12-13T00:00:00+08:00');
+    assert.equal(state.nextSessionId.value, undefined);
+  }
+});
+
+test('保存并关闭后自动收起，直接打开已关闭场次可继续复核，未保存备注可取消隐藏', async () => {
+  const session = { id: 'linked', status: 'OPEN', sessionType: 'TRAINING', semesterStatus: 'ACTIVE', revision: 1 };
+  const state = setup(async (path, options) => {
+    if (options?.method === 'PUT') {
+      assert.equal(JSON.parse(options.body).closeSession, true);
+      session.status = 'CLOSED';
+      return { message: '已关闭' };
+    }
+    if (path === '/attendance/sessions') return [{ ...session }];
+    return { session: { ...session }, members: [person(1, '甲', 'PRESENT')], options: [] };
+  }, { confirm: message => message.includes('保存所有队员') });
+  await state.loadSessions();
+  await state.saveAttendance(true);
+  assert.equal(state.showClosed.value, false);
+  assert.equal(state.onlyClosed.value, true);
+  assert.equal(state.selected.value, null);
+  await state.loadSessions(session.id);
+  assert.equal(state.showClosed.value, true);
+  assert.equal(state.selected.value.id, 'linked');
+  state.members.value[0].notes = '待核对';
+  let prevented = false;
+  state.confirmHideClosed({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+});
+
+for (const [type, label] of [['TRAINING', '训练'], ['TASK', '任务']]) {
+  test(`${label}静默更新两段时限，关闭后可复核，封账后移出列表`, async () => {
+    const first = { id: 'first', sessionDate: '2026-12-06', sessionType: type, status: 'OPEN', semesterStatus: 'ACTIVE', revision: 1 };
+    const second = { ...first, id: 'second', sessionDate: '2026-12-07' };
+    let rows = [first, second];
+    const details = [];
+    const state = setup(async (path) => {
+      if (path === '/attendance/sessions?sessionType=' + type) return rows.map(item => ({ ...item }));
+      const id = path.split('/').at(-1);
+      details.push(id);
+      return { session: { ...rows.find(row => row.id === id) }, members: [person(1, '甲', 'PRESENT')], options: [] };
+    }, { route: { meta: { attendanceType: type }, query: {} } });
+    await state.loadSessions();
+    first.automaticCloseAt = '2026-12-08T12:00:00+08:00';
+    first.automaticSealAt = '2026-12-11T12:00:00+08:00';
+    await state.refreshSessions();
+    assert.equal(state.selected.value.automaticCloseAt, first.automaticCloseAt);
+    assert.equal(state.selected.value.automaticSealAt, first.automaticSealAt);
+    assert.deepEqual(details, ['first']);
+    first.status = 'CLOSED';
+    first.revision++;
+    await state.refreshSessions();
+    assert.equal(state.selected.value.id, 'second');
+    state.showClosed.value = true;
+    second.status = 'CLOSED';
+    second.revision++;
+    second.automaticCloseAt = null;
+    second.automaticSealAt = '2026-12-12T12:00:00+08:00';
+    await state.refreshSessions();
+    assert.equal(state.selected.value.status, 'CLOSED');
+    assert.equal(state.selected.value.automaticCloseAt, null);
+    assert.equal(state.selected.value.automaticSealAt, second.automaticSealAt);
+    assert.equal(state.canEditAttendance.value, true);
+    rows = [];
+    await state.refreshSessions();
+    assert.equal(state.selected.value, null);
+    assert.equal(state.filteredSessions.value.length, 0);
+  });
+
+  test(`${label}等待刷新期间新增考勤草稿，服务端已关闭时保留原稿和旧版本号`, async () => {
+    let complete;
+    const session = { id: 'one', status: 'OPEN', semesterStatus: 'ACTIVE', sessionType: type, revision: 1 };
+    const state = setup(async path => {
+      if (path.endsWith('/one')) return { session, members: [person(1, '甲', 'PRESENT')], options: [] };
+      if (!complete) {
+        complete = true;
+        return [session];
+      }
+      return new Promise(resolve => { complete = resolve; });
+    }, { route: { meta: { attendanceType: type }, query: {} } });
+    await state.loadSessions();
+    const pending = state.refreshSessions();
+    state.members.value[0].notes = '核对中';
+    complete([{ ...session, status: 'CLOSED', revision: 2 }]);
+    await pending;
+    assert.equal(state.staleDraft.value, true);
+    assert.equal(state.selected.value.revision, 1);
+    assert.equal(state.members.value[0].notes, '核对中');
+    assert.equal(state.canEditAttendance.value, false);
+  });
+}
+
+test('任务关闭后可保存复核记录，自动封账时保留未保存的修改并阻止再次写入', async () => {
+  const task = { id: 'task', sessionType: 'TASK', status: 'CLOSED', semesterStatus: 'ACTIVE', revision: 5 };
+  let row = person(1, '甲', 'PRESENT');
+  let sealed = false;
+  let saves = 0;
+  const state = setup(async (path, options) => {
+    if (path === '/attendance/sessions?sessionType=TASK') return sealed ? [] : [{ ...task }];
+    if (path === '/attendance/sessions/task/records') {
+      const payload = JSON.parse(options.body);
+      assert.equal(payload.expectedRevision, 5);
+      assert.equal(payload.finalizeSession, false);
+      assert.deepEqual(payload.records, [{ userId: 1, status: 'TASK_LATE' }]);
+      task.revision++;
+      saves++;
+      row = person(1, '甲', 'TASK_LATE');
+      return { message: '已保存' };
+    }
+    assert.equal(path, '/attendance/sessions/task');
+    return { session: { ...task }, members: [row], options: [] };
+  }, { route: { meta: { attendanceType: 'TASK' }, query: {} } });
+  await state.loadSessions(task.id);
+  assert.equal(state.showClosed.value, true);
+  state.members.value[0].attendanceStatus = 'TASK_LATE';
+  await state.saveAttendance();
+  assert.equal(state.selected.value.revision, 6);
+  assert.equal(state.members.value[0].savedStatus, 'TASK_LATE');
+  state.members.value[0].notes = '待核实';
+  sealed = true;
+  await state.refreshSessions();
+  assert.equal(state.staleDraft.value, true);
+  assert.equal(state.members.value[0].notes, '待核实');
+  assert.equal(state.canEditAttendance.value, false);
+  await state.saveAttendance();
+  assert.equal(saves, 1);
 });
 
 test('训练按预备役和正式役分别统计，批量出勤只修改所选类别', () => {
@@ -89,9 +268,7 @@ test('保存一类训练只发该类别并保留其他类别草稿，封账使�
       session.revision++;
       return { message: '已保存' };
     }
-    if (endpoint === '/attendance/sessions') return [session];
-    if (endpoint === '/attendance/sessions/history' || endpoint === '/attendance/sessions/cancelled') return [];
-    if (endpoint === '/attendance/scheduling-context') return { semester: null };
+    if (endpoint === '/attendance/sessions?sessionType=TRAINING') return [session];
     return { session: { ...session }, members: rows.map((row) => ({ ...row })), options: [] };
   }, { route: { name: 'training-attendance', meta: { attendanceType: 'TRAINING' }, query: {} } });
 
@@ -120,12 +297,18 @@ test('已封账任务和训练均从当前列表移出，旧场次链接进入�
   const task = { id: 'task', sessionType: 'TASK', trainingPeriod: 'TASK', finalizedAt: '2026-10-17T00:00:00Z' };
   const automatic = { id: 'automatic', sessionType: 'TRAINING', trainingPeriod: 'WEEKDAY', finalizedAt: '2026-10-17T00:00:00Z' };
   const open = { id: 'open', sessionType: 'TASK', sessionDate: '2026-10-18', finalizedAt: null };
-  const state = setup(async (endpoint) => endpoint === '/attendance/sessions' ? [open, task, { ...automatic, finalizedAt: null }]
-    : endpoint === '/attendance/sessions/history' ? [task, automatic] : endpoint === '/attendance/sessions/cancelled' ? []
-      : endpoint === '/attendance/scheduling-context' ? { semester: null } : { session: open, members: [], options: [] });
+  const state = setup(async (endpoint) => {
+    if (endpoint === '/attendance/sessions') return [open, automatic];
+    if (endpoint === '/attendance/sessions/task/summary') return task;
+    if (endpoint === '/attendance/sessions/history') return [task, automatic];
+    assert.equal(endpoint, '/attendance/sessions/open');
+    return { session: open, members: [], options: [] };
+  });
   await state.loadSessions('task');
   assert.deepEqual(Array.from(state.sessions.value, (item) => item.id), ['open']);
-  assert.equal(state.historySessions.value.length, 2); assert.equal(state.showHistory.value, true); assert.equal(state.historySessionId.value, 'task');
+  assert.equal(state.historySessions.value.length, 2);
+  assert.equal(state.archiveKind.value, 'history');
+  assert.equal(state.archiveSessionId.value, 'task');
 });
 
 const mixedAttendance = {
@@ -141,11 +324,54 @@ const mixedAttendance = {
     { id: 'training-cancelled', sessionType: 'TRAINING', trainingPeriod: 'WEEKEND', sessionDate: '2026-11-15' },
     { id: 'task-cancelled', sessionType: 'TASK', trainingPeriod: 'TASK', sessionDate: '2026-11-16', taskSize: 'SMALL' },
   ],
-  '/attendance/scheduling-context': { semester: null, squadrons: [], groups: [] },
 };
-const readMixed = async (endpoint) => mixedAttendance[endpoint] ?? {
-  session: mixedAttendance['/attendance/sessions'].find((item) => endpoint.endsWith('/' + item.id)), members: [], options: [],
+const readMixed = async (endpoint) => {
+  const url = endpoint.split('?')[0];
+  if (mixedAttendance[url]) return mixedAttendance[url];
+  if (url.endsWith('/summary')) {
+    const id = url.split('/').at(-2);
+    return Object.values(mixedAttendance).flat().find((item) => item.id === id);
+  }
+  return { session: mixedAttendance['/attendance/sessions'].find((item) => url.endsWith('/' + item.id)), members: [], options: [] };
 };
+
+test('两个考勤页先显示当前场次，详情未返回时仍可单独打开封账历史', async () => {
+  for (const type of ['TRAINING', 'TASK']) {
+    const calls = [];
+    let startDetail, finishDetail, finishHistory;
+    const detailStarted = new Promise((resolve) => { startDetail = resolve; });
+    const current = mixedAttendance['/attendance/sessions'].find((item) => item.sessionType === type);
+    const listEndpoint = `/attendance/sessions?sessionType=${type}`;
+    const historyEndpoint = `/attendance/sessions/history?sessionType=${type}`;
+    const detailEndpoint = `/attendance/sessions/${current.id}`;
+    const state = setup(async (endpoint) => {
+      calls.push(endpoint);
+      if (endpoint === listEndpoint) return [current];
+      if (endpoint === historyEndpoint) return new Promise((resolve) => { finishHistory = resolve; });
+      assert.equal(endpoint, detailEndpoint);
+      return new Promise((resolve) => { finishDetail = resolve; startDetail(); });
+    }, { route: { meta: { attendanceType: type }, query: {} } });
+
+    const initialLoad = state.loadSessions();
+    await detailStarted;
+    assert.equal(state.loading.value, false);
+    assert.equal(state.detailLoading.value, true);
+    assert.equal(state.sessions.value[0].id, current.id);
+    assert.deepEqual(calls, [listEndpoint, detailEndpoint]);
+
+    const historyLoad = state.openArchive('history');
+    assert.deepEqual(calls, [listEndpoint, detailEndpoint, historyEndpoint]);
+    assert.equal(state.archiveLoading.value, true);
+    finishHistory(mixedAttendance['/attendance/sessions/history']);
+    await historyLoad;
+    assert.equal(state.archiveLoading.value, false);
+    assert.equal(state.historySessions.value.length, 1);
+    assert.equal(state.detailLoading.value, true);
+    finishDetail({ session: current, members: [], options: [] });
+    await initialLoad;
+    assert.equal(state.selected.value.id, current.id);
+  }
+});
 
 test('两个考勤页只保存各自类型的在办场次、封账历史与取消档案', async () => {
   for (const [type, prefix] of [['TRAINING', 'training'], ['TASK', 'task']]) {
@@ -153,15 +379,19 @@ test('两个考勤页只保存各自类型的在办场次、封账历史与取�
     await state.loadSessions();
     assert.equal(state.sessions.value.length, 1);
     assert.equal(state.selected.value.id, prefix + '-new');
+    await state.openArchive('history');
+    await state.openArchive('cancelled');
     assert.ok(state.historySessions.value.every((item) => item.id.startsWith(prefix + '-')));
     assert.ok(state.cancelledSessions.value.every((item) => item.id.startsWith(prefix + '-')));
     if (type === 'TASK') {
       state.filters.taskSize = 'UNSIZED';
       assert.equal(state.filteredSessions.value.length, 0);
-      assert.equal(state.filteredHistorySessions.value[0].id, 'task-legacy');
-      assert.equal(state.filteredCancelledSessions.value.length, 0);
+      assert.equal(state.filteredArchiveSessions.value.length, 0);
       state.filters.taskSize = 'SMALL';
-      assert.equal(state.filteredCancelledSessions.value[0].id, 'task-cancelled');
+      assert.equal(state.filteredArchiveSessions.value[0].id, 'task-cancelled');
+      await state.openArchive('history');
+      state.filters.taskSize = 'UNSIZED';
+      assert.equal(state.filteredArchiveSessions.value[0].id, 'task-legacy');
     }
     await vue.nextTick();
   }

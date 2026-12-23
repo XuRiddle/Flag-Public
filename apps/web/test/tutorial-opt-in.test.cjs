@@ -14,7 +14,7 @@ const script = ts.transpileModule(ast.statements.filter((node) => !ts.isImportDe
 
 async function flush() { await vue.nextTick(); await new Promise(setImmediate); }
 
-function fixture({ mustChangePassword = false, finished = false, navigationStep = false, deferPreparation = false, deferNavigation = false } = {}) {
+function fixture({ mustChangePassword = false, finished = false, navigationStep = false, deferPreparation = false, deferNavigation = false, tutorialSteps } = {}) {
   const modules = ['BASICS', 'SELF_SERVICE'].map((code) => ({ code, version: 1, title: code,
     status: finished ? 'COMPLETED' : null }));
   // Also cover an older API still requesting auto-start during a staged release.
@@ -30,7 +30,7 @@ function fixture({ mustChangePassword = false, finished = false, navigationStep 
     useRoute: () => route, useRouter: () => ({ push: async (next) => { routes.push(next); if (deferNavigation) await new Promise(resolve=>navigationWaits.push(resolve)); route.path = next; } }),
     onMounted: (callback) => mounted.push(callback), onBeforeUnmount: (callback) => unmounted.push(callback), defineExpose: () => {},
     defineEmits: () => (_event, visible) => navigationEvents.push(visible),
-    tutorialSteps: (codes) => codes.map((moduleCode, index) => ({ moduleCode, route: index ? '/account' : '/', selector: navigationStep && index ? '[data-tutorial="nav-inbox"]' : '.target', title: moduleCode })),
+    tutorialSteps: tutorialSteps ?? ((codes) => codes.map((moduleCode, index) => ({ moduleCode, route: index ? '/account' : '/', selector: navigationStep && index ? '[data-tutorial="nav-inbox"]' : '.target', title: moduleCode }))),
     api: async (endpoint, options) => { calls.push({ endpoint, options }); return endpoint === '/tutorial/context' ? response : { finished: 1 }; },
     document: { querySelectorAll: () => [target], documentElement: { classList: {
       add: (name) => rootClasses.add(name), remove: (name) => rootClasses.delete(name),
@@ -97,6 +97,26 @@ test('点击手动入口正常开始、下一步与完成，并且完成后不�
   assert.equal(state.active.value, false); assert.equal(state.rootClasses.has('tutorial-running'), false);
   assert.deepEqual(state.calls.filter((call) => call.endpoint === '/tutorial/complete')
     .map((call) => JSON.parse(call.options.body).moduleCodes), [['BASICS'], ['SELF_SERVICE']]);
+});
+
+test('基础教程回到用户手册高亮重播按钮，再次触发启动不会重置当前步骤', async (t) => {
+  const catalog = {};
+  const source = readFileSync(path.join(__dirname, '../src/tutorial-catalog.ts'), 'utf8');
+  vm.runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports: catalog });
+  const state = fixture({ tutorialSteps: catalog.tutorialSteps }); t.after(state.stop);
+  await state.startManual();
+  const replayIndex = state.steps.value.findIndex((step) => step.selector === '[data-tutorial="tutorial-restart"]');
+  assert.ok(replayIndex > 0);
+  for (let i = 0; i < replayIndex; i++) await state.advance();
+  assert.equal(state.routes.at(-1), '/manual');
+  const calls = state.calls.length;
+  await state.startManual();
+  assert.equal(state.calls.length, calls);
+  assert.equal(state.index.value, replayIndex);
+  await state.advance();
+  assert.equal(state.routes.at(-1), '/account');
 });
 
 test('已完成的账号仍可重播，跳过保存进度后再次点击入口从头开始', async (t) => {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import type { ChristmasDecorSettings } from '../christmas-decor';
 
-const props = defineProps<{ density: number; speed: number; lights: boolean }>();
+const props = defineProps<{ density: number; speed: number; lights: boolean; festival?: ChristmasDecorSettings['festival'] }>();
 const canvas = ref<HTMLCanvasElement | null>(null);
 const playing = ref(false);
 
@@ -10,7 +11,7 @@ type Particle = {
   y: number;
   depth: number;
   phase: number;
-  kind: 'snow' | 'star' | 'bauble';
+  kind: 'snow' | 'star' | 'bauble' | 'petal' | 'blossom' | 'glint';
   color: string;
 };
 
@@ -22,6 +23,7 @@ let width = 0;
 let height = 0;
 let frame: number | null = null;
 let lastPaint = 0;
+let springTime = 0;
 let hiddenByPage = false;
 let printing = false;
 
@@ -30,6 +32,16 @@ const cap = (value: number, min: number, max: number, fallback: number) =>
 
 function makeParticle(y: number): Particle {
   const select = Math.random();
+  if (props.festival === 'spring-festival') {
+    const kind = select < .69 ? 'petal' : select < .79 ? 'blossom' : 'glint';
+    const distance = .02 + Math.random() * (width < 620 ? .16 : .23);
+    const edge = Math.random() < .5 ? distance : 1 - distance;
+    const x = kind === 'petal' && Math.random() < .24 ? Math.random() : edge;
+    return {
+      x: x * width, y, depth: .25 + Math.random() * .75,
+      phase: Math.random() * Math.PI * 2, kind, color: Math.random() < .5 ? '#ed4b41' : '#ef8290',
+    };
+  }
   const kind = select < .78 ? 'snow' : select < .94 ? 'star' : 'bauble';
   const left = Math.random() < .5;
   // Stronger ornaments stay towards the sides, leaving the main reading area quiet.
@@ -81,14 +93,75 @@ function paintStar(ctx: CanvasRenderingContext2D, x: number, y: number, radius: 
   ctx.fill();
 }
 
+function paintSpring(ctx: CanvasRenderingContext2D, particle: Particle, dark: boolean) {
+  const { depth, phase, kind, y } = particle;
+  if (kind === 'glint' && !props.lights) return;
+  // Sway around a fixed anchor so long falls never carry clusters onto the text.
+  const angle = springTime * (.54 + depth * .32) + phase;
+  const x = particle.x + Math.sin(angle) * Math.min(width * .038, 12 + depth * 26);
+  const edge = Math.min(1, Math.abs(2 * x / width - 1));
+  const alpha = (.29 + depth * .48) * (.24 + .76 * edge);
+  if (kind === 'glint') {
+    ctx.globalAlpha = alpha * (.7 + .3 * Math.sin(angle * 2));
+    ctx.fillStyle = dark ? '#ffda80' : '#da8c14';
+    paintStar(ctx, x, y, 1.5 + depth * 3.1);
+    return;
+  }
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = alpha * (dark ? 1 : .88);
+  ctx.fillStyle = particle.color;
+  if (kind === 'blossom') {
+    const radius = 4 + depth * 5.5;
+    ctx.rotate(angle * .45);
+    ctx.scale(radius, radius);
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath();
+      ctx.ellipse(0, -.55, .39, .49, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.rotate(2 * Math.PI / 5);
+    }
+    ctx.fillStyle = '#ffd471';
+    ctx.beginPath();
+    ctx.arc(0, 0, .23, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    const radius = 2.4 + depth * 4.2;
+    ctx.rotate(phase + .92 * Math.sin(angle) + springTime * .28);
+    ctx.scale(radius * (.18 + .82 * Math.abs(Math.cos(angle * 1.35))), radius);
+    ctx.beginPath();
+    ctx.moveTo(-.17, 1);
+    ctx.bezierCurveTo(-1.6, -.53, -.25, -1.38, .45, -.92);
+    ctx.bezierCurveTo(1.14, -.46, .52, .55, -.17, 1);
+    ctx.fill();
+    ctx.fillStyle = '#ffd0ac';
+    ctx.globalAlpha *= .65;
+    ctx.beginPath();
+    ctx.moveTo(-.17, 1);
+    ctx.quadraticCurveTo(.38, .12, .45, -.92);
+    ctx.bezierCurveTo(1.14, -.46, .52, .55, -.17, 1);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function paint(delta: number, time: number) {
   const ctx = context;
   if (!ctx || !width || !height) return;
   ctx.clearRect(0, 0, width, height);
   const dark = document.documentElement.dataset.colorMode === 'dark';
   const pace = cap(props.speed, 20, 200, 70) / 100;
+  const spring = props.festival === 'spring-festival';
+  if (spring) springTime += delta * pace;
   for (const particle of particles) {
     const { depth, phase, kind } = particle;
+    if (spring) {
+      particle.y += delta * pace * (12 + depth * 32 + 6 * Math.cos(springTime + phase));
+      if (particle.y > height + 12) Object.assign(particle, makeParticle(-12));
+      paintSpring(ctx, particle, dark);
+      continue;
+    }
     particle.x += delta * pace * (4 + Math.sin(time * .44 + phase) * (9 + depth * 12));
     particle.y += delta * pace * (14 + depth * 42) * (kind === 'bauble' ? .65 : 1);
     if (particle.y > height + 10) Object.assign(particle, makeParticle(-10));
@@ -165,6 +238,11 @@ function onPageHide() { hiddenByPage = true; stop(); }
 function onPageShow() { hiddenByPage = false; sync(); }
 
 watch(() => props.density, syncDensity);
+watch(() => props.festival, () => {
+  particles.length = 0;
+  syncDensity();
+  if (playing.value) paint(0, performance.now() / 1000);
+});
 onMounted(() => {
   context = canvas.value?.getContext('2d');
   if (!context) return;
@@ -193,7 +271,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <canvas ref="canvas" class="christmas-decor-overlay" aria-hidden="true" :data-playing="playing" />
+  <canvas ref="canvas" class="christmas-decor-overlay" aria-hidden="true"
+    :data-festival="festival ?? 'christmas'" :data-playing="playing" />
 </template>
 
 <style scoped>

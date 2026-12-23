@@ -4,6 +4,7 @@ import type { CapabilityCode, EffectiveCapabilityOverride, OrganizationCapabilit
 export type UserRole = 'member' | 'leader' | 'admin' | 'observer';
 export type UiTheme = 'crimson-documentary' | 'dawn-formation' | 'minimal';
 export type UiColorMode = 'light' | 'dark' | 'auto' | 'system';
+export type UiFontSize = 'small' | 'smaller' | 'default' | 'larger' | 'large';
 export type MemberType =
   | 'reserve_first'
   | 'reserve_second'
@@ -29,6 +30,7 @@ export interface AuthUser {
   mustChangePassword?: boolean;
   uiTheme?: UiTheme;
   uiColorMode?: UiColorMode;
+  uiFontSize?: UiFontSize;
 }
 
 export interface AuthenticatedRequest extends Request {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import { formatChineseDate, formatChineseDateTime } from '../date-display';
 import { sessionTimeLabel } from '../training-schedule';
 import { isObserver } from '../api';
@@ -197,20 +198,19 @@ onBeforeUnmount(() => { disposed = true; routingRevision++; window.clearInterval
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div><p class="eyebrow">请假流程</p><h2>训练请假与审批</h2><p>常规训练与备赛训练分别申请。预备役无需先加入分队；未入分队的常规请假由刀手审批，备赛请假由主席团审批。</p></div>
-    <div class="page-heading-actions">
+  <PageHeading eyebrow="请假与审批" title="训练请假">
+    <div class="page-heading-actions leave-actions">
       <button class="secondary-button" type="button" @click="showLeaveHistory = true">请假历史 {{ historyRecords.length }}</button>
       <button v-if="!isObserver" class="primary-button" type="button" @click="openLeaveForm('REGULAR')">＋ 常规训练请假</button>
-      <button v-if="!isObserver" class="primary-button" type="button" @click="openLeaveForm('COMPETITION')">＋ 备赛训练请假</button>
+      <button v-if="!isObserver" class="secondary-button" type="button" @click="openLeaveForm('COMPETITION')">＋ 备赛训练请假</button>
     </div>
-  </section>
+  </PageHeading>
 
   <div v-if="notice" class="alert success">{{ notice }}<button @click="notice = ''">×</button></div>
   <div v-if="error" class="alert error">{{ error }}<button @click="error = ''">×</button></div>
 
   <section v-if="pending.length" class="panel approval-panel">
-    <div class="panel-heading"><div><p class="eyebrow">待审批</p><h3>等待我审批</h3></div><span class="count-badge">{{ pending.length }}</span></div>
+    <div class="panel-heading"><div><h3>待审批请假</h3></div><span class="count-badge">{{ pending.length }}</span></div>
     <div class="approval-list">
       <article v-for="record in pending" :key="record.id" class="approval-row">
         <div class="date-block" :title="formatChineseDate(record.trainingDate)"><strong>{{ dateOnly(record.trainingDate).slice(8) }}</strong><span>{{ dateOnly(record.trainingDate).slice(5, 7) }}月</span></div>
@@ -228,7 +228,7 @@ onBeforeUnmount(() => { disposed = true; routingRevision++; window.clearInterval
   </section>
 
   <section v-if="pendingCancellations.length" class="panel approval-panel cancellation-approval-panel">
-    <div class="panel-heading"><div><p class="eyebrow">销假审批</p><h3>等待我处理的撤销申请</h3></div><span class="count-badge">{{ pendingCancellations.length }}</span></div>
+    <div class="panel-heading"><div><h3>待审批销假</h3></div><span class="count-badge">{{ pendingCancellations.length }}</span></div>
     <div class="approval-list">
       <article v-for="record in pendingCancellations" :key="`cancel-${record.id}`" class="approval-row">
         <div class="date-block" :title="formatChineseDate(record.trainingDate)"><strong>{{ dateOnly(record.trainingDate).slice(8) }}</strong><span>{{ dateOnly(record.trainingDate).slice(5, 7) }}月</span></div>
@@ -246,9 +246,9 @@ onBeforeUnmount(() => { disposed = true; routingRevision++; window.clearInterval
   </section>
 
   <section class="panel records-panel">
-    <div class="panel-heading"><div><p class="eyebrow">当前记录</p><h3>{{ canManageLeaves ? '当前相关请假' : '我的当前请假' }}</h3><p>已批准记录会保留至训练日结束，次日自动归入请假历史。</p></div><span class="muted">共 {{ currentRecords.length }} 条</span></div>
+    <div class="panel-heading"><div><h3>{{ canManageLeaves ? '当前相关请假' : '我的当前请假' }}</h3></div><span class="muted">共 {{ currentRecords.length }} 条</span></div>
     <div v-if="loading" class="loading-panel compact">正在加载记录…</div>
-    <EmptyState v-else-if="!currentRecords.length" title="当前没有待处理或未结束的请假" description="已办妥和已结束的记录可以在右上角“请假历史”中查询。" />
+    <EmptyState v-else-if="!currentRecords.length" title="暂无进行中的请假" />
     <div v-else class="data-table-wrap">
       <table class="data-table">
         <thead><tr><th>训练日期</th><th v-if="canManageLeaves">队员</th><th>类型</th><th>原因</th><th>审批路由 / 审批人</th><th>状态</th><th>操作</th></tr></thead>
@@ -279,7 +279,7 @@ onBeforeUnmount(() => { disposed = true; routingRevision++; window.clearInterval
 
   <div v-if="showLeaveHistory" class="modal-backdrop" @click.self="showLeaveHistory = false">
     <section class="modal-card wide history-modal-card">
-      <div class="modal-heading"><div><p class="eyebrow">请假历史</p><h3>{{ canManageLeaves ? '相关队员历史记录' : '我的请假历史' }}</h3><p class="modal-subtitle">已驳回、已撤销以及训练日已经结束的请假统一保存在这里。</p></div><button type="button" @click="showLeaveHistory = false">×</button></div>
+      <div class="modal-heading"><div><h3>{{ canManageLeaves ? '相关队员历史记录' : '我的请假历史' }}</h3></div><button type="button" @click="showLeaveHistory = false">×</button></div>
       <EmptyState v-if="!historyRecords.length" title="暂无请假历史" description="请假办妥或训练日结束后会自动归档到这里。" />
       <div v-else class="history-entry-list">
         <article v-for="record in historyRecords" :key="`history-${record.id}`" class="history-entry-row">
@@ -292,26 +292,29 @@ onBeforeUnmount(() => { disposed = true; routingRevision++; window.clearInterval
   </div>
 
   <div v-if="showForm" class="modal-backdrop" @click.self="showForm = false">
-    <form class="modal-card" @submit.prevent="submit">
-      <div class="modal-heading"><div><p class="eyebrow">新请假单</p><h3>{{ leaveFlow === 'COMPETITION' ? '提交备赛训练请假' : '提交常规训练请假' }}</h3></div><button type="button" @click="showForm = false">×</button></div>
-      <p class="form-note">{{ leaveFlow === 'COMPETITION' ? '仅选择本人在参训名单中的备赛场次，由主席团级别账号审批，与是否加入分队无关。' : '常规训练按组织关系审批：预备役已入分队交由分队长，未入分队交由刀手。预备役暂缺审批人也可先提交。' }}</p>
-        <p v-if="formError" class="alert error" role="alert">{{ formError }}</p>
-      <label class="field-label"><span>选择训练场次</span><select v-model="form.trainingSessionId" :disabled="trainingLoading || saving" required><option disabled value="">{{ trainingLoading ? '正在读取训练…' : '请选择已发布的训练场次' }}</option><option v-for="training in trainingOptions" :key="training.id" :value="training.id">{{ formatChineseDate(training.sessionDate) }} · {{ trainingPeriodLabels[training.trainingPeriod] }} · {{ sessionTimeLabel(training) }} · {{ training.name }}{{ training.targetGroupName ? ` · ${training.targetGroupName}` : '' }}</option></select></label>
-      <p v-if="selectedTraining" class="form-note">{{ selectedTraining.targetGroupName ? `${selectedTraining.targetGroupName} · ` : '' }}{{ formatChineseDate(selectedTraining.sessionDate) }} · {{ trainingPeriodLabels[selectedTraining.trainingPeriod] }} · {{ sessionTimeLabel(selectedTraining) }} · {{ selectedTraining.location || '地点待定' }}</p>
-      <p v-else-if="!trainingLoading && !trainingOptions.length" class="form-note">暂无可申请的训练场次。这里只显示本人名单内已发布且未关闭、未封账、未取消的训练；已申请过且未撤销的场次不重复显示。</p>
-      <label class="field-label"><span>请假类型</span><select v-model="form.leaveType"><option value="PUBLIC">公假</option><option value="PRIVATE">私假</option><option value="SICK">病假</option><option value="PERSONAL">事假</option></select></label>
-      <label class="field-label"><span>请假原因</span><textarea v-model="form.reason" rows="5" minlength="4" maxlength="500" placeholder="请准确说明无法参训的原因" required></textarea></label>
-      <div v-if="routingContext?.available" class="form-note route-note">
-        <strong>审批路由：{{ routingContext.routingLabel }}</strong>
-        <span>{{ routingContext.eligibleApproverNames.length ? `本次审批人：${routingContext.eligibleApproverNames.join('、')}` : '当前暂无有效审批人，可先提交；审批人配置后自动进入其待办。' }}</span>
-        <span v-if="routingContext.isLegacyFallback">当前尚未完成组织关系配置，暂时使用旧版指定负责人。</span>
+    <form class="modal-card" role="dialog" aria-modal="true" aria-labelledby="leave-dialog-title" @submit.prevent="submit">
+      <div class="modal-heading"><div><h3 id="leave-dialog-title">{{ leaveFlow === 'COMPETITION' ? '提交备赛训练请假' : '提交常规训练请假' }}</h3></div><button type="button" aria-label="关闭请假申请" @click="showForm = false">×</button></div>
+      <p v-if="formError" class="alert error" role="alert">{{ formError }}</p>
+      <p v-if="trainingLoading" role="status" class="muted">正在读取可请假的训练…</p>
+      <EmptyState v-else-if="!trainingOptions.length && !formError" title="暂无可请假的场次" description="已申请或已关闭的训练不会重复显示。" />
+      <template v-if="!trainingLoading && trainingOptions.length">
+        <label class="field-label"><span>选择训练场次</span><select v-model="form.trainingSessionId" :disabled="saving" required><option disabled value="">请选择训练场次</option><option v-for="training in trainingOptions" :key="training.id" :value="training.id">{{ formatChineseDate(training.sessionDate) }} · {{ trainingPeriodLabels[training.trainingPeriod] }} · {{ sessionTimeLabel(training) }} · {{ training.name }}{{ training.targetGroupName ? ` · ${training.targetGroupName}` : '' }}</option></select></label>
+        <p v-if="selectedTraining" class="form-note">{{ selectedTraining.targetGroupName ? `${selectedTraining.targetGroupName} · ` : '' }}{{ formatChineseDate(selectedTraining.sessionDate) }} · {{ trainingPeriodLabels[selectedTraining.trainingPeriod] }} · {{ sessionTimeLabel(selectedTraining) }} · {{ selectedTraining.location || '地点待定' }}</p>
+        <label class="field-label"><span>请假类型</span><select v-model="form.leaveType"><option value="PUBLIC">公假</option><option value="PRIVATE">私假</option><option value="SICK">病假</option><option value="PERSONAL">事假</option></select></label>
+        <label class="field-label"><span>请假原因</span><textarea v-model="form.reason" rows="5" minlength="4" maxlength="500" placeholder="请准确说明无法参训的原因" required></textarea></label>
+        <div v-if="routingContext?.available" class="form-note route-note">
+          <strong>{{ routingContext.routingLabel }}</strong>
+          <span>{{ routingContext.eligibleApproverNames.length ? `本次审批人：${routingContext.eligibleApproverNames.join('、')}` : '当前暂无有效审批人，可先提交；审批人配置后自动进入其待办。' }}</span>
+          <span v-if="routingContext.isLegacyFallback">当前尚未完成组织关系配置，暂时使用旧版指定负责人。</span>
+        </div>
+        <p v-else-if="routingLoading" role="status" class="muted">正在读取审批人…</p>
+        <p v-else-if="routingContext?.blockingReason" class="form-note route-note unavailable">{{ routingContext.blockingReason }}</p>
+      </template>
+      <div class="modal-actions">
+        <button class="secondary-button" type="button" @click="showForm = false">{{ trainingOptions.length ? '取消' : '关闭' }}</button>
+        <button v-if="!trainingLoading && !trainingOptions.length" type="button" class="primary-button" @click="openLeaveForm(leaveFlow)">重新读取</button>
+        <button v-else class="primary-button" type="submit" :disabled="saving || trainingLoading || routingLoading || !selectedTraining || !routingContext?.available">{{ saving ? '提交中…' : '确认提交' }}</button>
       </div>
-      <div v-else class="form-note route-note unavailable">
-        <strong>暂时无法提交</strong>
-        <span>{{ routingLoading ? '正在读取本场审批关系，请稍候' : routingContext?.blockingReason || '请选择训练场次并核对审批关系' }}</span>
-      </div>
-        <div class="form-note">训练类型和日期以所选场次为准。训练开始后或日期已过仍可补交，补交与提前提交使用相同审批和计分规则；场次关闭、封账或取消后停止提交。获批后可在“志愿计分 → 我的考勤”查看对应记录。</div>
-      <div class="modal-actions"><button class="secondary-button" type="button" @click="showForm = false">取消</button><button class="primary-button" type="submit" :disabled="saving || trainingLoading || routingLoading || !selectedTraining || !routingContext?.available">{{ saving ? '提交中…' : '确认提交' }}</button></div>
     </form>
   </div>
 </template>

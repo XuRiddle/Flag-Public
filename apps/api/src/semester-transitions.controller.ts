@@ -30,32 +30,34 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import type { DatabaseError, PoolClient, QueryResult, QueryResultRow } from 'pg';
+import type { DatabaseError, QueryResult, QueryResultRow } from 'pg';
 import { AppAuthGuard, CurrentUser, Roles } from './auth';
 import { DatabaseService } from './database.service';
 import {
   DUTY_GROUPS,
   organizationUnitLabel,
-  PRESIDIUM_POSITIONS,
   type DutyGroup,
 } from './organization-policy';
 import {
+  nextSemesterSuggestion,
   transitionKind,
   transitionProfileError,
   transitionSummary,
 } from './semester-transition-policy';
 import type { AuthUser, MemberType, UserRole } from './types';
+import { copyApprovalRelations, eligibleRosterSql } from './semester-transition-roster';
 import { departmentIsUsable } from './organization-appointments.policy';
 import { loadOrganizationDepartments, legacyDepartmentGroup } from './organization-directory';
 
 const MEMBER_TYPES: MemberType[] = ['reserve_first', 'reserve_second', 'formal', 'retained', 'retired'];
-const USER_ROLES: UserRole[] = ['member', 'admin'];
+const USER_ROLES: UserRole[] = ['member', 'admin', 'leader'];
 
 class SemesterTransitionItemDto {
   @IsUUID() userId!: string;
   @IsIn(MEMBER_TYPES) targetMemberType!: MemberType;
   @IsIn(USER_ROLES) targetRole!: UserRole;
   @IsOptional() @IsIn(DUTY_GROUPS) targetDutyGroup?: DutyGroup | null;
+  @IsOptional() @IsUUID() targetDepartmentId?: string | null;
   @IsOptional() @IsString() @MaxLength(30) targetGradeLabel?: string | null;
   @IsArray() @ArrayUnique() @ArrayMaxSize(100)
   @IsString({ each: true }) @MaxLength(40, { each: true }) positionCodes!: string[];
@@ -98,6 +100,9 @@ interface SourceMemberRow {
   display_name: string;
   student_no: string | null;
   source_role: UserRole;
+  joined_on: string | null;
+  expires_on: string | null;
+  permanent_positions: string[];
   member_type: MemberType;
   grade_label: string | null;
   duty_group: DutyGroup | null;
@@ -115,6 +120,9 @@ interface NormalizedTransitionItem {
   userId: string;
   targetMemberType: MemberType;
   targetRole: UserRole;
+  targetDepartmentId?: string | null;
+  departmentIds: string[];
+  orgUnit: string | null;
   targetDutyGroup: DutyGroup | null;
   targetGradeLabel: string | null;
   positionCodes: string[];
@@ -147,9 +155,10 @@ export class SemesterTransitionsController {
               TO_CHAR(s.ends_on, 'YYYY-MM-DD') AS "endsOn",
               s.base_volunteer_hours::float8 AS "baseHours", s.status,
               s.is_active AS "isActive",
-              COUNT(sm.id) FILTER (WHERE sm.is_active = TRUE)::int AS "memberCount"
+              COUNT(sm.id) FILTER (WHERE ${eligibleRosterSql})::int AS "memberCount"
        FROM semesters s
        LEFT JOIN semester_memberships sm ON sm.semester_id = s.id
+       LEFT JOIN users u ON u.id=sm.user_id
        WHERE s.status <> 'DRAFT'
        GROUP BY s.id
        ORDER BY s.is_active DESC, s.starts_on DESC`,
@@ -158,18 +167,15 @@ export class SemesterTransitionsController {
     const source = semesters.rows.find((semester) => semester.id === selectedId);
     if (!source) throw new BadRequestException('没有可用于换届的来源学期');
     const members = await this.sourceMembers(this.db, source.id);
-    const suggestion = this.nextSemesterSuggestion(source.name, source.endsOn, source.baseHours);
+    const departments = await loadOrganizationDepartments(this.db);
+    const positions = await this.availablePositions(this.db);
+    const suggestion = nextSemesterSuggestion(source.name, source.endsOn, source.baseHours);
     return {
       sources: semesters.rows,
       source,
       suggestion,
-      positions: [
-        { code: 'SABER_BEARER', name: '刀手' },
-        { code: 'LOGISTICS_LEAD', name: '后勤组组长' },
-        { code: 'CAPTAIN', name: '大队长' },
-        { code: 'COACH', name: '教练员' },
-        {code:'SQUAD_CAPTAIN',name:'分队长'}, {code:'SECRETARY_GENERAL',name:'秘书长'}, {code:'POLITICAL_COMMISSAR',name:'政委'},
-      ],
+      departments: departments.filter(d => departmentIsUsable(departments, d.id)),
+      positions: positions.map(({ code, name, departmentId }) => ({ code, name, departmentId })),
       members: members.map((member) => ({
         id: member.id,
         username: member.username,
@@ -181,6 +187,7 @@ export class SemesterTransitionsController {
         dutyGroup: member.duty_group,
         orgUnit: member.org_unit,
         positionCodes: member.position_codes,
+        permanentPositions: member.permanent_positions,
         primaryDepartmentId: member.primary_department_id,
         departmentIds: member.department_ids,
         squadronName: member.squadron_name,
@@ -205,6 +212,8 @@ export class SemesterTransitionsController {
     try {
       return await this.db.transaction(async (client) => {
         await client.query('SELECT id FROM semesters WHERE id = $1 FOR UPDATE', [payload.sourceSemesterId]);
+        await client.query(`SELECT u.id FROM users u JOIN semester_memberships sm ON sm.user_id=u.id
+          WHERE sm.semester_id=$1 ORDER BY u.id FOR SHARE OF u, sm`, [payload.sourceSemesterId]);
         const preview = await this.buildPreview(client, payload);
         if (!preview.valid || !preview.previewToken) {
           throw new BadRequestException(preview.errors[0] ?? '换届预览校验未通过');
@@ -220,61 +229,31 @@ export class SemesterTransitionsController {
         );
         const targetSemesterId = inserted.rows[0].id;
         await this.policies.inherit(client, payload.sourceSemesterId, targetSemesterId, payload.targetBaseHours, actor.id);
-        const sourceMembers = await this.sourceMembers(client, payload.sourceSemesterId);
-        const sourceById = new Map(sourceMembers.map((member) => [member.id, member]));
-
-        const departments = await loadOrganizationDepartments(client);
-        for (const item of payload.items) {
-          const source = sourceById.get(item.userId)!;
-          const primary = this.targetDepartment(item, source, departments);
-          const dutyGroup = legacyDepartmentGroup(departments,primary?.id ?? null);
-          const orgUnit = primary?.name ?? organizationUnitLabel(item.targetMemberType,dutyGroup,source.org_unit);
-          await client.query(
-            `INSERT INTO semester_memberships(
-               semester_id, user_id, member_type, grade_label, org_unit,
-               is_active, duty_group, account_role
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-            [
-              targetSemesterId, item.userId, item.targetMemberType, item.targetGradeLabel,
-              orgUnit, item.isActive, dutyGroup, item.targetRole,
-            ],
-          );
-          if (item.isActive) {
-            const extraDepartments = (await client.query<{ department_id: string }>(
-              'SELECT department_id FROM organization_positions WHERE code=ANY($1::varchar[]) AND is_active', [item.positionCodes],
-            )).rows.map(row=>row.department_id);
-            const departmentIds = [...new Set([
-              ...(primary ? [primary.id] : []),
-              ...source.department_ids.filter(id => id !== source.primary_department_id && departmentIsUsable(departments,id)),
-              ...extraDepartments,
-            ])];
-            for (const departmentId of departmentIds) await client.query(
-              `INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary,assigned_by)
-               VALUES($1,$2,$3,$4,$5)`, [targetSemesterId,item.userId,departmentId,departmentId===primary?.id,actor.id],
-            );
-            for (const positionCode of item.positionCodes) {
-              await client.query(
-                `INSERT INTO member_position_assignments(
-                   semester_id, user_id, position_code, assigned_by
-                 ) VALUES ($1, $2, $3, $4)`,
-                [targetSemesterId, item.userId, positionCode, actor.id],
-              );
-            }
-          }
-        }
-
+        // Use the exact roster resolved and fingerprinted above. Each insert
+        // runs once even for a large semester with multiple roles per person.
+        const roster = JSON.stringify(payload.items);
         await client.query(
-          `INSERT INTO approval_relations(semester_id, member_id, approver_id)
-           SELECT $1, relation.member_id, relation.approver_id
-           FROM approval_relations relation
-           JOIN semester_memberships member
-             ON member.semester_id = $1 AND member.user_id = relation.member_id AND member.is_active = TRUE
-           JOIN semester_memberships approver
-             ON approver.semester_id = $1 AND approver.user_id = relation.approver_id AND approver.is_active = TRUE
-           WHERE relation.semester_id = $2
-           ON CONFLICT (semester_id, member_id) DO NOTHING`,
-          [targetSemesterId, payload.sourceSemesterId],
+          `INSERT INTO semester_memberships(semester_id,user_id,member_type,grade_label,org_unit,is_active,duty_group,account_role)
+           SELECT $1,"userId","targetMemberType","targetGradeLabel","orgUnit","isActive","targetDutyGroup","targetRole"
+           FROM jsonb_to_recordset($2::jsonb) AS m("userId" uuid,"targetMemberType" text,"targetGradeLabel" text,
+             "orgUnit" text,"isActive" boolean,"targetDutyGroup" text,"targetRole" text)`,
+          [targetSemesterId, roster],
         );
+        await client.query(
+          `INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary,assigned_by)
+           SELECT $1,m."userId",d.id,d.id=m."targetDepartmentId",$3
+           FROM jsonb_to_recordset($2::jsonb) AS m("userId" uuid,"targetDepartmentId" uuid,"departmentIds" uuid[])
+           CROSS JOIN LATERAL unnest(m."departmentIds") AS d(id)`,
+          [targetSemesterId, roster, actor.id],
+        );
+        await client.query(
+          `INSERT INTO member_position_assignments(semester_id,user_id,position_code,assigned_by)
+           SELECT $1,m."userId",p.code,$3
+           FROM jsonb_to_recordset($2::jsonb) AS m("userId" uuid,"positionCodes" text[])
+           CROSS JOIN LATERAL unnest(m."positionCodes") AS p(code)`,
+          [targetSemesterId, roster, actor.id],
+        );
+        await copyApprovalRelations(client, payload.sourceSemesterId, targetSemesterId);
 
         await client.query(
           `INSERT INTO audit_logs(actor_id, action, entity_type, entity_id, details)
@@ -316,6 +295,9 @@ export class SemesterTransitionsController {
         targetMemberType: item.targetMemberType,
         targetRole: item.targetRole,
         targetDutyGroup: item.targetDutyGroup ?? null,
+        targetDepartmentId: item.targetDepartmentId,
+        departmentIds: [],
+        orgUnit: null,
         targetGradeLabel: item.targetGradeLabel?.trim() || null,
         positionCodes: [...item.positionCodes].sort(),
         isActive: item.isActive,
@@ -325,6 +307,9 @@ export class SemesterTransitionsController {
 
   private targetDepartment(item: NormalizedTransitionItem, source: SourceMemberRow, departments: Awaited<ReturnType<typeof loadOrganizationDepartments>>) {
     if (!item.isActive) return undefined;
+    if (item.targetDepartmentId !== undefined) {
+      return departments.find(d => d.id === item.targetDepartmentId && departmentIsUsable(departments, d.id));
+    }
     const preserved = item.targetDutyGroup === source.duty_group && source.primary_department_id
       ? departments.find(department => department.id===source.primary_department_id && departmentIsUsable(departments,department.id))
       : undefined;
@@ -343,7 +328,7 @@ export class SemesterTransitionsController {
     );
     const sourceSemester = sourceResult.rows[0];
     if (!sourceSemester) {
-      return { valid: false, errors: ['来源学期不存在或仍处于待启用状态'], warnings: [], summary: null, changes: [], previewToken: null };
+      throw new BadRequestException('来源学期不存在或仍处于待启用状态');
     }
     const sourceMembers = await this.sourceMembers(runner, payload.sourceSemesterId);
     const sourceById = new Map(sourceMembers.map((member) => [member.id, member]));
@@ -351,19 +336,24 @@ export class SemesterTransitionsController {
     const warnings: string[] = [];
     const departments = await loadOrganizationDepartments(runner);
     const catalogRevision = (await runner.query<{revision:number}>('SELECT revision FROM organization_schema_state WHERE id=TRUE')).rows[0]?.revision;
-    const selectedCodes = [...new Set(payload.items.flatMap(item=>item.positionCodes))];
-    const activePositions = new Set((await runner.query<{code:string;department_id:string}>(
-      'SELECT code,department_id FROM organization_positions WHERE code=ANY($1::varchar[]) AND is_active', [selectedCodes],
-    )).rows.filter(position=>departmentIsUsable(departments,position.department_id)).map(position=>position.code));
-
+    const { version: policyVersion } = await this.policies.get(payload.sourceSemesterId, runner);
+    const positions = await this.availablePositions(runner);
+    const activePositions = new Map(positions.map(p => [p.code, p]));
+    if (payload.targetName.length < 4) errors.push('学期名称至少需要 4 个字符');
     if (payload.targetEndsOn < payload.targetStartsOn) errors.push('新学期结束日期不能早于开始日期');
-    if (payload.targetStartsOn <= sourceSemester.ends_on) errors.push('新学期开始日期必须晚于来源学期结束日期');
+    if (payload.targetStartsOn.slice(0, 10) <= sourceSemester.ends_on) errors.push('新学期开始日期必须晚于来源学期结束日期');
+    if (!sourceSemester.is_active) {
+      const current = await runner.query('SELECT 1 FROM semesters WHERE is_active AND ends_on >= $1::date', [payload.targetStartsOn]);
+      if (current.rowCount) errors.push('新学期开始日期必须晚于当前学期结束日期');
+      warnings.push('正在沿用历史学期的任职和计分规则，请核对人员、权限和训练默认安排');
+    }
     const duplicateName = await runner.query('SELECT 1 FROM semesters WHERE name = $1 LIMIT 1', [payload.targetName]);
     if (duplicateName.rows[0]) errors.push('已经存在同名学期');
 
     const ids = payload.items.map((item) => item.userId);
-    if (new Set(ids).size !== ids.length) errors.push('换届名单中存在重复队员');
-    const missing = sourceMembers.filter((member) => !ids.includes(member.id));
+    const idSet = new Set(ids);
+    if (idSet.size !== ids.length) errors.push('换届名单中存在重复队员');
+    const missing = sourceMembers.filter((member) => !idSet.has(member.id));
     const extra = payload.items.filter((item) => !sourceById.has(item.userId));
     if (missing.length) errors.push(`仍有 ${missing.length} 名在队人员未安排下一学期去向`);
     if (extra.length) errors.push(`换届名单包含 ${extra.length} 名不属于来源学期的人员`);
@@ -378,10 +368,20 @@ export class SemesterTransitionsController {
     for (const item of payload.items) {
       const source = sourceById.get(item.userId);
       if (!source) continue;
-      const entry=(await runner.query<{joined_on:string|null}>("SELECT TO_CHAR(joined_on,'YYYY-MM-DD') AS joined_on FROM users WHERE id=$1",[item.userId])).rows[0];
-      item.targetMemberType=reserveTypeForSemester(item.targetMemberType,entry?.joined_on,payload.targetStartsOn);
-      if (item.positionCodes.some(code=>!activePositions.has(code))) errors.push(`${source.display_name}：所选职务或部门已停用，请重新选择。`);
-      const primary = this.targetDepartment(item,source,departments);
+      item.targetMemberType = reserveTypeForSemester(item.targetMemberType, source.joined_on, payload.targetStartsOn);
+      if (item.isActive && item.targetRole !== source.source_role) errors.push(`${source.display_name}的账号级别已变化，请重新读取名单。账号级别由队员管理维护。`);
+      if (item.positionCodes.some(code => !activePositions.has(code))) errors.push(`${source.display_name}的所选职务或部门已停用，请重新选择。`);
+      if (item.positionCodes.some(code => source.permanent_positions.includes(code))) errors.push(`${source.display_name}已有相同的长期职务，无需重复任命。`);
+      const primary = this.targetDepartment(item, source, departments);
+      if (item.isActive && !primary) errors.push(`请为${source.display_name}选择有效的主部门`);
+      item.targetDutyGroup = legacyDepartmentGroup(departments, primary?.id ?? null);
+      item.targetDepartmentId = primary?.id ?? null;
+      item.orgUnit = primary?.name ?? organizationUnitLabel(item.targetMemberType, item.targetDutyGroup, source.org_unit);
+      item.departmentIds = primary ? [...new Set([
+        primary.id,
+        ...source.department_ids.filter(id => id !== source.primary_department_id && departmentIsUsable(departments, id)),
+        ...item.positionCodes.flatMap(code => activePositions.get(code)?.departmentId ?? []),
+      ])] : [];
       const profileError = transitionProfileError({
         memberType: item.targetMemberType,
         role: item.targetRole,
@@ -394,11 +394,15 @@ export class SemesterTransitionsController {
       const changedFields: string[] = [];
       if (source.member_type !== item.targetMemberType) changedFields.push('身份');
       if (source.source_role !== item.targetRole) changedFields.push('账号角色');
-      if (source.duty_group !== item.targetDutyGroup) changedFields.push('所属组别');
+      if (source.primary_department_id !== item.targetDepartmentId) changedFields.push('主部门');
       if ((source.grade_label ?? '') !== (item.targetGradeLabel ?? '')) changedFields.push('年级');
       if (JSON.stringify([...source.position_codes].sort()) !== JSON.stringify(item.positionCodes)) changedFields.push('岗位');
       if (!item.isActive) changedFields.push('账号停用');
       const memberWarnings: string[] = [];
+      if (item.isActive && source.expires_on && source.expires_on < payload.targetStartsOn) {
+        memberWarnings.push(`账号将于 ${source.expires_on} 到期，请在启用前核对有效期`);
+      }
+      if (!item.isActive && source.permanent_positions.length) memberWarnings.push('退队后长期职务暂停生效，重新启用账号前请复核任职');
       if (!item.isActive && source.open_loan_count) memberWarnings.push(`仍有 ${source.open_loan_count} 笔未归还物资`);
       if (!item.isActive && source.pending_leave_count) memberWarnings.push(`仍有 ${source.pending_leave_count} 条待审批请假`);
       if (!item.isActive && source.pending_asset_request_count) memberWarnings.push(`仍有 ${source.pending_asset_request_count} 条待处理借用申请`);
@@ -413,16 +417,20 @@ export class SemesterTransitionsController {
 
     const activeTargets = payload.items.filter((item) => item.isActive);
     if (!activeTargets.some((item) => item.targetRole === 'admin')) errors.push('下一学期至少需要保留一个启用的系统管理员账号');
-    if (!activeTargets.some((item) => item.positionCodes.some((code) => PRESIDIUM_POSITIONS.includes(code)))) {
-      warnings.push('下一学期尚未任命主席团职务；系统管理员仍可管理，但建议在启用前补齐指挥岗位');
+    const capabilities = new Set(activeTargets.flatMap(item =>
+      [...item.positionCodes, ...(sourceById.get(item.userId)?.permanent_positions ?? [])]
+        .flatMap(code => activePositions.get(code)?.capabilities ?? [])));
+    if (!capabilities.has('semester.manage')) {
+      warnings.push('当前安排未发现具备学期管理权限的职务，请核对长期和学期任职。启用时至少需要一位具有完整全队权限的管理员');
     }
-    if (activeTargets.some((item) => item.targetMemberType === 'formal')
-      && !activeTargets.some((item) => item.positionCodes.includes('SABER_BEARER') || item.positionCodes.some((code) => PRESIDIUM_POSITIONS.includes(code)))) {
-      warnings.push('下一学期没有刀手或指挥层，正式役请假将无人审批');
+    if (activeTargets.some(item => item.targetMemberType === 'formal') && !capabilities.has('leave.review.formal')) {
+      warnings.push('未发现配置正式役请假审批权限的任职，请核对审批范围');
     }
-    if (activeTargets.some((item) => item.targetDutyGroup === 'LOGISTICS')
-      && !activeTargets.some((item) => item.positionCodes.includes('LOGISTICS_LEAD'))) {
-      warnings.push('已安排后勤组队员，但尚未任命后勤组组长，礼服将无法登记出库');
+    if (activeTargets.some(item => item.targetDutyGroup === 'LOGISTICS') && !capabilities.has('asset.uniform.dispatch')) {
+      warnings.push('后勤组尚未安排具有礼服出库权限的职务');
+    }
+    if (activeTargets.some(item => item.targetMemberType.startsWith('reserve')) || capabilities.has('leave.review.squad')) {
+      warnings.push('分队按学期独立编组。启用后请到队伍管理分配队员和分队长，再核对分队考勤与请假审批范围');
     }
     if (sourceSemester.status !== 'CLOSED') {
       warnings.push(`来源学期当前为${sourceSemester.status === 'ACTIVE' ? '进行中' : '结算复核'}；本次只创建待启用档案，不会提前切换权限`);
@@ -443,19 +451,8 @@ export class SemesterTransitionsController {
         isActive: row.item.isActive,
       },
     })));
-    const sourceFingerprint = createHash('sha256').update(JSON.stringify(sourceMembers.map((member) => ({
-      id: member.id,
-      role: member.source_role,
-      memberType: member.member_type,
-      gradeLabel: member.grade_label,
-      dutyGroup: member.duty_group,
-      orgUnit: member.org_unit,
-      primaryDepartmentId: member.primary_department_id,
-      departmentIds: [...member.department_ids].sort(),
-      positionCodes: [...member.position_codes].sort(),
-    })))).digest('hex');
     const previewToken = errors.length ? null : createHash('sha256')
-      .update(JSON.stringify({ payload,sourceFingerprint,catalogRevision }))
+      .update(JSON.stringify({ payload, sourceSemester, sourceMembers, policyVersion, catalogRevision, warnings }))
       .digest('hex');
 
     return {
@@ -480,6 +477,7 @@ export class SemesterTransitionsController {
         sourceRole: row.source.source_role,
         targetRole: row.item.targetRole,
         targetDutyGroup: row.item.targetDutyGroup,
+        targetDepartmentId: row.item.targetDepartmentId,
         targetGradeLabel: row.item.targetGradeLabel,
         positionCodes: row.item.positionCodes,
         isActive: row.item.isActive,
@@ -493,18 +491,24 @@ export class SemesterTransitionsController {
   private async sourceMembers(runner: QueryRunner, semesterId: string) {
     const result = await runner.query<SourceMemberRow>(
       `SELECT u.id, u.username, u.display_name, u.student_no,
-              COALESCE(sm.account_role, u.role)::text AS source_role,
+              u.role AS source_role,TO_CHAR(u.joined_on,'YYYY-MM-DD') AS joined_on,
+              CASE WHEN NOT u.account_permanent THEN TO_CHAR(u.left_on,'YYYY-MM-DD') END AS expires_on,
               sm.member_type, sm.grade_label, sm.duty_group, sm.org_unit,
               (SELECT d.department_id FROM member_department_memberships d WHERE d.semester_id=sm.semester_id
                 AND d.user_id=sm.user_id AND d.ended_at IS NULL AND d.is_primary) AS primary_department_id,
               ARRAY(SELECT d.department_id FROM member_department_memberships d WHERE d.semester_id=sm.semester_id
                 AND d.user_id=sm.user_id AND d.ended_at IS NULL ORDER BY d.department_id) AS department_ids,
-              COALESCE((
-                SELECT JSONB_AGG(mpa.position_code ORDER BY mpa.position_code)
-                FROM member_position_assignments mpa
-                WHERE mpa.semester_id = sm.semester_id AND mpa.user_id = sm.user_id
-                  AND mpa.ended_at IS NULL
-              ), '[]'::jsonb) AS position_codes,
+              ARRAY(SELECT mpa.position_code FROM member_position_assignments mpa
+                JOIN organization_positions p ON p.code=mpa.position_code AND p.is_active
+                WHERE mpa.semester_id=sm.semester_id AND mpa.user_id=sm.user_id AND mpa.ended_at IS NULL
+                  AND mpa.started_at<=NOW() AND mpa.authority_confirmed AND organization_department_active(p.department_id)
+                  AND p.department_id=COALESCE(mpa.department_id,p.department_id)
+                  AND NOT EXISTS(SELECT 1 FROM member_position_assignments permanent
+                    WHERE permanent.user_id=mpa.user_id AND permanent.position_code=mpa.position_code
+                      AND permanent.semester_id IS NULL AND permanent.ended_at IS NULL)
+                ORDER BY mpa.position_code) AS position_codes,
+              ARRAY(SELECT position_code FROM effective_organization_position_assignments
+                WHERE user_id=u.id AND semester_id IS NULL AND authority_confirmed ORDER BY position_code) AS permanent_positions,
               squadron.name AS squadron_name,
               (SELECT COUNT(*)::int FROM asset_loans loan
                WHERE loan.borrower_id = u.id AND loan.status IN ('BORROWED', 'PARTIAL', 'OVERDUE')) AS open_loan_count,
@@ -518,7 +522,7 @@ export class SemesterTransitionsController {
        LEFT JOIN squadron_memberships squadron_member
          ON squadron_member.user_id = u.id AND squadron_member.ended_at IS NULL
        LEFT JOIN squadrons squadron ON squadron.id = squadron_member.squadron_id
-       WHERE sm.semester_id = $1 AND sm.is_active = TRUE AND sm.member_type <> 'retired'
+       WHERE sm.semester_id = $1 AND ${eligibleRosterSql}
        ORDER BY CASE sm.member_type
          WHEN 'retained' THEN 1 WHEN 'formal' THEN 2 WHEN 'reserve_second' THEN 3 ELSE 4 END,
          u.username`,
@@ -533,23 +537,13 @@ export class SemesterTransitionsController {
     }));
   }
 
-  private nextSemesterSuggestion(sourceName: string, sourceEndsOn: string, baseHours: number) {
-    const endYear = Number(sourceEndsOn.slice(0, 4));
-    if (sourceName.includes('秋季学期')) {
-      return {
-        name: sourceName.replace('秋季学期', '春季学期'),
-        startsOn: `${endYear}-02-20`,
-        endsOn: `${endYear}-07-15`,
-        baseHours,
-      };
-    }
-    const match = sourceName.match(/(\d{4})\s*[—-]\s*(\d{4})学年/);
-    const startYear = match ? Number(match[2]) : endYear;
-    return {
-      name: `${startYear}—${startYear + 1}学年秋季学期`,
-      startsOn: `${startYear}-08-20`,
-      endsOn: `${startYear + 1}-01-20`,
-      baseHours,
-    };
+  private async availablePositions(runner: QueryRunner) {
+    return (await runner.query<{ code: string; name: string; departmentId: string; capabilities: string[] }>(
+      `SELECT p.code, p.name, p.department_id AS "departmentId",
+          ARRAY(SELECT g.capability_code FROM organization_position_grants g WHERE g.position_code=p.code) AS capabilities
+       FROM organization_positions p
+       WHERE p.is_active AND organization_department_active(p.department_id)
+       ORDER BY p.sort_order, p.code`,
+    )).rows;
   }
 }

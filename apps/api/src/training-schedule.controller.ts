@@ -34,7 +34,7 @@ export class TrainingScheduleController {
     ) SELECT ts.id,ts.name,ts.session_type AS "sessionType",
       TO_CHAR(ts.session_date,'YYYY-MM-DD') AS "sessionDate",ts.scheduled_at AS "scheduledAt", ts.ends_at AS "endsAt",
       ts.training_period AS "trainingPeriod",ts.task_size AS "taskSize",ts.location,ts.status,
-      ts.target_squadron_id AS "targetSquadronId",sq.name AS "targetSquadronName",
+      ts.target_squadron_id AS "targetSquadronId",sq.name AS "targetSquadronName",ts.target_member_category AS "targetMemberCategory",
       ts.target_group_id AS "targetGroupId",ts.target_group_name AS "targetGroupName",
       s.status AS "semesterStatus",creator.display_name AS "createdByName",
       COALESCE(schedule_roster.participant_count,0) AS "participantCount",

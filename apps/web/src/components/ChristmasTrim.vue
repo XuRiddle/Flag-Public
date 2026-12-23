@@ -1,23 +1,33 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import headerArt from '../assets/christmas-decor/header.webp';
-import footerArt from '../assets/christmas-decor/footer.webp';
+import { christmasDecor } from '../christmas-decor';
+import { festivalArt } from '../festival-art';
 
 const props = defineProps<{ edge: 'header' | 'footer'; scale: number; lights: boolean }>();
-const art = computed(() => props.edge === 'header' ? headerArt : footerArt);
+const spring = computed(() => christmasDecor.value.festival === 'spring-festival');
+const art = computed(() => festivalArt[christmasDecor.value.festival ?? 'christmas'][props.edge]);
 const size = computed(() => Math.min(130, Math.max(70, Number.isFinite(props.scale) ? props.scale : 100)) / 100);
 const bulbs = ['#ffd493', '#ef6d64', '#96d0b1', '#ffdf96', '#ffd493', '#96d0b1', '#f18169'];
+// Percentage coordinates of the five lanterns and the gold details in the lion scene.
+const highlights = {
+  header: [[17.9, 56], [31.3, 59], [50.1, 66], [68.7, 59], [82, 56]],
+  footer: [[6.7, 76], [29.7, 92], [44.5, 91], [68.4, 92], [88.7, 62]],
+};
 </script>
 
 <template>
-  <div class="christmas-trim" :class="[`christmas-trim--${edge}`, { 'christmas-trim--lit': lights }]"
+  <div class="christmas-trim" :class="[`christmas-trim--${edge}`, { 'christmas-trim--lit': lights, 'spring-trim': spring }]"
     :style="{ '--trim-scale': size }" aria-hidden="true">
-    <div class="christmas-trim__scene" :style="edge === 'footer' ? { '--footer-art': `url(${footerArt})` } : undefined">
+    <div class="christmas-trim__scene" :style="edge === 'footer' && !spring ? { '--footer-art': `url(${art})` } : undefined">
       <img class="christmas-trim__art" :src="art" alt="" decoding="async" :loading="edge === 'footer' ? 'lazy' : 'eager'" />
-      <div v-if="lights" class="christmas-trim__strand christmas-trim__strand--start">
+      <template v-if="lights && spring">
+        <i v-for="([x, y], index) in highlights[edge]" :key="index" class="spring-glow"
+          :style="{ left: x + '%', top: y + '%', animationDelay: -index * 1.17 + 's' }" />
+      </template>
+      <div v-if="lights && !spring" class="christmas-trim__strand christmas-trim__strand--start">
         <i v-for="(color, index) in bulbs" :key="index" :style="{ '--bulb-color': color, '--bulb-delay': `${-index * 0.53}s` }" />
       </div>
-      <div v-if="lights" class="christmas-trim__strand christmas-trim__strand--end">
+      <div v-if="lights && !spring" class="christmas-trim__strand christmas-trim__strand--end">
         <i v-for="(color, index) in bulbs" :key="index" :style="{ '--bulb-color': color, '--bulb-delay': `${-(index + 2) * 0.53}s` }" />
       </div>
     </div>
@@ -48,6 +58,25 @@ const bulbs = ['#ffd493', '#ef6d64', '#96d0b1', '#ffdf96', '#ffd493', '#96d0b1',
 .christmas-trim--footer .christmas-trim__scene {
   aspect-ratio: 1600 / 329;
 }
+.spring-trim.christmas-trim--header .christmas-trim__scene {
+  inline-size: min(100%, calc(342px * var(--trim-scale)), 408px);
+  aspect-ratio: 1600 / 278;
+}
+.spring-trim.christmas-trim--footer,
+.spring-trim.christmas-trim--footer .christmas-trim__scene { aspect-ratio: 1600 / 363; }
+.spring-glow {
+  position: absolute;
+  width: 12%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, #fffbd3 0%, #ffcf57ad 24%, #ff9a292b 52%, transparent 70%);
+  opacity: .5;
+}
+.christmas-trim--footer .spring-glow { width: 4%; }
+@media (prefers-reduced-motion: no-preference) {
+  .spring-glow { animation: lantern-light 3.4s ease-in-out infinite alternate; }
+}
+@keyframes lantern-light { from { opacity: .14; } to { opacity: .78; } }
 .christmas-trim img.christmas-trim__art {
   display: block;
   height: 100%;
@@ -82,21 +111,21 @@ const bulbs = ['#ffd493', '#ef6d64', '#96d0b1', '#ffdf96', '#ffd493', '#96d0b1',
   .christmas-trim__strand i:nth-child(2n) { display: none; }
 }
 @media screen and (max-width: 620px) {
-  .christmas-trim--footer {
+  .christmas-trim--footer:not(.spring-trim) {
     align-self: stretch;
     min-block-size: 104px;
     aspect-ratio: auto;
   }
-  .christmas-trim--footer .christmas-trim__scene { block-size: 100%; aspect-ratio: auto; }
-  .christmas-trim--footer .christmas-trim__art {
+  .christmas-trim--footer:not(.spring-trim) .christmas-trim__scene { block-size: 100%; aspect-ratio: auto; }
+  .christmas-trim--footer:not(.spring-trim) .christmas-trim__art {
     position: absolute;
     inset-block-end: 0;
     height: auto;
     clip-path: inset(70% 0 0);
     mask-image: linear-gradient(to right, transparent 20%, #000 26%, #000 74%, transparent 80%);
   }
-  .christmas-trim--footer .christmas-trim__scene::before,
-  .christmas-trim--footer .christmas-trim__scene::after {
+  .christmas-trim--footer:not(.spring-trim) .christmas-trim__scene::before,
+  .christmas-trim--footer:not(.spring-trim) .christmas-trim__scene::after {
     content: '';
     position: absolute;
     inset-block-end: 0;

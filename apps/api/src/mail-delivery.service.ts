@@ -10,7 +10,7 @@ import { personalAttendancePath } from './scoring-access';
 
 interface QueuedMail {
   notificationId: string; userId: string; email: string; title: string; body: string;
-  dueAt: string | null; senderId: string; senderName: string; semesterId: string;
+  dueAt: string | null; scheduledAt: string | null; senderId: string; senderName: string; semesterId: string;
   sourceType: ReminderSource | null; sourceId: string | null; attempts: number;
   sessionReminderKey: string | null;
   recipientPath?: string;
@@ -88,15 +88,17 @@ export class MailDeliveryService implements OnApplicationBootstrap, OnModuleDest
       if (paused.rowCount) return null;
       const mail = (await db.query<QueuedMail>(
         `SELECT r.notification_id AS "notificationId",r.user_id AS "userId",r.email_address AS email,r.attempts,
-          n.title,n.body,n.due_at AS "dueAt",n.sender_id AS "senderId",
+          n.title,n.body,n.due_at AS "dueAt",n.scheduled_at AS "scheduledAt",n.sender_id AS "senderId",
           n.semester_id AS "semesterId",n.source_type AS "sourceType",n.source_id AS "sourceId",u.display_name AS "senderName",
           n.session_reminder_key AS "sessionReminderKey"
          FROM team_notification_recipients r JOIN team_notifications n ON n.id=r.notification_id JOIN users u ON u.id=n.sender_id
-         WHERE r.email_status='QUEUED' AND r.next_attempt_at<=NOW()
+         WHERE r.email_status='QUEUED' AND r.next_attempt_at<=NOW() AND n.cancelled_at IS NULL
+           AND (n.scheduled_at IS NULL OR n.scheduled_at<=NOW())
          ORDER BY r.next_attempt_at,r.notification_id,r.user_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,
       )).rows[0];
       if (!mail) return null;
       let reason: string | null = null;
+      let sessionContent: { title: string; body: string } | undefined;
       const semester = (await db.query("SELECT id FROM semesters WHERE id=$1 AND is_active=TRUE AND status IN ('ACTIVE','REVIEW')", [mail.semesterId])).rows[0];
       const actor = await freshNotificationActor(db, this.auth, mail.senderId);
       const members = semester ? await activeNotificationMembers(db, mail.semesterId) : [];
@@ -110,6 +112,7 @@ export class MailDeliveryService implements OnApplicationBootstrap, OnModuleDest
           const resolved = await resolveReminder(db, this.auth, actor, mail.semesterId, members, mail.sourceType, mail.sourceId!);
           if (!resolved.targets.some((m) => m.id === mail.userId)) reason = mail.sourceType === 'SESSION' ? 'PARTICIPATION_EXEMPT' : 'ROUTING_CHANGED';
           else if (mail.sourceType === 'SESSION') {
+            sessionContent = { title: resolved.title, body: resolved.body };
             const changed = mail.sessionReminderKey
               ? sessionReminderKey(resolved.title, resolved.body) !== mail.sessionReminderKey
               : resolved.title !== mail.title || resolved.body !== mail.body;
@@ -123,6 +126,20 @@ export class MailDeliveryService implements OnApplicationBootstrap, OnModuleDest
           else throw error;
         }
       } else if (!(await notificationScope(db, actor, mail.semesterId, members)).some((m) => m.id === mail.userId)) reason = 'SCOPE_CHANGED';
+      if (!reason && mail.sourceType) {
+        // A queued reminder may be delayed by mail quotas. Check actual attempts once either batch was scheduled.
+        const recent = await db.query(`SELECT 1 FROM team_notifications n
+          JOIN team_notification_recipients r ON r.notification_id=n.id
+          WHERE n.id<>$1 AND n.source_type=$2 AND n.source_id=$3 AND r.user_id=$4
+            AND ($5::boolean OR n.scheduled_at IS NOT NULL) AND n.cancelled_at IS NULL
+            AND r.email_status IN ('SENDING','SUBMITTED','UNKNOWN')
+            AND COALESCE(r.submitted_at,r.updated_at)>NOW()-INTERVAL '24 hours'
+            AND ($2<>'SESSION' OR n.session_reminder_key=$6 OR (n.session_reminder_key IS NULL AND n.title=$7 AND n.body=$8))
+          LIMIT 1`, [mail.notificationId, mail.sourceType, mail.sourceId, mail.userId, mail.scheduledAt !== null,
+          mail.sessionReminderKey ?? (sessionContent ? sessionReminderKey(sessionContent.title, sessionContent.body) : null),
+          sessionContent?.title ?? null, sessionContent?.body ?? null]);
+        if (recent.rowCount) reason = 'REMINDER_COOLDOWN';
+      }
       if (reason) {
         await db.query(`UPDATE team_notification_recipients SET email_status='SKIPPED',email_reason=$3,updated_at=NOW()
           WHERE notification_id=$1 AND user_id=$2`, [mail.notificationId, mail.userId, reason]);

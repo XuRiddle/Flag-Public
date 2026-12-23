@@ -415,7 +415,7 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
 
 <template>
   <section v-if="!embedded" class="page-heading-row">
-    <div><p class="eyebrow">队员名录</p><h2>队员与组织关系</h2><p>停用账号不会删除历史记录；组别、职务和分队关系按学期独立保存。</p></div>
+    <div><h2>队员与组织关系</h2><p>停用账号不会删除历史记录；组别、职务和分队关系按学期独立保存。</p></div>
     <div v-if="canEdit" class="heading-actions" data-tutorial="member-actions"><button class="secondary-button" type="button" @click="openImport">导入 Excel</button><button class="primary-button" type="button" @click="openCreate">＋ 新增队员</button></div>
   </section>
 
@@ -429,28 +429,23 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
   <div v-if="error" class="alert error">{{ error }}<button @click="error = ''">×</button></div>
 
   <section class="directory-stats" :class="{ 'embedded-directory-stats': embedded, 'member-directory-stats': embedded }">
-    <article><span>启用账号</span><strong>{{ activeCount }}</strong><small>全部 {{ members.length }} 人</small></article>
-    <article><span>预备役</span><strong>{{ members.filter((item) => item.isActive && item.memberType.startsWith('reserve')).length }}</strong><small>参与日常训练</small></article>
-    <article><span>正式役</span><strong>{{ members.filter((item) => item.isActive && item.memberType === 'formal').length }}</strong><small>当前在队</small></article>
-    <article v-if="embedded"><span>留队</span><strong>{{ members.filter((item) => item.isActive && item.memberType === 'retained').length }}</strong><small>当前留队成员</small></article>
-    <article><span>{{ registrationPositionLabels.TEAM_ADMIN }}</span><strong>{{ members.filter(item => item.isActive && (organizationFor(item.id)?.positionCodes ?? item.positionCodes ?? []).includes('TEAM_ADMIN')).length }}</strong><small>当前已任命的长期职务</small></article>
-    <article v-if="embedded"><span>停用账号</span><strong>{{ members.length - activeCount }}</strong><small>历史记录保留</small></article>
+    <article><span>启用账号</span><strong>{{ activeCount }}</strong></article>
+    <article><span>预备役</span><strong>{{ members.filter((item) => item.isActive && item.memberType.startsWith('reserve')).length }}</strong></article>
+    <article><span>正式役</span><strong>{{ members.filter((item) => item.isActive && item.memberType === 'formal').length }}</strong></article>
+    <article v-if="embedded"><span>留队</span><strong>{{ members.filter((item) => item.isActive && item.memberType === 'retained').length }}</strong></article>
+    <article><span :title="positionName('TEAM_ADMIN')">{{ positionName('TEAM_ADMIN') }}</span><strong>{{ members.filter(item => item.isActive && (organizationFor(item.id)?.positionCodes ?? item.positionCodes ?? []).includes('TEAM_ADMIN')).length }}</strong></article>
+    <article v-if="embedded"><span>停用账号</span><strong>{{ members.length - activeCount }}</strong></article>
   </section>
 
 
   <section class="panel members-panel">
-    <div v-if="embedded" class="panel-heading">
-      <div><p class="eyebrow">队员名录</p><h3>队员资料与职务</h3><p>查看资料、计分和账号状态；“设置归属与职务”维护当前学期身份、中队、组别及职务。</p></div>
-      <span class="muted">{{ filtered.length }} / {{ members.length }} 人</span>
-    </div>
     <div class="member-toolbar">
       <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="search" aria-label="搜索队员" placeholder="搜索姓名、账号、学号或组织" /></label>
       <select v-model="statusFilter" aria-label="筛选账号状态"><option value="active">启用账号</option><option value="inactive">已停用</option><option value="departed">已退队</option><option value="all">全部状态</option></select>
       <select v-if="embedded" v-model="groupFilter" aria-label="筛选所属部门"><option value="ALL">全部部门</option><template v-if="organizationDirectory"><option v-for="department in organizationDirectory.departments.filter(d => d.isActive)" :key="department.id" :value="department.id">{{ registrationDepartmentName(department.id) }}</option></template><template v-else><option v-for="(name, code) in registrationGroupLabels" :key="code" :value="code">{{ name }}</option></template><option value="NONE">未分配部门</option></select>
       <button v-if="canExport" class="secondary-button" type="button" data-tutorial="member-export" @click="showExport = true">导出人员信息 Excel</button>
-      <span class="muted">显示 {{ filtered.length }} 人</span>
+      <span class="muted" role="status">{{ filtered.length }} / {{ members.length }} 人</span>
     </div>
-    <p v-if="embedded && !loading && filtered.length" class="member-table-hint">左右滑动表格可查看完整资料和编辑操作。</p>
     <div v-if="loading" class="loading-panel compact">正在加载队员名单…</div>
     <EmptyState v-else-if="!filtered.length" title="没有符合条件的队员" :description="canEdit ? '请调整筛选条件或创建新账号。' : '请调整筛选条件。'" />
     <div v-else class="data-table-wrap">
@@ -465,7 +460,7 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
             <td v-if="embedded" data-label="兼任职务"><div v-if="organizationFor(member.id)?.positionCodes.length" class="position-tags"><span v-for="code in organizationFor(member.id)?.positionCodes" :key="code">{{ positionName(code) }}</span></div><span v-else class="muted">—</span></td>
             <td data-label="尺码信息"><span :class="{ muted: !sizingFilled(member) }">{{ sizingFilled(member) ? `已填 ${sizingFilled(member)} / ${sizingKeys.length} 项` : '未填写' }}</span><small v-if="member.clothingSize || member.shoeSize">{{ member.clothingSize ? `衣服 ${member.clothingSize}` : '' }}{{ member.clothingSize && member.shoeSize ? ' · ' : '' }}{{ member.shoeSize ? `鞋 ${member.shoeSize}` : '' }}</small></td>
             <td v-if="member.departureId" data-label="本学期"><span class="muted">考勤统计已暂停</span></td><td v-else-if="member.role === 'observer'" data-label="本学期"><span class="muted">不参与考勤计分</span></td>
-            <td v-else data-label="本学期"><strong>{{ member.score }} 分</strong><small>预计 {{ member.volunteerHours }} 小时</small></td>
+            <td v-else data-label="本学期"><strong>{{ member.score }} 分</strong><small class="member-hours">预计 {{ member.volunteerHours }} 小时</small></td>
             <td data-label="账号状态"><span class="status-pill" :class="!member.isActive ? 'cancelled' : isLocked(member) ? 'rejected' : member.mustChangePassword ? 'pending' : 'approved'">{{ member.departureId ? '已退队' : !member.isActive ? '已停用' : isLocked(member) ? '已锁定' : member.mustChangePassword ? '待改密' : '已启用' }}</span><small>{{ loginStateText(member) }}</small></td>
             <td data-label="操作"><div class="member-row-actions"><button class="secondary-button compact-button" type="button" @click="openEdit(member)">{{ canEdit && !member.departureId ? '编辑资料' : '查看资料' }}</button><button v-if="embedded && canEdit && semesterActive && member.departureId" class="primary-button compact-button" type="button" :disabled="Boolean(reactivatingId)" @click="reactivateMember(member)">{{ reactivatingId === member.id ? '启用中…' : '重新启用' }}</button><button v-if="embedded && canEdit && semesterActive && !member.departureId && organizationFor(member.id)"  class="secondary-button compact-button" type="button" @click="emit('edit-organization', member.id)">设置归属与职务</button></div></td>
           </tr>
@@ -476,7 +471,7 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
 
   <div v-if="showImport" class="modal-backdrop" @click.self="showImport = false">
     <div class="modal-card wide">
-      <div class="modal-heading"><div><p class="eyebrow">花名册导入</p><h3>导入队员花名册</h3></div><button type="button" @click="showImport = false">×</button></div>
+      <div class="modal-heading"><div><h3>导入队员花名册</h3></div><button type="button" @click="showImport = false">×</button></div>
       <label class="field-label"><span>本批默认队员类型</span><select v-model="importMemberType" required @change="refreshPreview"><option value="" disabled>请选择队员类型</option><option value="reserve_first">预备役</option><option value="formal">正式役</option><option value="retained">留队</option></select></label>
       <div v-if="error" class="alert error" role="alert">{{ error }}</div>
       <label class="excel-drop"><input type="file" accept=".xlsx" @change="previewImport" /><span>选择 .xlsx 花名册</span><small>自动匹配身份、联系方式、身体尺寸与服装鞋码；支持带题号、星号及单位的常见表头；文件不超过 5MB</small><small class="excel-required-note">Excel 文件必须至少包含“姓名”和“学号”两列；学号用于创建登录账号，学号后六位作为初始密码。</small></label>
@@ -511,7 +506,7 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
 
   <div v-if="showForm" class="modal-backdrop" @click.self="showForm = false">
     <form class="modal-card wide" @submit.prevent="save">
-      <div class="modal-heading"><div><p class="eyebrow">队员资料</p><h3>{{ !canEditProfile ? '查看队员资料' : editingId ? '编辑队员资料' : '新增队员账号' }}</h3><p v-if="embedded && editingId" class="modal-subtitle">身份、中队、组别与职务请使用名单中的“设置归属与职务”。</p></div><button type="button" aria-label="关闭队员资料" @click="showForm = false">×</button></div>
+      <div class="modal-heading"><div><h3>{{ !canEditProfile ? '查看队员资料' : editingId ? '编辑队员资料' : '新增队员账号' }}</h3></div><button type="button" aria-label="关闭队员资料" @click="showForm = false">×</button></div>
       <p v-if="editingMember?.departureId" class="form-note">资料已归档。可在「已退队」名单中重新启用。</p><fieldset :disabled="!canEditProfile" class="observer-fieldset">
       <div class="form-columns">
         <label class="field-label"><span>账号</span><input v-model="form.username" :disabled="Boolean(editingId)" minlength="3" required /></label>
@@ -555,9 +550,11 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
 
 <style scoped>
 .member-directory-stats { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-.member-table-hint { display: none; }
+.member-hours { white-space: nowrap; }
+.member-directory-stats article { display: flex; flex-direction: column; justify-content: space-between; min-width: 0; }
+.member-directory-stats article > span { overflow-wrap: anywhere; }
 @media (max-width: 1200px) { .member-directory-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 700px) { .member-directory-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .member-table-hint { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 12px; } }
+@media (max-width: 700px) { .member-directory-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .validity-fields { display:flex;align-items:center;gap:12px; }.validity-fields > .chinese-date-input { min-width:0;flex:1; }.validity-fields label { white-space:nowrap;margin:0; }
 .member-measurements { margin: 22px 0; border-top: 1px solid var(--line); padding-top: 18px; }.member-measurements h4 { margin: 0 0 10px; }.member-measurements p { font-size: 13px; line-height: 1.7; }
 .excel-drop .excel-required-note { font-size: 11px; line-height: 1.7; color: var(--ink); }

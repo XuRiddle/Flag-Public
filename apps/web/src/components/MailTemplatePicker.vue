@@ -131,7 +131,7 @@ function apply() {
       <button v-if="selectedPersonal" class="text-button" type="button" :disabled="busy || loading" @click="remove">删除个人模板</button>
     </div>
     <button v-if="!naming" class="text-button mail-template-save" type="button"
-      :disabled="!hasDraft || busy || loading" @click="startSave">将当前文案存为个人模板</button>
+      :disabled="!hasDraft || busy || loading" @click="startSave">存为个人模板</button>
     <div v-else class="mail-template-controls mail-template-save">
       <label class="field-label"><span>模板名称</span><input v-model="name" maxlength="60" :disabled="busy"
         placeholder="例如 周末训练提醒" @keydown.enter.prevent="save" /></label>
@@ -145,9 +145,12 @@ function apply() {
 </template>
 
 <style scoped>
-.mail-template-picker { min-width: 0; margin: 16px 0; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-raised, var(--surface)); }
+.mail-template-picker { min-width: 0; display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.mail-template-picker > .mail-template-controls:first-child { flex: 1 1 320px; }
+.mail-template-picker > .mail-template-save:is(button) { min-height: var(--control-height); }
+.mail-template-picker > .mail-template-save:not(button), .mail-template-feedback { flex: 1 0 100%; }
 .mail-template-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; }
 .mail-template-controls .field-label { flex: 1 1 200px; min-width: 0; margin: 0; }
-.mail-template-save, .mail-template-feedback { margin: 8px 0 0; }
+.mail-template-save, .mail-template-feedback { margin: 0; }
 .mail-template-feedback { font-size: 12px; }
 </style>

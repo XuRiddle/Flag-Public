@@ -31,7 +31,7 @@ import type { DatabaseError } from 'pg';
 import { AppAuthGuard, CurrentUser } from './auth';
 import { RequireCapabilities } from './authorization';
 import { DatabaseService } from './database.service';
-import { endIneligibleSquadAssignments, replaceMemberPositions } from './member-organization';
+import { currentPositionHoldersSql, endIneligibleSquadAssignments, replaceMemberPositions } from './member-organization';
 import {
   DUTY_GROUPS,
   POSITION_CODES,
@@ -124,7 +124,8 @@ export class OrganizationController {
       ),
       semester
         ? this.db.query(
-            `SELECT u.id, u.username, u.display_name AS "displayName", u.role, u.updated_at AS "updatedAt",
+            `WITH current_holders AS (${currentPositionHoldersSql})
+             SELECT u.id, u.username, u.display_name AS "displayName", u.role, u.updated_at AS "updatedAt",
                     sm.member_type AS "memberType", sm.duty_group AS "dutyGroup",
                     sm.grade_label AS "gradeLabel", sm.org_unit AS "orgUnit",
                     (SELECT department_id FROM member_department_memberships dm WHERE dm.user_id=u.id AND dm.semester_id=$1 AND dm.is_primary AND dm.ended_at IS NULL LIMIT 1) AS "primaryDepartmentId",
@@ -133,7 +134,8 @@ export class OrganizationController {
                       ARRAY_AGG(mpa.position_code ORDER BY op.sort_order)
                         FILTER (WHERE mpa.position_code IS NOT NULL),
                       ARRAY[]::varchar[]
-                    ) AS "positionCodes"
+                    ) AS "positionCodes",
+                    ARRAY(SELECT holder.position_code FROM current_holders holder WHERE holder.user_id=u.id ORDER BY holder.position_code) AS "currentPositionCodes"
              FROM semester_memberships sm
              JOIN users u ON u.id = sm.user_id
              LEFT JOIN squadron_memberships sqm

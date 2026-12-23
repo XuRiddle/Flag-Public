@@ -31,13 +31,12 @@ const memberCategory = computed({
   get: () => memberCategoriesByView[activeView.value],
   set: (category: MemberCategory) => { memberCategoriesByView[activeView.value] = category; },
 });
-const selectedCategoryLabel = computed(() => memberCategories.find((item) => item.value === memberCategory.value)?.label);
 const sessionColumns = computed(() => (report.value?.sessions ?? []).filter(session => {
   if (session.kind !== activeView.value) return false;
   return session.kind === 'TRAINING' ? !trainingType.value || session.category === trainingType.value
     : !taskType.value || session.category === taskType.value;
 }));
-const quickFilters = computed(() => [memberCategory.value, trainingType.value, taskType.value, sort.value !== 'total'].filter(Boolean).length);
+const quickFilters = computed(() => [trainingType.value, taskType.value, sort.value !== 'total'].filter(Boolean).length);
 const currentSemester = computed(() => semesters.value.some(item => item.id === selectedSemesterId.value && item.isActive));
 const collator = new Intl.Collator('zh-CN', { numeric: true });
 
@@ -68,12 +67,7 @@ const totalsRange = computed(() => {
 </script>
 
 <template>
-  <section class="page-heading-row assignment-heading">
-    <div>
-      <h2>任务安排参考</h2>
-      <p>逐场查看队员出勤，结合已出和待出次数安排人选。</p>
-    </div>
-  </section>
+  <h2 class="visually-hidden">任务安排参考</h2>
   <p v-if="!canView" class="alert error" role="alert">当前账号没有查看任务安排参考的权限。</p>
   <section v-else class="panel assignment-panel" aria-label="训练与任务安排" :aria-busy="loading">
     <div class="assignment-main-filters">
@@ -84,6 +78,12 @@ const totalsRange = computed(() => {
           <option v-for="semester in semesters" :key="semester.id" :value="semester.id">
             {{ semester.name }}{{ semester.isActive ? '（当前）' : '' }}
           </option>
+        </select>
+      </label>
+      <label class="field-label">
+        <span>队员类别</span>
+        <select v-model="memberCategory">
+          <option v-for="option in memberCategories" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
       </label>
       <label class="field-label">
@@ -108,16 +108,10 @@ const totalsRange = computed(() => {
     </div>
     <details class="assignment-advanced">
       <summary><IconAdjustments :size="17" aria-hidden="true" /><strong>筛选与排序</strong>
-        <span v-if="quickFilters">已选 {{ quickFilters }} 项<template v-if="memberCategory">，{{ selectedCategoryLabel }}</template></span>
+        <span v-if="quickFilters">已选 {{ quickFilters }} 项</span>
         <IconChevronDown class="assignment-disclosure" :size="17" aria-hidden="true" />
       </summary>
       <div class="assignment-extra-filters">
-        <label class="field-label">
-          <span>队员类别</span>
-          <select v-model="memberCategory">
-            <option v-for="option in memberCategories" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-        </label>
         <label class="field-label">
           <span>训练类别</span>
           <select v-model="trainingType">
@@ -174,39 +168,42 @@ const totalsRange = computed(() => {
 </template>
 
 <style scoped>
-.assignment-heading { margin-bottom: 18px; }
 .assignment-panel { min-width: 0; color: var(--ink); }
-.assignment-main-filters, .assignment-extra-filters { display: grid; gap: 10px 14px; }
-.assignment-main-filters { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
-.assignment-extra-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0 12px 12px; }
+.assignment-main-filters, .assignment-extra-filters { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr) minmax(0, 1fr); }
+.assignment-extra-filters { padding: 0 12px 12px; }
 .assignment-panel .field-label { min-width: 0; margin: 0; }
-.assignment-panel .field-label :is(select, input) { min-width: 0; min-height: 44px; }
+.assignment-panel .field-label :is(select, input) { min-width: 0; }
 .assignment-search { display: grid; position: relative; }
 .assignment-search svg { position: absolute; inset-inline-start: 11px; inset-block-start: 50%; color: var(--muted); transform: translateY(-50%); pointer-events: none; }
-.assignment-search input { padding-inline-start: 36px; }
-.assignment-options { display: flex; flex-wrap: wrap; gap: 5px 16px; align-items: start; margin: 9px 0 4px; font-size: 13px; color: var(--muted); }
+.assignment-panel .field-label .assignment-search input { padding-inline-start: 36px; }
+.assignment-options { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: start; margin: 6px 0; font-size: 13px; color: var(--muted); }
 .assignment-candidates { display: inline-flex; align-items: center; min-height: 44px; gap: 7px; color: var(--ink); cursor: pointer; }
 .assignment-candidates input { margin: 0; width: 16px; height: 16px; accent-color: var(--action-accent); }
 .assignment-definitions summary { width: fit-content; min-height: 44px; padding-block: 12px; color: var(--muted); cursor: pointer; }
 .assignment-definitions ul { margin: 0 0 12px; padding-inline-start: 18px; line-height: 1.8; }
-.assignment-advanced { border: 1px solid var(--line); border-radius: 8px; }
+.assignment-advanced { border: 1px solid var(--line); border-radius: var(--control-radius); }
 .assignment-advanced summary { display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 7px 12px; color: var(--ink); cursor: pointer; font-size: 13px; }
 .assignment-advanced summary::-webkit-details-marker { display: none; }
 .assignment-advanced summary > span { color: var(--muted); font-size: 12px; }
 .assignment-disclosure { margin-inline-start: auto; }
 .assignment-advanced[open] .assignment-disclosure { transform: rotate(180deg); }
-.assignment-results { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin: 16px 0 8px; }
+.assignment-results { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 16px; margin: 16px 0; }
 .assignment-results .section-tabs { margin: 0; }
-.assignment-counts { display: flex; flex-wrap: wrap; margin: 0; gap: 6px 14px; color: var(--muted); font-size: 13px; }
+.assignment-counts { display: flex; flex-wrap: wrap; margin: 0; gap: 6px 14px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .assignment-counts strong { color: var(--ink); }
 .assignment-legacy { color: var(--muted); font-size: 13px; }
 
 @media (max-width: 860px) {
-  .assignment-extra-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .assignment-main-filters, .assignment-extra-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .assignment-main-filters > label:first-child, .assignment-extra-filters > label:last-child { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
-  .assignment-main-filters { grid-template-columns: minmax(0, 1fr); }
+  .assignment-main-filters { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
   .assignment-options { gap: 2px 13px; }
   .assignment-panel .field-label :is(select, input) { font-size: 16px; }
+}
+@media (max-width: 380px) {
+  .assignment-main-filters, .assignment-extra-filters { grid-template-columns: minmax(0, 1fr); }
+  .assignment-results .section-tabs button { flex-direction: column; gap: 4px; }
 }
 </style>

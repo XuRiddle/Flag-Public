@@ -16,11 +16,11 @@ function toggle(day: number) {
   </div>
 </template>
 <style scoped>
-.training-weekday-bar { display:grid;grid-template-columns:repeat(7,minmax(44px,1fr));gap:6px;overflow-x:auto;padding:3px 0 6px; }
-label { position:relative;display:grid;place-items:center;min-height:54px;background:var(--paper);border:1px solid var(--line);border-radius:8px;color:var(--muted);cursor:pointer;font-size:14px;white-space:nowrap; }
+.training-weekday-bar { display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;overflow-x:auto;padding:3px 0 6px; }
+label { position:relative;display:grid;place-items:center;min-height:var(--control-height);background:var(--paper);border:1px solid var(--line);border-radius:8px;color:var(--muted);cursor:pointer;font-size:14px;white-space:nowrap; }
 label.selected { color:var(--navy-900);background:var(--navy-100);border-color:var(--navy-900);font-weight:700; }
 label:has(input:focus-visible) { outline:2px solid var(--navy-900);outline-offset:-3px; }
 label.disabled { cursor:default; }
 input { position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:inherit; }
-@media(max-width:680px) { .training-weekday-bar { gap:4px; } label { min-height:48px;font-size:13px; } }
+@media(max-width:680px) { .training-weekday-bar { gap:4px; } label { min-height:44px; font-size:13px; } }
 </style>

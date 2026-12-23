@@ -101,6 +101,15 @@ export class LeaveHistoryController {
       this.checkRevision(snapshot.preview, body.revision);
       const leaveIds = snapshot.tables.leave_requests.map((row) => row.id);
       const cancellationIds = snapshot.tables.leave_cancellation_requests.map((row) => row.id);
+      // A closed semester can be recalculated after the request itself is purged.
+      // Retain no reason, text or applicant details, only the scoring category.
+      await client.query(`INSERT INTO attendance_leave_basis(attendance_id,sick)
+        SELECT ar.id,bool_and(lr.leave_type='SICK')
+        FROM leave_requests lr JOIN training_sessions ts ON ts.semester_id=lr.semester_id
+          AND (ts.id=lr.training_session_id OR (lr.training_session_id IS NULL AND ts.session_date=lr.training_date))
+        JOIN attendance_records ar ON ar.session_id=ts.id AND ar.user_id=lr.user_id AND ar.status='LEAVE_APPROVED'
+        WHERE lr.id=ANY($1::uuid[]) AND lr.status='APPROVED' AND ts.session_type='TRAINING' AND ts.finalized_at IS NOT NULL
+        GROUP BY ar.id HAVING count(*)=1 ON CONFLICT DO NOTHING`, [leaveIds]);
       const readMarkers = await client.query(
         `DELETE FROM notification_reads
          WHERE (split_part(item_key, ':', 1) = 'leave' AND split_part(item_key, ':', 2) = ANY($1::text[]))

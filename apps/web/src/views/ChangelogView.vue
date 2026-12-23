@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import { formatChineseDate } from '../date-display';
 import { IconBook2, IconChevronDown } from '@tabler/icons-vue';
 import { changelogEntries } from '../changelog';
@@ -9,16 +10,9 @@ const latestRelease = changelogEntries[0];
 
 <template>
   <div class="changelog-page">
-    <header class="page-heading-row changelog-heading">
-      <div>
-        <p class="eyebrow">版本记录</p>
-        <h2>更新日志</h2>
-        <p>记录功能新增、使用调整和问题修复。详细使用方法可查看用户手册。</p>
-      </div>
+    <PageHeading eyebrow="版本记录" title="更新日志" :subtitle="latestRelease ? `当前版本 ${latestRelease.version}` : undefined">
       <RouterLink class="secondary-button" to="/manual"><IconBook2 :size="17" aria-hidden="true" />用户手册</RouterLink>
-    </header>
-
-    <p v-if="latestRelease" class="current-release">当前版本 <strong>{{ latestRelease.version }}</strong></p>
+    </PageHeading>
 
     <ol class="release-list" aria-label="版本更新记录">
       <li v-for="(release, index) in changelogEntries" :key="release.version">
@@ -48,12 +42,8 @@ const latestRelease = changelogEntries[0];
 
 <style scoped>
 .changelog-page { max-width: 1120px; }
-.changelog-heading { flex-wrap: wrap; align-items: center; }
-.changelog-heading .secondary-button { white-space: nowrap; }
-.current-release { display: flex; align-items: center; gap: 9px; margin: 0 0 16px; color: var(--muted); font-size: 12px; }
-.current-release strong { color: var(--ink); font-weight: 600; }
 .release-list { display: grid; gap: 18px; margin: 0; padding: 0; list-style: none; }
-.release-card { overflow: hidden; padding: 0; }
+.changelog-page .panel.release-card { overflow: hidden; padding: 0; }
 .release-card summary { display: flex; align-items: center; gap: 20px; padding: 24px 28px; cursor: pointer; list-style: none; }
 .release-card summary::-webkit-details-marker { display: none; }
 .release-card summary:hover { background: var(--page-background, #f7f4ee); }

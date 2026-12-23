@@ -229,6 +229,16 @@ test('分队长对训练和任务按本分队逐人登记，混合名单整笔�
   const enrolled = (await request('/attendance/sessions', captain)).map(item => item.id);
   for (const visible of [training.id, task.id, ownTask.id]) assert.ok(enrolled.includes(visible));
   assert.ok(!enrolled.includes(otherTask.id));
+  const captainTasks = await request('/attendance/sessions?sessionType=TASK', captain);
+  assert.deepEqual(captainTasks.map(item => item.id), [task.id, ownTask.id]);
+  assert.ok(captainTasks.every(item => item.sessionType === 'TASK'));
+  assert.ok((await request('/attendance/sessions?sessionType=TRAINING', captain)).some(item => item.id === training.id));
+  await request('/attendance/sessions?sessionType=UNKNOWN', captain, 'GET', undefined, 400);
+  const summary = (id) => sessionPath(id) + '/summary';
+  assert.deepEqual(await request(summary(task.id), captain), {
+    id: task.id, sessionType: 'TASK', status: 'OPEN', finalizedAt: null,
+  });
+  await request(summary(otherTask.id), captain, 'GET', undefined, 404);
   await request(sessionPath(otherTask.id), captain, 'GET', undefined, 403);
   const otherRevision = (await request(sessionPath(otherTask.id))).session.revision;
   await request(sessionPath(otherTask.id) + '/records', captain, 'PUT', {
@@ -280,7 +290,11 @@ test('分队长对训练和任务按本分队逐人登记，混合名单整笔�
     records: [{ userId: ids.reserve001, status: 'TASK_LATE' }], expectedRevision: ready.session.revision, finalizeSession: true,
   });
   assert.equal((await request(sessionPath(ownTask.id), captain)).members[0].canEditAttendance, false);
-  assert.ok((await request('/attendance/sessions/history', captain)).some(item => item.id === ownTask.id));
+  const sealedSummary = await request(summary(ownTask.id), captain);
+  assert.ok(sealedSummary.finalizedAt);
+  const taskHistory = await request('/attendance/sessions/history?sessionType=TASK', captain);
+  assert.equal(taskHistory.find(item => item.id === ownTask.id)?.recordedCount, 1);
+  assert.ok((await request('/attendance/sessions/history?sessionType=TRAINING', captain)).every(item => item.sessionType === 'TRAINING'));
   await request(sessionPath(ownTask.id)+'/records', captain, 'PUT', onlyOwn, 400);
 
   const beforeTransfer = await request(sessionPath(task.id), captain);
@@ -293,4 +307,64 @@ test('分队长对训练和任务按本分队逐人登记，混合名单整笔�
   await db.query('UPDATE training_squad_captains SET ended_at=NOW() WHERE user_id=$1 AND squad_id=$2 AND ended_at IS NULL', [ids.captain001, current.squad_id]);
   await request('/attendance/sessions', captain, 'GET', undefined, 403);
   assert.ok(!(await request('/auth/me', captain)).user.capabilities.includes(capability));
+});
+
+test('当前任职人数排除停用和退队账号，兼有长期和本学期任命只计一人', async () => {
+  const schema = '/developer/organization-schema';
+  const developer = 'developer001';
+  let catalog = await request(schema, developer);
+  const departmentId = catalog.departments.find(department => department.code === 'LOGISTICS').id;
+  const otherDepartmentId = catalog.departments.find(department => department.code === 'TRAINING').id;
+  const originalDepartment = catalog.departments.find(department => department.id === departmentId);
+  catalog = await request(schema + '/positions', developer, 'POST', {
+    expectedRevision: catalog.revision, departmentId, name: '职务人数统计测试', grants: [],
+  });
+  const code = catalog.createdPositionCode;
+  assert.ok(code);
+  const positionPath = `${schema}/positions/${code}`;
+  await db.query(`INSERT INTO member_position_assignments(user_id,position_code,semester_id)
+    VALUES($1,$2,NULL),($1,$2,$3)`, [ids.logistics001, code, semesterId]);
+  const excluded = [];
+  for (const [kind, memberType, termType, active, leftOn, permanent] of [
+    ['disabled','formal','formal',false,null,true],
+    ['departed','formal','formal',true,null,true],
+    ['retired','retired','retired',true,null,true],
+    ['term_retired','formal','retired',true,null,true],
+    ['expired','formal','formal',true,day(-1),false],
+  ]) {
+    const { id } = (await db.query(`INSERT INTO users(username,password_hash,display_name,role,member_type,is_active,left_on,account_permanent,must_change_password)
+      SELECT $1,password_hash,$1,'member',$2,$3,$4,$5,FALSE FROM users WHERE id=$6 RETURNING id`,
+    [`holder_${kind}`, memberType, active, leftOn, permanent, ids.logistics001])).rows[0];
+    excluded.push(id);
+    await db.query('INSERT INTO semester_memberships(semester_id,user_id,member_type) VALUES($1,$2,$3)', [semesterId,id,termType]);
+    await db.query('INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary) VALUES($1,$2,$3,TRUE)', [semesterId,id,departmentId]);
+    await db.query('INSERT INTO member_position_assignments(user_id,position_code) VALUES($1,$2)', [id,code]);
+    if (kind === 'departed') await db.query('INSERT INTO member_departures(user_id,semester_id,departed_by) VALUES($1,$2,$3)', [id,semesterId,ids.command001]);
+  }
+
+  async function counts(activeMemberCount, openAppointmentCount) {
+    const latest = await request('/organization/catalog', developer);
+    const department = latest.departments.find(item => item.id === departmentId);
+    assert.equal(department.activeMemberCount, originalDepartment.activeMemberCount);
+    assert.equal(department.openMembershipCount, originalDepartment.openMembershipCount + excluded.length);
+    const position = latest.positions.find(item => item.code === code);
+    assert.equal(position.activeMemberCount, activeMemberCount);
+    assert.equal(position.openAppointmentCount, openAppointmentCount);
+    return latest.revision;
+  }
+  await counts(1, 2 + excluded.length);
+  const members = (await request('/organization', developer)).members;
+  assert.deepEqual(members.filter(member => member.currentPositionCodes.includes(code)).map(member => member.id), [ids.logistics001]);
+  assert.ok(members.some(member => excluded.includes(member.id) && member.positionCodes.includes(code)));
+
+  await db.query('UPDATE member_position_assignments SET ended_at=NOW() WHERE user_id=$1 AND position_code=$2', [ids.logistics001,code]);
+  const expectedRevision = await counts(0, excluded.length);
+  const moveConflict = await request(positionPath, developer, 'PATCH', { expectedRevision, departmentId: otherDepartmentId }, 409);
+  assert.equal(moveConflict.openAppointmentCount, excluded.length);
+  const disableConflict = await request(positionPath, developer, 'PATCH', { expectedRevision, isActive: false }, 409);
+  assert.equal(disableConflict.requiresEndAppointments, true);
+  assert.equal(disableConflict.activeMemberCount, 0);
+  await request(positionPath, developer, 'PATCH', { expectedRevision, isActive: false, endAppointments: true });
+  await counts(0, 0);
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM member_position_assignments WHERE position_code=$1', [code])).rows[0].count, 2 + excluded.length);
 });

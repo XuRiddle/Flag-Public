@@ -147,14 +147,16 @@ onBeforeUnmount(() => { generation++; stopPointer(); });
 <template>
   <div v-if="error && !pinOpen" class="alert error" role="alert">{{ error }}<button type="button" :disabled="saving || loading" @click="loadSettings">重新加载显示设置</button></div>
   <div v-if="notice" class="alert success" role="status">{{ notice }}</div>
-  <div class="inventory-pin-heading"><div><strong>置顶库存</strong><p class="muted">全置顶固定在前，个人置顶和顺序仅对本账号生效。</p></div><button class="secondary-button compact" type="button" :disabled="!ready || saving || editingOrder" @click="openPinSettings">置顶设置</button></div>
-  <section class="inventory-overview" aria-label="置顶库存概览">
+  <div v-if="pinnedCards.length" class="inventory-pin-heading"><strong>置顶库存</strong></div>
+  <section v-if="pinnedCards.length" class="inventory-overview" aria-label="置顶库存概览">
     <button v-for="item in pinnedCards" :key="item.key" class="inventory-mini inventory-overview-button" type="button" :aria-label="`查看${item.name}库存详情`" @click="viewPinned(item.key)"><span>{{ item.name.slice(0, 1) }}</span><div><strong>{{ item.name }}</strong><p>{{ item.availableQuantity }} / {{ item.totalQuantity }} 件可用</p><small>{{ globalKeys.includes(item.key) ? '全置顶' : '个人置顶' }} · {{ item.key.startsWith('group:') ? `${item.categories.length} 个子类别` : `${item.variantCount} 个规格` }}</small></div><b aria-hidden="true">→</b></button>
-    <div v-if="!pinnedCards.length" class="inventory-pin-empty"><strong>{{ loading ? '正在读取置顶设置…' : '选择你关注的物资' }}</strong><p>在“置顶设置”或下方物资卡片上选择置顶，查看它们的可用数量。</p></div>
   </section>
 
   <section class="panel inventory-panel" data-tutorial="asset-inventory">
-    <div class="panel-heading"><div><p class="eyebrow">库存</p><h3>库存明细</h3></div><span class="muted">{{ displayedCards.length }}/{{ cards.length }} 类物资</span></div>
+    <div class="panel-heading">
+      <div class="inventory-list-title"><h3>库存明细</h3><span class="muted">{{ displayedCards.length }} / {{ cards.length }} 类</span></div>
+      <button class="secondary-button compact" type="button" :disabled="!ready || saving || editingOrder" @click="openPinSettings">置顶设置</button>
+    </div>
     <div class="inventory-display-toolbar"><label class="inventory-search"><IconSearch :size="16" aria-hidden="true" /><input v-model="search" type="search" aria-label="搜索物资类别" placeholder="搜索物资类别或所属体系" :disabled="editingOrder" /></label><label class="inventory-sort-select"><span>排序</span><select v-model="mode" aria-label="库存明细排序" :disabled="!ready || saving || editingOrder" @change="changeMode"><option value="INITIAL">首字母升序</option><option value="CREATED">创建时间（早 → 晚）</option><option value="CUSTOM">自定义排序</option></select></label><button v-if="mode === 'CUSTOM' && !editingOrder" class="secondary-button compact" type="button" :disabled="!ready || saving" @click="startOrderEdit">编辑排序</button></div>
     <div v-if="editingOrder" class="inventory-sort-edit-bar" role="status"><p>拖动卡片或使用上下移动按钮调整本账号的显示顺序。</p><div><button class="secondary-button compact" type="button" :disabled="saving" @click="editingOrder = false">取消排序编辑</button><button class="primary-button compact" type="button" :disabled="saving" @click="saveOrder">{{ saving ? '保存中…' : '保存排序' }}</button></div></div>
     <div class="inventory-grid" :class="{ 'inventory-grid-editing': editingOrder }">
@@ -163,7 +165,7 @@ onBeforeUnmount(() => { generation++; stopPointer(); });
         <div class="category-heading"><span>{{ card.name.slice(0, 1) }}</span><div><strong>{{ card.name }}</strong><small>{{ card.trackingLabel }}</small></div><button v-if="!editingOrder" class="asset-card-pin" type="button" :class="{ active: globalKeys.includes(`category:${card.id}`) || preferences.personalPinnedKeys.includes(`category:${card.id}`) }" :aria-label="globalKeys.includes(`category:${card.id}`) ? `${card.name}已全置顶` : `${preferences.personalPinnedKeys.includes(`category:${card.id}`) ? '取消个人置顶' : '个人置顶'}${card.name}`" :aria-pressed="globalKeys.includes(`category:${card.id}`) || preferences.personalPinnedKeys.includes(`category:${card.id}`)" :disabled="!ready || saving || globalKeys.includes(`category:${card.id}`)" @click="togglePersonalPin(`category:${card.id}`)"><IconPin :size="17" /></button></div>
         <span v-if="card.status" class="borrow-access-pill" :class="{ denied: !['可借用', '部分规格可借'].includes(card.status) }">{{ card.status }}</span>
         <div class="category-stock-total"><strong>{{ card.availableQuantity }}</strong><span>/ {{ card.totalQuantity }} 件可用</span></div><p class="category-fit-summary">{{ card.summary }}</p>
-        <div class="category-card-footer"><span v-if="card.noteCount" class="category-note-count">{{ card.noteCount }} 条待处理备注</span><span v-else class="muted">{{ card.variantCount ? '点击查看全部规格' : '尚未建立规格' }}</span><button class="secondary-button compact" data-tutorial="asset-open-specs" type="button" :disabled="editingOrder" @click="emit('category', card.id)">查看规格 →</button></div>
+        <div class="category-card-footer"><span v-if="card.noteCount" class="category-note-count">{{ card.noteCount }} 条待处理备注</span><span v-else-if="!card.variantCount" class="muted">暂无规格</span><button class="secondary-button compact" data-tutorial="asset-open-specs" type="button" :disabled="editingOrder" @click="emit('category', card.id)">查看规格 →</button></div>
       </article>
     </div>
     <p v-if="!displayedCards.length" class="inventory-display-empty">{{ cards.length ? '没有匹配的物资类别，请调整搜索条件。' : '尚未建立物资类别。' }}</p>
@@ -171,7 +173,7 @@ onBeforeUnmount(() => { generation++; stopPointer(); });
 
   <div v-if="pinOpen" class="modal-backdrop" @click.self="closePinSettings" @keydown.esc.prevent="closePinSettings">
     <section class="modal-card wide asset-pin-modal" role="dialog" aria-modal="true" aria-label="物资置顶设置">
-      <div class="modal-heading"><div><p class="eyebrow">库存显示</p><h3>物资置顶设置</h3><p class="modal-subtitle">选择置顶物资，并拖动或使用上下按钮排序。</p></div><button type="button" :disabled="saving" aria-label="关闭置顶设置" @click="closePinSettings">×</button></div>
+      <div class="modal-heading"><div><h3>物资置顶设置</h3><p class="modal-subtitle">选择置顶物资，并拖动或使用上下按钮排序。</p></div><button type="button" :disabled="saving" aria-label="关闭置顶设置" @click="closePinSettings">×</button></div>
       <div class="asset-pin-scope-tabs"><button type="button" :class="{ active: pinScope === 'personal' }" :disabled="saving" @click="setPinScope('personal')">个人置顶</button><button v-if="canManageGlobalPins" type="button" :class="{ active: pinScope === 'global' }" :disabled="saving" @click="setPinScope('global')">全置顶</button></div>
       <div v-if="error" class="alert error" role="alert">{{ error }}<button type="button" :disabled="saving || loading" @click="loadSettings">重新加载显示设置</button></div>
       <p class="form-note">{{ pinScope === 'global' ? '对所有可查看物资管理的账号生效，显示在个人置顶之前。全置顶内容及顺序仅由主席团和现任后勤组长修改。' : '只保存到你的账号。全置顶会固定显示在前，不能在此取消或调整顺序。' }}</p>

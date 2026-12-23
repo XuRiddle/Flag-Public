@@ -479,7 +479,7 @@ export class LeavesController {
         [user.id, id, JSON.stringify({ status: dto.status })],
       );
     });
-    return { message: dto.status === 'APPROVED' ? '已批准，预扣分已登记，将在场次封账后正式扣分' : '已驳回申请' };
+    return { message: dto.status === 'APPROVED' ? '已批准，考勤已登记，场次封账时按请假规则计分' : '已驳回申请' };
   }
 
   @Post(':id/cancellation-request')
@@ -622,7 +622,7 @@ export class LeavesController {
     });
     return {
       message: dto.status === 'APPROVED'
-        ? '销假申请已批准，原请假及相关预扣分已经撤销'
+        ? '销假申请已批准，原请假及相关待入账分值已经撤销'
         : '销假申请已驳回，原请假继续生效',
     };
   }
@@ -711,7 +711,7 @@ export class LeavesController {
            user_id, semester_id, source_type, source_id, event_type, points,
            description, policy_version, occurred_on, created_by, reversed_event_id
          ) VALUES ($1, $2, 'leave_cancellation', $3, 'LEAVE_REVERSAL', $4,
-           '销假申请获批，返还原扣分', $5, $6, $7, $8)`,
+           '销假申请获批，冲销原请假计分', $5, $6, $7, $8)`,
         [
           leave.user_id,
           leave.semester_id,
@@ -727,8 +727,9 @@ export class LeavesController {
     await client.query(
       `UPDATE attendance_records ar SET
          status = 'PRESENT', notes = '销假申请已批准，待训练负责人确认',
-         recorded_by = $4, updated_at = NOW(), score_event_id = NULL, score_points = CASE WHEN ts.task_size IS NOT NULL THEN (ts.task_rule_snapshot->>'points')::numeric ELSE 0 END,
-         policy_version=COALESCE(ts.task_rule_snapshot->>'version',ar.policy_version), notified_at = NOW()
+         recorded_by = $4, updated_at = NOW(), score_event_id = NULL,
+         score_points = COALESCE((ts.task_rule_snapshot->>'points')::numeric, (ts.leave_rule_snapshot->>'presentPoints')::numeric, 0),
+         policy_version=COALESCE(ts.task_rule_snapshot->>'version',ts.leave_rule_snapshot->>'version',ar.policy_version), notified_at = NOW()
        FROM training_sessions ts
        WHERE ar.session_id = ts.id AND ar.user_id = $1
          AND ts.semester_id = $2 AND ts.session_date = $3::date AND ts.finalized_at IS NULL AND ts.status <> 'CANCELLED'

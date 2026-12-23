@@ -36,11 +36,11 @@ function toggle(id: string) {
 <style scoped>
 .tree-search { display:block; margin-bottom:12px; }.tree-search input { width:100%; min-width:0; }
 .tree-all,.tree-select { border:0; background:transparent; color:var(--ink); text-align:left; cursor:pointer; border-radius:7px; }
-.tree-all { width:100%; padding:11px 12px; font-weight:600; }.tree-all.selected,.tree-select.selected { background:var(--action-tint); color:var(--action-accent); }
+.tree-all { width:100%; padding:11px 12px; font-weight:600; }.tree-all.selected,.tree-select.selected { background:var(--action-tint); color: var(--accent-text); }
 ul { list-style:none; margin:7px 0 0; padding:0; }.tree-row { display:flex; align-items:center; min-width:0; margin:3px 0; }
 .tree-fold,.tree-fold-space { width:28px; min-width:28px; height:36px; }.tree-fold { border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:17px; }
 .tree-select { flex:1; display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; padding:9px 10px; font-size:13px; }
-.tree-select > span { min-width:0; overflow-wrap:anywhere; }.tree-select small { display:inline-block; margin-left:6px; color:var(--muted); font-size:10px; }.tree-select em { color:var(--muted); font-style:normal; font-size:11px; }.tree-select.inactive { color:var(--muted); }
+.tree-select > span { min-width:0; overflow-wrap:anywhere; }.tree-select small { display:inline-block; margin-left:6px; color:var(--muted); font-size:12px; }.tree-select em { color:var(--muted); font-style:normal; font-size:11px; }.tree-select.inactive { color:var(--muted); }
 .visually-hidden { position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%); }
 @media(max-width:700px) { .tree-fold,.tree-fold-space { height:44px; }.tree-select,.tree-all { min-height:44px; } }
 </style>

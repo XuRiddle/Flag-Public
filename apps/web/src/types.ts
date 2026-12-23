@@ -1,6 +1,7 @@
 export type UserRole = 'member' | 'leader' | 'admin' | 'observer';
 export type UiTheme = 'crimson-documentary' | 'dawn-formation' | 'minimal';
 export type UiColorMode = 'light' | 'dark' | 'auto' | 'system';
+export type UiFontSize = 'small' | 'smaller' | 'default' | 'larger' | 'large';
 export type MemberType =
   | 'reserve_first'
   | 'reserve_second'
@@ -25,6 +26,7 @@ export interface User {
   mustChangePassword?: boolean;
   uiTheme?: UiTheme;
   uiColorMode?: UiColorMode;
+  uiFontSize?: UiFontSize;
 }
 
 export interface LeaveRecord {

@@ -107,7 +107,7 @@ onUnmounted(() => { disposed = true; ++revision; clearTimeout(timer); previousFo
 <template>
   <div class="modal-backdrop" @click.self="close" @keydown.esc.prevent="close">
     <section class="modal-card wide member-export-dialog" role="dialog" aria-modal="true" aria-labelledby="member-export-title" @keydown="trapFocus">
-      <div class="modal-heading"><div><p class="eyebrow">人员信息统计</p><h3 id="member-export-title">导出人员信息 Excel</h3><p class="modal-subtitle">勾选所需列，并选择本次导出的人员范围。</p></div><button ref="closeButton" type="button" aria-label="关闭导出窗口" :disabled="downloading" @click="close">×</button></div>
+      <div class="modal-heading"><div><h3 id="member-export-title">导出人员信息 Excel</h3><p class="modal-subtitle">勾选所需列，并选择本次导出的人员范围。</p></div><button ref="closeButton" type="button" aria-label="关闭导出窗口" :disabled="downloading" @click="close">×</button></div>
       <div v-if="error" class="alert error" role="alert">{{ error }}<button type="button" @click="options ? loadPreview() : load()">重试</button></div>
       <div v-if="loading" class="loading-panel compact">正在读取导出选项…</div>
       <template v-else-if="options">

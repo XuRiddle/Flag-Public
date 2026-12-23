@@ -25,5 +25,5 @@ onMounted(() => { void load(props.publicRead); });
   <small v-if="error" class="directory-retry">{{ error }} <button type="button" :disabled="disabled" @click="load(publicRead, true)">重新读取</button></small>
 </template>
 <style scoped>
-select { width:100%; min-width:0; }.directory-retry { display:block; color:var(--muted);font-size:11px;line-height:1.7;margin-top:6px; }.directory-retry button { color:var(--action-accent);border:0;background:transparent;cursor:pointer;padding:0;font:inherit;text-decoration:underline; }
+select { width:100%; min-width:0; }.directory-retry { display:block; color:var(--muted);font-size:11px;line-height:1.7;margin-top:6px; }.directory-retry button { color: var(--accent-text);border:0;background:transparent;cursor:pointer;padding:0;font:inherit;text-decoration:underline; }
 </style>

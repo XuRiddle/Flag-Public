@@ -158,16 +158,20 @@ before(async () => {
   zeroId = await addMember('stats_zero', '统计零记录成员');
   departedId = await addMember('stats_departed', '统计离队历史成员', false);
   await db.query(
-    `INSERT INTO semester_memberships (semester_id, user_id, member_type, account_role, org_unit)
-     SELECT $1, id, member_type, role, org_unit FROM users WHERE id = ANY($2::uuid[])`,
+    `INSERT INTO semester_memberships (semester_id, user_id, member_type, account_role, org_unit, duty_group)
+     SELECT $1, id, member_type, role, org_unit, 'TRAINING' FROM users WHERE id = ANY($2::uuid[])`,
     [activeId, [recordedId, zeroId]],
   );
-
-  await db.query(
-    `INSERT INTO member_department_memberships(semester_id,user_id,department_id,is_primary)
-     SELECT $1,member.id,department.id,TRUE FROM users member CROSS JOIN organization_departments department
-     WHERE member.id=ANY($2::uuid[]) AND department.code='TRAINING'`, [activeId,[recordedId,zeroId]],
+  // These fixtures are created after the department backfill. A display label
+  // alone does not place a member in the saber bearer's department scope.
+  const memberships = await db.query(
+    `INSERT INTO member_department_memberships (semester_id, user_id, department_id, is_primary)
+     SELECT m.semester_id, m.user_id, d.id, TRUE
+     FROM semester_memberships m JOIN organization_departments d ON d.code=m.duty_group AND d.is_active
+     WHERE m.semester_id=$1 AND m.user_id=ANY($2::uuid[])`,
+    [activeId, [recordedId, zeroId]],
   );
+  assert.equal(memberships.rowCount, 2);
 
   for (const status of ['PRESENT', 'EXPLAINED_LATE', 'UNEXCUSED_LATE', 'EARLY_LEAVE', 'ABSENT', 'LEAVE_PERSONAL', 'LEAVE_SICK']) {
     const id = await addSession({ name: `训练 ${status}`, attendance: status, withoutTime: status === 'PRESENT' });
@@ -235,12 +239,19 @@ test('主席团、当前有效刀手及独立开发者可查看全队统计', as
   }
 });
 
-test('开发者中心和操作日志按系统级别授权，普通管理员的旧日志能力无效', async () => {
+test('开发者身份可访问开发者中心和操作日志，旧 audit.read 不能替代职务授权 audit.logs.read', async () => {
   const audit = '/admin/audit-logs';
   const overview = '/developer/overview';
   const { user: admin } = await request('/auth/me', { actor: 'command001' });
-  assert.ok(!admin.capabilities.includes('audit.read'));
-  assert.ok(!admin.capabilities.includes('audit.logs.read'));
+  assert.equal(admin.role, 'admin');
+  assert.equal(admin.systemAccessLevel, 'TEAM');
+  // Legacy role mappings remain on disk, but cannot confer either developer page.
+  const legacy = await db.query("SELECT 1 FROM role_capabilities WHERE role='admin' AND capability_code='audit.read'");
+  assert.equal(legacy.rowCount, 1);
+  for (const capability of ['audit.read', 'audit.logs.read', 'developer.settings.manage']) {
+    assert.ok(!admin.capabilities.includes(capability));
+    assert.ok(!admin.globalCapabilities.includes(capability));
+  }
   for (const route of [audit, overview]) {
     await request(route, { status: 401 });
     for (const actor of ['command001', 'reserve001', 'visitor001']) {
@@ -251,6 +262,20 @@ test('开发者中心和操作日志按系统级别授权，普通管理员的�
     "INSERT INTO audit_logs(actor_id, action, entity_type) VALUES ($1, 'test.audit_scope', 'semester') RETURNING id",
     [adminId],
   );
+  await db.query(`INSERT INTO organization_position_grants(position_code, capability_code, scope_type)
+    VALUES ('TEAM_ADMIN', 'audit.logs.read', 'GLOBAL')`);
+  try {
+    const { user: delegated } = await request('/auth/me', { actor: 'command001' });
+    assert.equal(delegated.systemAccessLevel, 'TEAM');
+    assert.ok(delegated.globalCapabilities.includes('audit.logs.read'));
+    assert.ok(!delegated.capabilities.includes('audit.read'));
+    const logs = await request(audit + '?action=test.audit_scope', { actor: 'command001' });
+    assert.deepEqual(logs.items.map(({ id }) => id), [entry.id]);
+    await request(overview, { actor: 'command001', status: 403 });
+  } finally {
+    await db.query("DELETE FROM organization_position_grants WHERE position_code='TEAM_ADMIN' AND capability_code='audit.logs.read'");
+  }
+  await request(audit, { actor: 'command001', status: 403 });
   const actor = 'developer001';
   const { user } = await request('/auth/me', { actor });
   assert.equal(user.role, 'member');
@@ -284,6 +309,14 @@ test('综合 Excel 和业务快照只向兼具管理员和开发者身份的账�
   assert.ok(usualSnapshot.excludes.includes('audit_logs'));
   assert.ok(!Object.hasOwn(usualSnapshot.data, 'audit_logs'));
   assert.ok(usualSnapshot.data.users.length > 0);
+  assert.ok(!Object.hasOwn(usualSnapshot.data, 'developer_monitor_settings'));
+  assert.ok(!JSON.stringify(usualSnapshot.data).includes('"password_hash"'));
+  for (const name of ['member_department_memberships','member_departures','organization_position_grants',
+    'training_session_participants','competition_group_members','leave_cancellation_requests','semester_result_versions',
+    'asset_loan_return_requests','asset_variant_reclassifications']) {
+    assert.ok(Array.isArray(usualSnapshot.data[name]), name);
+  }
+  assert.deepEqual(usualSnapshot.data.attendance_automation_rules.map(r=>r.session_type).sort(), ['TASK','TRAINING']);
   const usualExcel = await excel();
   assert.equal(usualExcel.getWorksheet('操作日志'), undefined);
   assert.ok(usualExcel.worksheets.length > 0);
@@ -291,6 +324,13 @@ test('综合 Excel 和业务快照只向兼具管理员和开发者身份的账�
   try {
     await request('/admin/audit-logs', { actor });
     const privilegedSnapshot = await request('/reports/backup.json', { actor });
+    const tables = (await db.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows;
+    // Every new table must be consciously included, projected, or excluded.
+    assert.deepEqual([...Object.keys(privilegedSnapshot.data),
+      ...privilegedSnapshot.excludes.filter(key => key !== 'password_hash')].sort(), tables.map(row=>row.tablename).sort());
+    for (const name of ['registration_rate_limits','notification_templates','asset_display_preferences','notification_reads']) {
+      assert.ok(!Object.hasOwn(privilegedSnapshot.data, name));
+    }
     assert.ok(privilegedSnapshot.data.audit_logs.length > 0);
     assert.ok(!privilegedSnapshot.excludes.includes('audit_logs'));
     const privilegedExcel = await excel();

@@ -190,7 +190,7 @@ test('预览失败或弹窗卸载后返回的过期预览不能启用删除', as
 });
 
 function attendance(respond, canManage = true) {
-  return setup('views/AttendanceView.vue', 'sessions,selectedId,selected,members,canCancelSelected,cancelSessionLabel,deletionTarget,notice,error,loadSessions,selectSession,onSessionDeleted,cancelledSessions,showCancelledHistory,cancelledHistorySessionId,deleteCancelledSession,cancelSession,cancelForm', {
+  return setup('views/AttendanceView.vue', 'sessions,selectedId,selected,members,canCancelSelected,cancelSessionLabel,deletionTarget,notice,error,loadSessions,selectSession,onSessionDeleted,cancelledSessions,archiveKind,archiveSessionId,deleteCancelledSession,cancelSession,cancelForm', {
     isObserver: vue.ref(false), hasCapability: () => canManage, useRoute: () => ({ query: {} }), api: respond,
     attendanceSessionType: (item) => item.sessionType ?? (item.trainingPeriod === 'TASK' ? 'TASK' : 'TRAINING'),
   });
@@ -245,6 +245,7 @@ test('取消后自动选中下一场，取消最后一场清空详情，原场�
     if (endpoint.endsWith('/sessions/cancelled')) return [...archive];
     if (endpoint.endsWith('/sessions')) return [...rows];
     const id = endpoint.split('/')[3];
+    if (endpoint.endsWith('/summary')) return archive.find((row) => row.id === id);
     if (options?.method === 'POST') {
       writes.push({ id, body: JSON.parse(options.body) });
       archive.push({ ...rows.find((row) => row.id === id), status: 'CANCELLED' });
@@ -257,13 +258,14 @@ test('取消后自动选中下一场，取消最后一场清空详情，原场�
   await state.loadSessions('first');
   state.cancelForm.reason = '天气原因'; await state.cancelSession();
   assert.equal(state.error.value, ''); assert.equal(state.selectedId.value, 'next');
-  assert.equal(state.cancelledSessions.value.length, 1); assert.equal(state.showCancelledHistory.value, false);
+  assert.equal(state.cancelledSessions.value.length, 0); assert.equal(state.archiveKind.value, null);
   assert.equal(writes[0].body.reason, '天气原因');
   await state.cancelSession();
   assert.equal(state.error.value, ''); assert.equal(state.selected.value, null); assert.equal(state.selectedId.value, '');
-  assert.equal(state.cancelledSessions.value.length, 2); assert.equal(writes.length, 2);
+  assert.equal(state.cancelledSessions.value.length, 0); assert.equal(writes.length, 2);
   await state.loadSessions('first');
-  assert.equal(state.showCancelledHistory.value, true); assert.equal(state.cancelledHistorySessionId.value, 'first');
+  assert.equal(state.cancelledSessions.value.length, 2);
+  assert.equal(state.archiveKind.value, 'cancelled'); assert.equal(state.archiveSessionId.value, 'first');
   assert.equal(state.selected.value, null);
 });
 
@@ -273,8 +275,8 @@ test('取消存档可抹除训练与任务，需管理权限且场次和学期�
   for (const patch of [{ status: 'CLOSED' }, { semesterStatus: 'CLOSED' }, { semesterStatus: 'DRAFT' }, { finalizedAt: '2026-10-15' }]) {
     state.deleteCancelledSession({ ...row, ...patch }); assert.equal(state.deletionTarget.value, null);
   }
-  state.showCancelledHistory.value = true; state.deleteCancelledSession(row);
-  assert.equal(state.showCancelledHistory.value, false); assert.equal(state.deletionTarget.value.id, row.id);
+  state.archiveKind.value = 'cancelled'; state.deleteCancelledSession(row);
+  assert.equal(state.archiveKind.value, null); assert.equal(state.deletionTarget.value.id, row.id);
   state.deleteCancelledSession({ ...row, sessionType: 'TASK' });
   assert.equal(state.deletionTarget.value.sessionType, 'TASK');
   const denied = attendance(() => {}, false);
@@ -283,7 +285,7 @@ test('取消存档可抹除训练与任务，需管理权限且场次和学期�
 
 test('普通场次和封账历史共用日期、中队、训练类型筛选，未筛选时按时间升序', async () => {
   const state = setup('views/AttendanceView.vue',
-    'sessions,historySessions,cancelledSessions,filters,filteredSessions,filteredHistorySessions,filteredCancelledSessions,selectedId,availableSquadrons,availableGroups,clearFilters', {
+    'sessions,historySessions,cancelledSessions,filters,filteredSessions,filteredArchiveSessions,archiveKind,selectedId,availableSquadrons,availableGroups,clearFilters', {
       isObserver: vue.ref(false), hasCapability: () => true, useRoute: () => ({ query: {} }),
       api: async (endpoint) => ({ session: { id: endpoint.split('/').at(-1), sessionType: 'TRAINING', semesterStatus: 'ACTIVE' }, members: [], options: [] }),
     });
@@ -297,30 +299,32 @@ test('普通场次和封账历史共用日期、中队、训练类型筛选，�
   assert.deepEqual(Array.from(state.filteredSessions.value, (item) => item.id), ['early', 'same-day', 'later']);
   assert.equal(state.availableSquadrons.value.length, 2);
   assert.equal(state.availableGroups.value[0].id, 'group-b');
+  state.archiveKind.value = 'cancelled';
   state.filters.groupId = 'group-b'; state.filters.trainingPeriod = 'TASK';
-  assert.deepEqual(Array.from(state.filteredCancelledSessions.value, (item) => item.id), ['cancelled']);
+  assert.deepEqual(Array.from(state.filteredArchiveSessions.value, (item) => item.id), ['cancelled']);
   assert.equal(state.filteredSessions.value.length, 0);
+  state.archiveKind.value = 'history';
   state.clearFilters();
   state.filters.startDate = '2026-09-24';
   assert.deepEqual(Array.from(state.filteredSessions.value, (item) => item.id), ['same-day', 'later']);
-  assert.deepEqual(Array.from(state.filteredHistorySessions.value, (item) => item.id), ['archived']);
+  assert.deepEqual(Array.from(state.filteredArchiveSessions.value, (item) => item.id), ['archived']);
   state.filters.endDate = '2026-09-24';
   assert.equal(state.filteredSessions.value.length, 0);
-  assert.equal(state.filteredHistorySessions.value.length, 1);
+  assert.equal(state.filteredArchiveSessions.value.length, 1);
   state.filters.endDate = '';
   state.filters.squadronId = 'squad-a'; state.filters.trainingPeriod = 'SPECIAL';
   assert.deepEqual(Array.from(state.filteredSessions.value, (item) => item.id), ['same-day']);
-  assert.deepEqual(Array.from(state.filteredHistorySessions.value, (item) => item.id), ['archived']);
+  assert.deepEqual(Array.from(state.filteredArchiveSessions.value, (item) => item.id), ['archived']);
   state.filters.squadronId = '__all_team__';
   assert.equal(state.filteredSessions.value.length, 0);
   state.clearFilters();
   assert.equal(state.filteredSessions.value.length, 3);
   state.filters.endDate = '2026-09-24';
   assert.deepEqual(Array.from(state.filteredSessions.value, (item) => item.id), ['early']);
-  assert.deepEqual(Array.from(state.filteredHistorySessions.value, (item) => item.id), ['archived']);
+  assert.deepEqual(Array.from(state.filteredArchiveSessions.value, (item) => item.id), ['archived']);
   state.filters.startDate = '2026-09-25';
   assert.equal(state.filteredSessions.value.length, 0);
-  assert.equal(state.filteredHistorySessions.value.length, 0);
+  assert.equal(state.filteredArchiveSessions.value.length, 0);
   await vue.nextTick();
 });
 
@@ -354,11 +358,11 @@ test('已有请假时仍可编辑训练人员范围，须明确处理方式后�
     'selected,canManageSelected,editDetailsLocked,editForm,showEditForm,audiencePreview,audienceResolution,transferSessionId,editError,openEditSession,loadAudiencePreview,saveAudienceEdit,saveSessionEdit', {
       isObserver: vue.ref(false), hasCapability: () => true, useRoute: () => ({ query: {} }),
       api: async (endpoint, options) => {
+        if (endpoint.endsWith('/scheduling-context')) return { squadrons: [] };
         calls.push({ endpoint, method: options?.method, body: options?.body && JSON.parse(options.body) });
         if (endpoint.endsWith('/audience-preview')) return preview;
         if (endpoint.endsWith('/audience')) return { message: '已转移' };
         if (endpoint.endsWith('/sessions/history')) return [];
-        if (endpoint.endsWith('/scheduling-context')) return { semester: null, squadrons: [] };
         if (endpoint.endsWith('/sessions')) return [current];
         return { session: current, members: [], options: [] };
       },
@@ -392,7 +396,8 @@ test('快速更换目标中队时过期预览不能覆盖当前选择，失败�
   const state = setup('views/AttendanceView.vue',
     'selected,editForm,audiencePreview,editError,showEditForm,openEditSession,loadAudiencePreview', {
       isObserver: vue.ref(false), hasCapability: () => true, useRoute: () => ({ query: {} }),
-      api: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+      api: (endpoint) => endpoint.endsWith('/scheduling-context') ? Promise.resolve({ squadrons: [] })
+        : new Promise((resolve, reject) => pending.push({ resolve, reject })),
     });
   state.selected.value = { id: 'source', name: '训练', sessionType: 'TRAINING', targetSquadronId: null,
     scheduledAt: null, location: null, status: 'OPEN', semesterStatus: 'ACTIVE', finalizedAt: null, leaveCount: 0, recordedCount: 0 };
@@ -430,6 +435,7 @@ function settlementView() {
     api:async(endpoint,options)=>{
       calls.push({endpoint,options});
       if(options?.method==='PUT'){session.finalizedAt='2026-09-21T12:00:00Z';return {message:'封账完成'};}
+       if(endpoint.endsWith('/summary'))return {...session};
        if(endpoint.endsWith('/scheduling-context'))return {semester:null};
        if(endpoint.endsWith('/sessions/history'))return session.finalizedAt ? [session] : [];
        if(endpoint.endsWith('/sessions/cancelled'))return [];

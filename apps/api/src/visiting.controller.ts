@@ -37,9 +37,12 @@ export class VisitingController {
            (SELECT COUNT(*)::int FROM training_sessions session
              WHERE session.semester_id = semester.id AND session.status <> 'CANCELLED'
                AND session.session_type = 'TASK') AS "taskCount",
-           (SELECT SUM(result.volunteer_hours)::float8 FROM semester_final_results result
+           (SELECT SUM(COALESCE((latest.results->(result.user_id::text)->>'volunteerHours')::numeric,result.volunteer_hours))::float8
+             FROM semester_final_results result
              WHERE result.semester_id = semester.id AND result.role <> 'observer') AS "finalHours"
-         FROM semesters semester WHERE semester.status = 'CLOSED'
+         FROM semesters semester LEFT JOIN LATERAL (
+            SELECT v.results FROM semester_result_versions v WHERE v.semester_id=semester.id ORDER BY v.edition DESC LIMIT 1
+         ) latest ON TRUE WHERE semester.status = 'CLOSED'
          ORDER BY semester.ends_on DESC, semester.id DESC`,
       ),
     ]);

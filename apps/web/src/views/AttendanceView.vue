@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { formatChineseDate, formatChineseDateTime } from '../date-display';
+import PageHeading from '../components/PageHeading.vue';
+import { formatChineseDate, formatChineseDateTime, formatChineseMonthDay } from '../date-display';
 import { attendanceAudienceLabel, attendanceRouteName, attendanceSessionType, type AttendanceSessionType } from '../attendance-navigation';
-import { sessionTimeLabel } from '../training-schedule';
-import { validTimeRange } from '../training-planner';
+import { scheduleTime, sessionTimeLabel } from '../training-schedule';
+import { trainingMemberMatchesCategory, validTimeRange, type TrainingMemberCategory } from '../training-planner';
 import { session as authSession } from '../api';
 import { isObserver } from '../api';
 import { displayAccountId } from '../account-display';
@@ -13,14 +14,15 @@ import AttendanceSessionFilters from '../components/AttendanceSessionFilters.vue
 import TrainingAttendanceCategorySwitch from '../components/TrainingAttendanceCategorySwitch.vue';
 import TrainingGroupsDialog from '../components/TrainingGroupsDialog.vue';
 import TrainingMemberPicker from '../components/TrainingMemberPicker.vue';
+import SessionRosterDialog from '../components/SessionRosterDialog.vue';
 import type { TrainingGroup, TrainingGroupMember } from '../training-group-types';
 import { trainingPeriodLabels, type TrainingPeriod } from '../training-planner';
 import { taskSizeLabels, type TaskSize } from '../task-planner';
 import { matchesMemberCategory, type TrainingAttendanceCategory } from '../member-profile';
-import { api, hasCapability } from '../api';
+import { api, ApiError, hasCapability } from '../api';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import EmptyState from '../components/EmptyState.vue';
-import { IconMail } from '@tabler/icons-vue';
+import { IconCalendarCancel, IconFilter, IconFlag, IconHistory, IconMail, IconSearch, IconX } from '@tabler/icons-vue';
 import type { MemberType } from '../types';
 import { squadAttendanceRecords } from '../view-access';
 
@@ -45,13 +47,14 @@ interface TrainingSession {
   trainingPeriod: TrainingPeriod | 'TASK';
   targetSquadronId: string | null;
   targetSquadronName: string | null;
+  targetMemberCategory?: TrainingMemberCategory | null;
   targetGroupId?: string | null;
   targetGroupName?: string | null;
   participantIds?: string[];
   memberScopeLimited?: boolean;
   canManageEntireAudience?: boolean;
   taskSize?: TaskSize | null;
-  taskRule?: { version: string; points: number } | null;
+  taskRule?: { version: string; points: number; exceptionPoints?: number } | null;
   taskNotes?: string;
   scheduledAt: string | null; endsAt: string | null;
   location: string | null;
@@ -73,10 +76,13 @@ interface HistorySession {
   id: string; name: string; sessionDate: string; trainingPeriod: TrainingPeriod | 'TASK';
   scheduledAt: string | null; endsAt: string | null; location: string | null; targetSquadronId: string | null;
   targetSquadronName: string | null; targetGroupId?: string | null; targetGroupName?: string | null; semesterName: string; recordedCount: number;
+  targetMemberCategory?: TrainingMemberCategory | null;
   sessionType?: AttendanceSessionType; taskSize?: TaskSize | null;
   status?: string; semesterStatus?: string; finalizedAt?: string | null;
   cancellationReason?: string | null; cancelledAt?: string | null; cancelledByName?: string | null;
 }
+type SessionSummary = Pick<TrainingSession, 'id' | 'sessionType' | 'status' | 'finalizedAt'>;
+type ArchiveKind = 'history' | 'cancelled';
 interface AttendanceMember {
   id: string;
   username: string;
@@ -91,12 +97,6 @@ interface AttendanceMember {
   canEditAttendance?: boolean;
   savedStatus: AttendanceStatus;
   savedNotes: string;
-}
-interface SchedulingSemester {
-  id: string;
-  name: string;
-  startsOn: string;
-  endsOn: string;
 }
 interface AudiencePreview {
   impactRevision: string;
@@ -113,30 +113,25 @@ const sessionKind = taskAttendance ? '任务' : '训练';
 const canManageAttendance = computed(() => !isObserver.value && hasCapability('attendance.manage'));
 const squadAttendanceOnly = computed(() => !isObserver.value && !canManageAttendance.value && hasCapability(squadAttendanceRecords));
 const sessions = ref<TrainingSession[]>([]);
+const showClosed = ref(false);
+const now = ref(Date.now());
+let sessionClock: ReturnType<typeof setInterval> | undefined;
 const historySessions = ref<HistorySession[]>([]);
-const historySessionId = ref('');
 const cancelledSessions = ref<HistorySession[]>([]);
 const selectedId = ref('');
 const memberSearch = ref('');
 const trainingCategory = ref<TrainingAttendanceCategory>('');
 const memberStatusFilter = ref<'leave' | 'exception' | null>(null);
 const selected = ref<TrainingSession | null>(null);
-const registrationHint = computed(() => {
-  const current = selected.value;
-  if (!current) return '';
-  if (current.sessionType === 'TASK') return current.status === 'CLOSED'
-    ? '封账会保存当前核对结果并正式入账加减分。封账后考勤记录锁定。'
-    : '保存仅更新待入账加减分。关闭后仍可核对考勤，出任务人员全部登记后可手动封账。';
-  if (current.status === 'CLOSED') {
-    const time = current.automaticSealAt ? `自动封账到期时间为 ${formatChineseDateTime(current.automaticSealAt, { seconds: false })}。` : '';
-    return `${time}待审批请假或销假需先处理。封账前仍可核对考勤。`;
-  }
-  const time = current.automaticCloseAt ? `自动关闭到期时间为 ${formatChineseDateTime(current.automaticCloseAt, { seconds: false })}。` : '';
-  return `${time}自动关闭会先补存缺少的考勤，已批准请假沿用审批结果。`;
-});
+const staleDraft = ref(false);
 const members = ref<AttendanceMember[]>([]);
 const options = ref<AttendanceOption[]>([]);
 const loading = ref(true);
+const attendanceSummary = computed(() => {
+  if (loading.value || !sessions.value.length) return '';
+  const closed = sessions.value.filter(item => item.status === 'CLOSED').length;
+  return `${sessions.value.length - closed} 场登记中 · ${closed} 场待封账`;
+});
 const detailLoading = ref(false);
 const saving = ref(false);
 const error = ref('');
@@ -146,13 +141,16 @@ const schedulingGroups = ref<Array<{ id: string; name: string; memberCount: numb
 const editCandidates = ref<TrainingGroupMember[]>([]);
 const editParticipantIds = ref<string[] | null>(null);
 const editRosterLoading = ref(false);
-const showHistory = ref(false);
-const showCancelledHistory = ref(false);
-const cancelledHistorySessionId = ref('');
+const editContextLoading = ref(false);
+const editContextError = ref('');
+const archiveKind = ref<ArchiveKind | null>(null);
+const archiveSessionId = ref('');
+const archiveLoading = ref(false);
+const archiveError = ref('');
 const showEditForm = ref(false);
+const showRoster = ref(false);
 const showCancelForm = ref(false);
 const deletionTarget = ref<Pick<TrainingSession, 'id' | 'name' | 'sessionDate' | 'sessionType'> | null>(null);
-const schedulingSemester = ref<SchedulingSemester | null>(null);
 const schedulingSquadrons = ref<{ id: string; name: string }[]>([]);
 const editingSession = ref(false);
 const editingAudience = ref(false);
@@ -174,6 +172,8 @@ let sealTimer: ReturnType<typeof setTimeout> | undefined;
 let sealClock: ReturnType<typeof setInterval> | undefined;
 let detailRequest = 0;
 let listRequest = 0;
+let archiveRequest = 0;
+let refreshingSessions = false;
 let disposed = false;
 
 const leaveStatuses: AttendanceStatus[] = ['LEAVE_APPROVED', 'LEAVE_PERSONAL', 'LEAVE_SICK'];
@@ -194,8 +194,7 @@ const visibleMembers = computed(() => {
 function toggleMemberStatusFilter(value: 'leave' | 'exception') {
   memberStatusFilter.value = memberStatusFilter.value === value ? null : value;
 }
-const statusLabel = computed(() => Object.fromEntries(options.value.map((item) => [item.value, item.label])) as Record<AttendanceStatus, string>);
-const sessionMutable = computed(() => (canManageAttendance.value || squadAttendanceOnly.value) && Boolean(selected.value)
+const sessionMutable = computed(() => !staleDraft.value && (canManageAttendance.value || squadAttendanceOnly.value) && Boolean(selected.value)
   && !selected.value?.finalizedAt && ['ACTIVE', 'REVIEW'].includes(selected.value?.semesterStatus ?? ''));
 const canEditAttendance = computed(() => sessionMutable.value && selected.value?.status !== 'CANCELLED' && !saving.value && !sealPending.value);
 const canManageWholeSession = computed(() => canManageAttendance.value && sessionMutable.value && selected.value?.canManageEntireAudience !== false);
@@ -203,10 +202,15 @@ const editableCategoryMembers = computed(() => categoryMembers.value.filter((mem
 const canManageSelected = computed(() => canManageWholeSession.value && canEditAttendance.value && !detailLoading.value
   && !['CLOSED', 'CANCELLED'].includes(selected.value!.status)
   && (selected.value!.sessionType === 'TRAINING' || (selected.value!.recordedCount === 0 && selected.value!.leaveCount === 0)));
+const canAdjustRoster = computed(() => canManageWholeSession.value && canEditAttendance.value && !detailLoading.value
+  && selected.value && selected.value.sessionType === attendanceType
+  && (selected.value.sessionType === 'TRAINING' || Boolean(selected.value.taskSize))
+  && ['PLANNED', 'OPEN'].includes(selected.value.status));
 const canEmailSelected = computed(() => canManageWholeSession.value && !detailLoading.value && !saving.value && !sealPending.value
   && ['PLANNED', 'OPEN'].includes(selected.value?.status ?? '')
-  && selected.value!.sessionDate >= new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10));
+  && selected.value!.sessionDate >= new Date(now.value + 8 * 3600000).toISOString().slice(0, 10));
 const unsavedAttendanceStatus = computed(() => members.value.some((m) => m.attendanceStatus !== m.savedStatus));
+const hasDraft = computed(() => unsavedAttendanceStatus.value || members.value.some(member => member.notes !== member.savedNotes));
 const editDetailsLocked = computed(() => Boolean(selected.value?.leaveCount || selected.value?.recordedCount));
 const audienceChanged = computed(() => selected.value?.sessionType === 'TRAINING'
   && (editForm.targetSquadronId !== (selected.value.targetSquadronId ?? '')
@@ -230,7 +234,8 @@ const editGroups = computed(() => {
   return [...values.values()];
 });
 const editRosterMembers = computed(() => {
-  const values = new Map(editCandidates.value.map((item) => [item.id, { ...item, eligible: true }]));
+  const values = new Map(editCandidates.value.filter(item => trainingMemberMatchesCategory(item.memberType, selected.value?.targetMemberCategory))
+    .map((item) => [item.id, { ...item, eligible: true }]));
   for (const item of members.value) {
     if (!values.has(item.id)) values.set(item.id, { ...item, eligible: false });
   }
@@ -258,6 +263,10 @@ const availableGroups = computed(() => {
   return [...values].map(([id, name]) => ({ id, name }));
 });
 interface FilterableSession { id: string; sessionDate: string; scheduledAt: string | null; endsAt: string | null; targetSquadronId: string | null; targetGroupId?: string | null; taskSize?: TaskSize | null; trainingPeriod: string }
+function sessionTimeOrder(item: FilterableSession) {
+  // Legacy sessions without a start time sort last on their Shanghai calendar day.
+  return Date.parse(item.scheduledAt ?? `${item.sessionDate}T23:59:59.999+08:00`);
+}
 function filterSessionRows<T extends FilterableSession>(rows: T[]): T[] {
   if (filters.startDate && filters.endDate && filters.startDate > filters.endDate) return [];
   return rows.filter((item) => (!filters.startDate || item.sessionDate >= filters.startDate)
@@ -268,27 +277,60 @@ function filterSessionRows<T extends FilterableSession>(rows: T[]): T[] {
         && (!filters.groupId || item.targetGroupId === filters.groupId)
         && (!filters.trainingPeriod || item.trainingPeriod === filters.trainingPeriod)))
     .sort((a, b) => a.sessionDate.localeCompare(b.sessionDate)
-      || (a.scheduledAt && b.scheduledAt ? a.scheduledAt.localeCompare(b.scheduledAt) : a.scheduledAt ? -1 : b.scheduledAt ? 1 : 0)
+      || sessionTimeOrder(a) - sessionTimeOrder(b)
       || a.id.localeCompare(b.id));
 }
-const filteredSessions = computed(() => filterSessionRows(sessions.value));
-const filteredHistorySessions = computed(() => filterSessionRows(historySessions.value));
-const filteredCancelledSessions = computed(() => filterSessionRows(cancelledSessions.value));
-function openFinalizedHistory(id = '') {
-  historySessionId.value = id;
-  showCancelledHistory.value = false;
-  showHistory.value = true;
+const matchingSessions = computed(() => filterSessionRows(sessions.value));
+const filteredSessions = computed(() => showClosed.value ? matchingSessions.value
+  : matchingSessions.value.filter(item => item.status !== 'CLOSED'));
+const onlyClosed = computed(() => matchingSessions.value.length > 0 && !filteredSessions.value.length);
+const nextSessionId = computed(() => filteredSessions.value.find(item =>
+  (item.status === 'OPEN' || item.status === 'PLANNED') && sessionTimeOrder(item) > now.value)?.id);
+
+function confirmHideClosed(event: MouseEvent) {
+  if (!showClosed.value || selected.value?.status !== 'CLOSED') return;
+  if (hasDraft.value && !window.confirm('本场考勤有未保存的修改。隐藏已关闭场次会放弃这些修改，确定继续吗？')) {
+    event.preventDefault();
+  }
 }
-function openCancelledHistory(id = '') {
-  cancelledHistorySessionId.value = id;
-  showHistory.value = false;
-  showCancelledHistory.value = true;
+
+const archiveSessions = computed(() => archiveKind.value === 'cancelled' ? cancelledSessions.value : historySessions.value);
+const filteredArchiveSessions = computed(() => filterSessionRows(archiveSessions.value));
+const matchesPage = (item: TrainingSession | HistorySession) => !attendanceType || attendanceSessionType(item) === attendanceType;
+const isCurrentSession = (item: TrainingSession) => matchesPage(item) && !item.finalizedAt && item.status !== 'CANCELLED';
+const sessionTypeQuery = attendanceType ? `?sessionType=${attendanceType}` : '';
+const currentSessionsPath = `/attendance/sessions${sessionTypeQuery}`;
+
+async function openArchive(kind: ArchiveKind, id = '') {
+  if (disposed) return;
+  const request = ++archiveRequest;
+  archiveKind.value = kind;
+  archiveSessionId.value = id;
+  archiveLoading.value = true;
+  archiveError.value = '';
+  try {
+    const rows = await api<HistorySession[]>(`/attendance/sessions/${kind}${sessionTypeQuery}`);
+    if (request !== archiveRequest) return;
+    const target = kind === 'history' ? historySessions : cancelledSessions;
+    target.value = rows.filter(matchesPage);
+  } catch (reason) {
+    if (request === archiveRequest) archiveError.value = reason instanceof Error ? reason.message : '考勤档案加载失败';
+  } finally {
+    if (request === archiveRequest) archiveLoading.value = false;
+  }
+}
+function reloadArchive() {
+  if (archiveKind.value) void openArchive(archiveKind.value, archiveSessionId.value);
+}
+function closeArchive() {
+  archiveRequest++;
+  archiveKind.value = null;
 }
 function deleteCancelledSession(item: Pick<HistorySession,
   'id' | 'name' | 'sessionDate' | 'sessionType' | 'trainingPeriod' | 'status' | 'semesterStatus' | 'finalizedAt'>) {
   if (!canManageAttendance.value || item.status !== 'CANCELLED'
     || item.finalizedAt || !['ACTIVE', 'REVIEW'].includes(item.semesterStatus ?? '')) return;
-  showCancelledHistory.value = false;
+  closeArchive();
   deletionTarget.value = {
     id: item.id, name: item.name, sessionDate: item.sessionDate, sessionType: attendanceSessionType(item),
   };
@@ -296,6 +338,7 @@ function deleteCancelledSession(item: Pick<HistorySession,
 function clearFilters() { Object.assign(filters, { startDate: '', endDate: '', squadronId: '', groupId: '', trainingPeriod: '', taskSize: '' }); }
 function clearSelection() {
   undoSeal();
+  staleDraft.value = false;
   detailRequest++;
   selectedId.value = '';
   memberSearch.value = '';
@@ -305,7 +348,7 @@ function clearSelection() {
   options.value = [];
   detailLoading.value = false;
 }
-watch(() => [filters.startDate, filters.endDate, filters.squadronId, filters.groupId, filters.trainingPeriod, filters.taskSize], () => {
+watch(() => [showClosed.value, filters.startDate, filters.endDate, filters.squadronId, filters.groupId, filters.trainingPeriod, filters.taskSize], () => {
   if (filteredSessions.value.some((item) => item.id === selectedId.value)) return;
   const first = filteredSessions.value[0];
   if (first) void selectSession(first.id);
@@ -316,48 +359,47 @@ const memberTypeLabels: Record<MemberType, string> = {
   reserve_first: '预备役', reserve_second: '预备役', formal: '正式役', retained: '留队', retired: '退役',
 };
 
+async function lookupSession(id: string) {
+  try {
+    return await api<SessionSummary>(`/attendance/sessions/${encodeURIComponent(id)}/summary`);
+  } catch (reason) {
+    if (reason instanceof ApiError && (reason.status === 400 || reason.status === 404)) return undefined;
+    throw reason;
+  }
+}
+
 async function loadSessions(preferredId?: string) {
   if (disposed) return;
   const request = ++listRequest;
   loading.value = true;
+  error.value = '';
   try {
     const legacy = route.name === 'attendance';
-    const [sessionRows, historyRows, cancelledRows, context] = await Promise.all([
-      api<TrainingSession[]>('/attendance/sessions'),
-      api<HistorySession[]>('/attendance/sessions/history'),
-      api<HistorySession[]>('/attendance/sessions/cancelled'),
-      legacy || taskAttendance || squadAttendanceOnly.value ? null
-        : api<{ semester: SchedulingSemester | null; squadrons: { id: string; name: string }[]; groups?: typeof schedulingGroups.value }>('/attendance/scheduling-context'),
-    ]);
+    const rows = legacy ? [] : await api<TrainingSession[]>(currentSessionsPath);
     if (request !== listRequest) return;
-    const linkedSession = preferredId && (sessionRows.find((item) => item.id === preferredId)
-      ?? historyRows.find((item) => item.id === preferredId) ?? cancelledRows.find((item) => item.id === preferredId));
+    const linkedSession = preferredId ? rows.find((item) => item.id === preferredId) ?? await lookupSession(preferredId) : undefined;
+    if (request !== listRequest) return;
     const linkedType = (legacy || attendanceType) && linkedSession ? attendanceSessionType(linkedSession) : undefined;
     if (legacy || (linkedType && linkedType !== attendanceType)) {
-      // Resolve historical shortcuts before exposing the list or fetching a roster from the wrong page.
       await router.replace({ name: attendanceRouteName(linkedType ?? 'TRAINING'), query: route.query, hash: route.hash });
       return;
     }
-    const matchesScope = (item: HistorySession | TrainingSession) => !attendanceType || attendanceSessionType(item) === attendanceType;
-    const archivedIds = new Set(historyRows.map((item) => item.id));
-    sessions.value = sessionRows.filter((item) => matchesScope(item) && !item.finalizedAt && item.status !== 'CANCELLED' && !archivedIds.has(item.id));
-    historySessions.value = historyRows.filter(matchesScope);
-    cancelledSessions.value = cancelledRows.filter(matchesScope);
-    schedulingSemester.value = context?.semester ?? null;
-    schedulingSquadrons.value = context?.squadrons ?? [];
-    schedulingGroups.value = context?.groups ?? [];
+
+    sessions.value = rows.filter(isCurrentSession);
+    if (linkedSession?.status === 'CLOSED' && !linkedSession.finalizedAt) {
+      showClosed.value = true;
+      if (!matchingSessions.value.some(item => item.id === preferredId)) clearFilters();
+    }
+    loading.value = false;
     const preferred = preferredId || selectedId.value;
     const target = filteredSessions.value.find((item) => item.id === preferred)?.id || filteredSessions.value[0]?.id;
-    if (target) await selectSession(target);
-    else clearSelection();
+    const detail = target ? selectSession(target) : clearSelection();
+    if (preferredId) closeArchive();
+    const archive = linkedSession?.status === 'CANCELLED' ? openArchive('cancelled', linkedSession.id)
+      : linkedSession?.finalizedAt ? openArchive('history', linkedSession.id) : undefined;
+    await Promise.all([detail, archive]);
     if (request !== listRequest) return;
-    if (preferredId) {
-      showHistory.value = false;
-      showCancelledHistory.value = false;
-    }
-    if (preferredId && cancelledSessions.value.some((item) => item.id === preferredId)) openCancelledHistory(preferredId);
-    else if (preferredId && historySessions.value.some((item) => item.id === preferredId)) openFinalizedHistory(preferredId);
-    else if (preferredId && !linkedSession) error.value = '此场次已不存在或不在可查看范围。';
+    if (preferredId && !linkedSession) error.value = '此场次已不存在或不在可查看范围。';
   } catch (reason) {
     if (request === listRequest) error.value = reason instanceof Error ? reason.message : `${sessionKind}场次加载失败`;
   } finally {
@@ -365,9 +407,57 @@ async function loadSessions(preferredId?: string) {
   }
 }
 
+function canRefreshSessions() {
+  return Boolean(attendanceType) && !disposed && !loading.value && !detailLoading.value && !saving.value
+    && !sealPending.value && !showEditForm.value && !showRoster.value && !showCancelForm.value && !deletionTarget.value
+    && !archiveKind.value && !staleDraft.value;
+}
+
+async function refreshSessions() {
+  if (refreshingSessions || !canRefreshSessions()) return;
+  refreshingSessions = true;
+  const listVersion = listRequest;
+  const detailVersion = detailRequest;
+  try {
+    const rows = await api<TrainingSession[]>(currentSessionsPath);
+    if (!canRefreshSessions() || listRequest !== listVersion || detailRequest !== detailVersion) return;
+    const current = selected.value;
+    const updated = rows.filter(isCurrentSession);
+    const latest = updated.find(item => item.id === selectedId.value);
+    const changed = current && (!latest || latest.status !== current.status || latest.revision !== current.revision);
+    if (changed && hasDraft.value) {
+      staleDraft.value = true;
+      return;
+    }
+    sessions.value = updated;
+    if (current && latest && !changed) {
+      current.automaticCloseAt = latest.automaticCloseAt;
+      current.automaticSealAt = latest.automaticSealAt;
+      return;
+    }
+    const target = filteredSessions.value.find(item => item.id === selectedId.value) ?? filteredSessions.value[0];
+    if (target) await selectSession(target.id);
+    else clearSelection();
+  } catch {
+    // Retain the current page on a transient background failure and retry on the next tick.
+  } finally {
+    refreshingSessions = false;
+  }
+}
+
+function refreshVisibleSessions() {
+  if (!document.hidden) void refreshSessions();
+}
+
+function reloadStaleDraft() {
+  if (window.confirm('重新读取会放弃当前未保存的修改，确定继续吗？')) void loadSessions(selectedId.value);
+}
+
 async function selectSession(id: string) {
   if (disposed) return;
+  showRoster.value = false;
   undoSeal();
+  staleDraft.value = false;
   if (selectedId.value !== id) {
     memberSearch.value = '';
     memberStatusFilter.value = null;
@@ -398,6 +488,7 @@ async function selectSession(id: string) {
 }
 
 async function onSessionDeleted(message: string) {
+  cancelledSessions.value = cancelledSessions.value.filter((item) => item.id !== deletionTarget.value?.id);
   deletionTarget.value = null;
   notice.value = message;
   selectedId.value = '';
@@ -411,6 +502,15 @@ function localScheduledTime(value: string | null) {
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
   }).format(new Date(value));
+}
+
+async function rosterSaved(message: string) {
+  showRoster.value = false;
+  notice.value = message;
+  trainingCategory.value = '';
+  memberSearch.value = '';
+  memberStatusFilter.value = null;
+  await loadSessions(selectedId.value);
 }
 
 function openEditSession() {
@@ -430,12 +530,23 @@ function openEditSession() {
   editError.value = '';
   showEditForm.value = true;
   editParticipantIds.value = selected.value.targetGroupId ? [...(selected.value.participantIds ?? [])] : null;
+  if (selected.value.sessionType === 'TRAINING') void refreshGroups();
   if (selected.value.targetGroupId) void loadEditCandidates();
 }
 
 async function refreshGroups() {
-  try { const context = await api<{ groups: typeof schedulingGroups.value }>('/attendance/scheduling-context'); schedulingGroups.value = context.groups ?? []; }
-  catch (reason) { error.value = reason instanceof Error ? reason.message : '备赛小组刷新失败'; }
+  if (editContextLoading.value) return;
+  editContextLoading.value = true;
+  editContextError.value = '';
+  try {
+    const context = await api<{ squadrons: typeof schedulingSquadrons.value; groups?: typeof schedulingGroups.value }>('/attendance/scheduling-context');
+    schedulingSquadrons.value = context.squadrons ?? [];
+    schedulingGroups.value = context.groups ?? [];
+  } catch (reason) {
+    editContextError.value = reason instanceof Error ? reason.message : '发布对象加载失败';
+  } finally {
+    editContextLoading.value = false;
+  }
 }
 async function publishGroup(id: string) {
   showGroups.value = false;
@@ -459,7 +570,8 @@ async function syncGroupMembers() {
     if (request !== audienceRequest || !showEditForm.value || groupId !== editForm.targetGroupId) return;
     const group = result.groups.find((item) => item.id === groupId);
     if (!group) throw new Error('备赛小组已不可用，请重新选择');
-    editMembers(group.members.map((item) => item.id)); await loadAudiencePreview();
+    editMembers(group.members.filter(item => trainingMemberMatchesCategory(item.memberType, selected.value?.targetMemberCategory)).map(item => item.id));
+    await loadAudiencePreview();
   } catch (reason) { if (request === audienceRequest) editError.value = reason instanceof Error ? reason.message : '小组名单读取失败'; }
 }
 function audienceBody() {
@@ -623,7 +735,7 @@ async function saveAttendance(closeSession = false, finalizeSession = false) {
     notice.value = squadAttendanceOnly.value ? '本分队考勤已保存'
       : category ? (category === 'reserve' ? '预备役考勤已保存' : '正式役考勤已保存') : result.message;
     if (selected.value?.id === id) {
-      await loadSessions(id);
+      await loadSessions(closeSession ? undefined : id);
       if (selected.value?.id === id) {
         for (const member of members.value) Object.assign(member, otherDrafts.get(member.id));
       }
@@ -657,8 +769,11 @@ function startSeal() {
 }
 onBeforeUnmount(() => {
   disposed = true;
+  clearInterval(sessionClock);
+  if (attendanceType) document.removeEventListener('visibilitychange', refreshVisibleSessions);
   listRequest++;
   detailRequest++;
+  archiveRequest++;
   undoSeal();
 });
 
@@ -684,6 +799,11 @@ function sessionStatusClass(status: TrainingSession['status']) {
 }
 
 onMounted(async () => {
+  if (attendanceType) document.addEventListener('visibilitychange', refreshVisibleSessions);
+  sessionClock = setInterval(() => {
+    now.value = Date.now();
+    refreshVisibleSessions();
+  }, 30_000);
   await loadSessions(typeof route.query.sessionId === 'string' ? route.query.sessionId : undefined);
 });
 watch(() => route.query?.sessionId, (id) => {
@@ -692,116 +812,222 @@ watch(() => route.query?.sessionId, (id) => {
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div><p class="eyebrow">场次考勤</p><h2>{{ sessionKind }}考勤</h2><p v-if="squadAttendanceOnly">查看所带分队参与的{{ sessionKind }}场次，在封账前核对并保存本分队队员的考勤。</p><p v-else>按{{ sessionKind }}场次查看出勤、请假和异常记录。具备管理权限时可核对登记，关闭后继续复核，封账时正式入账并锁定记录。</p></div>
-    <div class="heading-actions"><RouterLink v-if="canManageAttendance && !taskAttendance" class="secondary-button" data-tutorial="training-groups" to="/training-groups">备赛小组管理</RouterLink><button class="secondary-button" data-tutorial="training-history" type="button" @click="openFinalizedHistory()">查看封账场次历史</button><button class="secondary-button" type="button" @click="openCancelledHistory()">查看已取消场次</button></div>
-  </section>
+  <PageHeading :eyebrow="squadAttendanceOnly ? '场次考勤 · 仅本分队' : '场次考勤'"
+    :title="`${sessionKind}考勤`" :subtitle="attendanceSummary">
+    <div class="attendance-toolbar">
+      <RouterLink v-if="canManageAttendance && !taskAttendance" class="secondary-button" data-tutorial="training-groups" to="/training-groups">
+        <IconFlag :size="17" aria-hidden="true" />备赛小组管理
+      </RouterLink>
+      <button class="secondary-button" data-tutorial="training-history" type="button" aria-label="查看封账场次历史" @click="openArchive('history')">
+        <IconHistory :size="17" aria-hidden="true" />封账历史
+      </button>
+      <button class="secondary-button" type="button" aria-label="查看已取消场次" @click="openArchive('cancelled')">
+        <IconCalendarCancel :size="17" aria-hidden="true" />已取消场次
+      </button>
+    </div>
+  </PageHeading>
 
-  <div v-if="notice" class="alert success">{{ notice }}<button @click="notice = ''">×</button></div>
-  <div v-if="error" class="alert error">{{ error }}<button @click="error = ''">×</button></div>
-  <div v-if="loading" class="loading-panel">正在读取{{ sessionKind }}场次…</div>
+  <div v-if="notice" class="alert success" role="status">{{ notice }}<button type="button" aria-label="关闭提示" @click="notice = ''">×</button></div>
+  <div v-if="error" class="alert error" role="alert">{{ error }}<button type="button" aria-label="关闭错误提示" @click="error = ''">×</button></div>
+  <div v-if="loading" class="loading-panel compact" role="status">正在读取{{ sessionKind }}场次…</div>
   <AttendanceSessionFilters v-else class="panel attendance-filter-panel" :filters="filters" :squadrons="availableSquadrons" :groups="availableGroups" :session-type="attendanceType" :disabled="saving" @change="Object.assign(filters, $event)" @clear="clearFilters" />
 
   <section v-if="!loading" class="session-layout">
     <aside class="panel session-list-panel">
-      <div class="panel-heading"><div><p class="eyebrow">{{ sessionKind }}场次</p><h3>场次列表</h3></div><span class="count-badge">{{ filteredSessions.length }}</span></div>
-      <EmptyState v-if="!filteredSessions.length" :title="sessions.length ? '没有符合筛选条件的场次' : `还没有待登记的${sessionKind}场次`" :description="sessions.length ? '请调整筛选条件后再试。' : '可通过右上角的历史入口查看已封账或已取消场次。'" />
-      <label v-if="filteredSessions.length" class="field-label mobile-session-picker"><span>选择{{ sessionKind }}场次</span><select :value="selectedId" :disabled="saving" @change="selectSession(($event.target as HTMLSelectElement).value)"><option v-for="item in filteredSessions" :key="item.id" :value="item.id">{{ formatChineseDate(item.sessionDate) }} · {{ item.name }} · {{ attendanceAudienceLabel(item) }} · {{ periodLabel(item) }}</option></select></label>
+      <div class="panel-heading">
+        <h3>场次列表</h3>
+        <span class="count-badge" aria-live="polite">{{ filteredSessions.length }}</span>
+      </div>
+      <label class="setting-toggle closed-sessions-toggle">
+        <span class="setting-toggle-copy">显示已关闭场次</span>
+        <input v-model="showClosed" class="setting-toggle-input" type="checkbox" role="switch"
+          :disabled="saving || sealPending" @click="confirmHideClosed" />
+        <span class="setting-toggle-track" aria-hidden="true"></span>
+      </label>
+      <p v-if="onlyClosed" class="session-list-empty">{{ matchingSessions.length }} 场{{ sessionKind }}已关闭，待封账</p>
+      <p v-else-if="!filteredSessions.length" class="session-list-empty">{{ sessions.length ? '没有符合筛选条件的场次' : `暂无待登记的${sessionKind}` }}</p>
+      <label v-if="filteredSessions.length" class="field-label mobile-session-picker">
+        <span>选择{{ sessionKind }}场次</span>
+        <span class="mobile-session-value">
+          <span v-if="selectedId === nextSessionId" class="next-session-dot" aria-hidden="true"></span>
+          <select :value="selectedId" :disabled="saving" @change="selectSession(($event.target as HTMLSelectElement).value)">
+            <option v-for="item in filteredSessions" :key="item.id" :value="item.id">
+              {{ item.id === nextSessionId ? '下一场 · ' : item.status === 'CLOSED' ? '已关闭 · ' : '' }}{{ item.name }} · {{ formatChineseMonthDay(item.sessionDate) }} {{ scheduleTime(item.scheduledAt) }} · {{ attendanceAudienceLabel(item) }} · {{ periodLabel(item) }}
+            </option>
+          </select>
+        </span>
+      </label>
       <div v-if="filteredSessions.length" class="session-list">
-        <button v-for="item in filteredSessions" :key="item.id" type="button" class="session-card" :disabled="saving" :class="{ active: selectedId === item.id, cancelled: item.status === 'CANCELLED' }" @click="selectSession(item.id)">
+        <button v-for="item in filteredSessions" :key="item.id" type="button" class="session-card" :disabled="saving"
+          :class="{ active: selectedId === item.id }" :aria-pressed="selectedId === item.id" @click="selectSession(item.id)">
+          <span v-if="item.id === nextSessionId" class="next-session-dot" role="img"
+            :aria-label="`下一场${sessionKind}`" :title="`下一场${sessionKind}`"></span>
           <span class="session-date"><strong>{{ formatDate(item.sessionDate).slice(8, 10) }}</strong><small>{{ formatDate(item.sessionDate).slice(5, 7) }}月</small></span>
-          <span class="session-copy"><strong>{{ item.name }}</strong><small>{{ attendanceAudienceLabel(item) }} · {{ periodLabel(item) }} · {{ sessionTimeLabel(item) }} · {{ item.location || '地点待定' }}</small></span>
+          <strong class="session-name" :title="item.name">{{ item.name }}</strong>
           <span class="status-pill" :class="sessionStatusClass(item.status)">{{ sessionStatusText(item.status, item.finalizedAt) }}</span>
+          <small class="session-meta">{{ sessionTimeLabel(item) }} · {{ attendanceAudienceLabel(item) }} · {{ periodLabel(item) }} · {{ item.location || '地点待定' }}</small>
         </button>
       </div>
     </aside>
 
     <article class="panel attendance-register">
+      <div v-if="staleDraft" class="alert error" role="alert">
+        本场考勤已更新。重新读取会丢弃下方未保存的修改，请先复制需要保留的内容。
+        <button type="button" @click="reloadStaleDraft">重新读取</button>
+      </div>
       <div v-if="detailLoading" class="loading-panel compact">正在生成考勤名单…</div>
-      <EmptyState v-else-if="!selected" title="请选择一个场次" description="调整筛选条件或选择左侧场次后查看考勤。" />
+      <EmptyState v-else-if="onlyClosed" :title="`暂无待登记的${sessionKind}`" description="打开「显示已关闭场次」可继续复核。" />
+      <EmptyState v-else-if="!selected" title="请选择场次" :description="sessions.length ? '选择场次后显示考勤名单。' : '可查看封账历史或已取消场次。'" />
       <template v-else>
         <div class="register-heading">
-          <div><p class="eyebrow">考勤登记</p><h3>{{ selected.name }}</h3><p>{{ attendanceAudienceLabel(selected) }} · {{ formatChineseDate(selected.sessionDate) }} · {{ periodLabel(selected) }} · {{ sessionTimeLabel(selected) }} · {{ selected.location || '地点待定' }}</p></div>
-          <div class="session-heading-actions"><button v-if="canEmailSelected" class="secondary-button" type="button" :disabled="unsavedAttendanceStatus" :title="unsavedAttendanceStatus ? '请先保存考勤草稿，让已登记的请假生效' : undefined" @click="router.push({ path: '/notifications', query: { sourceType: 'SESSION', sourceId: selected.id } })"><IconMail :size="17" aria-hidden="true" />邮件提醒参加人员</button><button v-if="canManageSelected" class="text-button" type="button" @click="openEditSession">编辑场次</button><button v-if="canCancelSelected" class="text-button danger-text" type="button" @click="openCancelSession">{{ cancelSessionLabel }}</button><span class="status-pill" :class="sessionStatusClass(selected.status)">{{ sessionStatusText(selected.status, selected.finalizedAt) }}</span></div>
+          <div class="register-title">
+            <h3>{{ selected.name }}</h3>
+            <span class="status-pill" :class="sessionStatusClass(selected.status)">{{ sessionStatusText(selected.status, selected.finalizedAt) }}</span>
+            <p>{{ formatChineseDate(selected.sessionDate) }} {{ sessionTimeLabel(selected) }} · {{ selected.location || '地点待定' }} · {{ attendanceAudienceLabel(selected) }} · {{ periodLabel(selected) }}</p>
+          </div>
+          <div v-if="canEmailSelected || canManageSelected || canAdjustRoster || canCancelSelected" class="session-heading-actions">
+            <button v-if="canAdjustRoster" class="secondary-button compact" type="button" :disabled="hasDraft" @click="showRoster = true">调整人员</button>
+            <button v-if="canEmailSelected" class="secondary-button compact" type="button" :disabled="unsavedAttendanceStatus"
+              aria-label="邮件提醒参加人员" @click="router.push({ path: '/notifications', query: { sourceType: 'SESSION', sourceId: selected.id } })">
+              <IconMail :size="17" aria-hidden="true" />邮件提醒
+            </button>
+            <button v-if="canManageSelected" class="text-button" type="button" @click="openEditSession">编辑场次</button>
+            <button v-if="canCancelSelected" class="text-button danger-text" type="button" @click="openCancelSession">{{ cancelSessionLabel }}</button>
+          </div>
         </div>
-        <p v-if="canEmailSelected && unsavedAttendanceStatus" class="muted">{{ activeCategory ? '邮件提醒面向整场训练，请先保存各类别的考勤草稿。' : '考勤状态有未保存的修改，请先保存草稿，再发送邮件提醒。' }}</p>
+        <p v-if="canAdjustRoster && hasDraft" class="muted">有未保存的考勤修改，请先保存或还原，再调整{{ sessionKind }}人员。</p>
+        <p v-if="canEmailSelected && unsavedAttendanceStatus" class="muted">{{ activeCategory ? '邮件提醒面向整场训练，请先保存各类别的考勤草稿。' : '请先保存考勤草稿，再发送邮件提醒。' }}</p>
         <TrainingAttendanceCategorySwitch v-if="selected.sessionType === 'TRAINING' && selected.status !== 'CANCELLED'"
           v-model="trainingCategory" :disabled="saving || sealPending" />
         <div v-if="selected.status === 'CANCELLED'" class="cancelled-session-notice"><span>已取消</span><div><strong>{{ selected.cancellationReason }}</strong><p>{{ selected.cancelledByName || '负责人' }}取消于 {{ selected.cancelledAt ? formatChineseDateTime(selected.cancelledAt) : '—' }}。记录仅用于追溯，不再参与考勤和导出。</p></div></div>
         <div v-else class="attendance-summary">
           <div><span>名单人数</span><strong>{{ categoryMembers.length }}</strong></div>
-          <button class="attendance-stat" type="button" :aria-pressed="memberStatusFilter === 'leave'" aria-controls="attendance-member-list" @click="toggleMemberStatusFilter('leave')"><span>请假人数</span><strong>{{ leaveCount }}</strong></button>
-          <button class="attendance-stat" type="button" :aria-pressed="memberStatusFilter === 'exception'" aria-controls="attendance-member-list" @click="toggleMemberStatusFilter('exception')"><span>其他异常</span><strong>{{ exceptionCount }}</strong></button>
-          <button v-if="sessionMutable" :disabled="!canEditAttendance || !editableCategoryMembers.length" class="secondary-button" type="button" @click="setAllPresent">{{ activeCategory ? '本类未请假者设为出勤' : '未请假者全设为出勤' }}</button>
+          <button class="attendance-stat" type="button" :aria-pressed="memberStatusFilter === 'leave'" aria-controls="attendance-member-list" @click="toggleMemberStatusFilter('leave')">
+            <span>请假人数</span><strong>{{ leaveCount }}</strong>
+            <component :is="memberStatusFilter === 'leave' ? IconX : IconFilter" :size="16" aria-hidden="true" />
+          </button>
+          <button class="attendance-stat" type="button" :aria-pressed="memberStatusFilter === 'exception'" aria-controls="attendance-member-list" @click="toggleMemberStatusFilter('exception')">
+            <span>其他异常</span><strong>{{ exceptionCount }}</strong>
+            <component :is="memberStatusFilter === 'exception' ? IconX : IconFilter" :size="16" aria-hidden="true" />
+          </button>
         </div>
         <EmptyState v-if="selected.status !== 'CANCELLED' && !members.length" title="本场没有适用队员" :description="selected.targetSquadronId ? '请先在中队管理中为该中队分配队员。' : '请先在队员管理中补充现役队员。'" />
         <EmptyState v-else-if="selected.status !== 'CANCELLED' && !categoryMembers.length" title="本场暂无此类别队员" description="可切换到其他类别查看名单。" />
         <template v-else-if="selected.status !== 'CANCELLED'">
-          <div class="attendance-member-tools"><label class="field-label"><span>查找队员</span><input v-model="memberSearch" type="search" placeholder="搜索姓名或学号／账号" aria-label="搜索队员姓名或学号、账号" /></label><span role="status">显示 {{ visibleMembers.length }} / {{ categoryMembers.length }} 人</span></div>
+          <div class="attendance-member-tools">
+            <label class="search-box">
+              <IconSearch :size="17" aria-hidden="true" />
+              <input v-model="memberSearch" type="search" placeholder="搜索姓名、学号或账号" aria-label="搜索队员姓名或学号、账号" />
+            </label>
+            <span v-if="memberSearch || memberStatusFilter" role="status">{{ visibleMembers.length }} / {{ categoryMembers.length }} 人</span>
+            <button v-if="sessionMutable" :disabled="!canEditAttendance || !editableCategoryMembers.length" class="secondary-button" type="button" @click="setAllPresent">
+              {{ activeCategory ? '本类未请假者设为出勤' : '未请假者全设为出勤' }}
+            </button>
+          </div>
           <div id="attendance-member-list">
             <div v-if="!visibleMembers.length" class="attendance-member-empty">没有符合条件的队员。<button class="text-button" type="button" @click="memberSearch = ''; memberStatusFilter = null">清除搜索与筛选</button></div>
             <div v-else class="data-table-wrap attendance-table-wrap">
               <table class="data-table attendance-table">
-            <thead><tr><th>队员</th><th>考勤状态</th><th>备注</th><th>计分提示</th></tr></thead>
-            <tbody>
-              <tr v-for="member in visibleMembers" :key="member.id">
-                <td><strong>{{ member.displayName }}</strong><small>{{ displayAccountId(member.username) }} · {{ memberTypeLabels[member.memberType] }}</small></td>
-                <td data-label="考勤状态"><select v-model="member.attendanceStatus" class="table-select" :aria-label="`${member.displayName}的考勤状态`" :disabled="!canEditAttendance || member.canEditAttendance === false"><option v-for="option in options.filter((item) => (item.value !== 'LEAVE_APPROVED' || member.hasApprovedLeave) && (selected?.sessionType === 'TRAINING' || !['LEAVE_PERSONAL', 'LEAVE_SICK'].includes(item.value)))" :key="option.value" :value="option.value">{{ option.label }}</option></select></td>
-                <td data-label="备注"><input :disabled="!canEditAttendance || member.canEditAttendance === false" v-model="member.notes" class="table-input" :aria-label="`${member.displayName}的考勤备注`" maxlength="200" placeholder="异常情况说明（选填）" /></td>
-                <td><template v-if="member.hasApprovedLeave"><span class="status-pill pending">系统已匹配请假</span><small>可根据实际出勤更正考勤状态</small></template><span v-else class="muted">{{ statusLabel[member.attendanceStatus] }}</span><small v-if="member.attendanceStatus !== member.savedStatus || (selected.sessionType === 'TRAINING' && member.notes !== member.savedNotes)">更改待保存</small><small v-else-if="authSession.user?.role === 'admin'">{{ selected.finalizedAt ? '已入账' : '已保存 · 待入账' }} {{ member.scorePoints > 0 ? '+' : '' }}{{ member.scorePoints || 0 }} 分</small></td>
-              </tr>
-            </tbody>
+                <thead><tr><th>队员</th><th>考勤状态</th><th>备注</th><th v-if="authSession.user?.role === 'admin'">计分</th></tr></thead>
+                <tbody>
+                  <tr v-for="member in visibleMembers" :key="member.id">
+                    <td>
+                      <strong>{{ member.displayName }}</strong>
+                      <small>{{ displayAccountId(member.username) }} · {{ memberTypeLabels[member.memberType] }}</small>
+                      <span v-if="member.attendanceStatus !== member.savedStatus || member.notes !== member.savedNotes" class="status-pill pending">待保存</span>
+                    </td>
+                    <td data-label="考勤状态">
+                      <select v-model="member.attendanceStatus" class="table-select" :aria-label="`${member.displayName}的考勤状态`" :disabled="!canEditAttendance || member.canEditAttendance === false">
+                        <option v-for="option in options.filter((item) => (item.value !== 'LEAVE_APPROVED' || member.hasApprovedLeave) && (selected?.sessionType === 'TRAINING' || !['LEAVE_PERSONAL', 'LEAVE_SICK'].includes(item.value)))" :key="option.value" :value="option.value">{{ option.label }}</option>
+                      </select>
+                      <small v-if="member.hasApprovedLeave">已匹配请假记录</small>
+                    </td>
+                    <td data-label="备注">
+                      <input :disabled="!canEditAttendance || member.canEditAttendance === false" v-model="member.notes" class="table-input"
+                        :aria-label="`${member.displayName}的考勤备注`" maxlength="200" placeholder="选填" />
+                    </td>
+                    <td v-if="authSession.user?.role === 'admin'" data-label="计分">
+                      <span v-if="member.attendanceStatus !== member.savedStatus || member.notes !== member.savedNotes" class="muted">—</span>
+                      <template v-else>
+                        <strong>{{ member.scorePoints > 0 ? '+' : '' }}{{ member.scorePoints || 0 }} 分</strong>
+                        <small>{{ selected.finalizedAt ? '已入账' : '待入账' }}</small>
+                      </template>
+                    </td>
+                  </tr>
+                </tbody>
               </table>
             </div>
           </div>
         </template>
-        <div v-if="selected.taskSize && selected.taskRule" class="form-note">{{ taskSizeLabels[selected.taskSize] }}：正常出任务 +{{ selected.taskRule.points }} 分；迟到、早退、缺勤 −{{ selected.taskRule.points }} 分。仅按本场保存的名单和规则计分。</div>
+        <div v-if="selected.taskSize && selected.taskRule" class="form-note task-scoring">
+          <strong>{{ taskSizeLabels[selected.taskSize] }}</strong>
+          <span>正常出任务 {{ selected.taskRule.points > 0 ? '+' : '' }}{{ selected.taskRule.points }} 分</span>
+          <span>迟到、早退、缺勤 {{ (selected.taskRule.exceptionPoints ?? -selected.taskRule.points) > 0 ? '+' : '' }}{{ selected.taskRule.exceptionPoints ?? -selected.taskRule.points }} 分</span>
+        </div>
         <p v-if="selected.taskNotes" class="task-attendance-notes">{{ selected.taskNotes }}</p>
-        <div v-if="selected.finalizedAt" class="form-note">本场已封账，加减分已正式入账，考勤和关联请假记录已锁定。</div>
+        <div v-if="selected.finalizedAt" class="form-note">已封账计分，考勤和关联请假已锁定。</div>
         <div v-else-if="selected.status !== 'CANCELLED' && members.length" class="register-actions">
-          <span v-if="selected.memberScopeLimited || selected.canManageEntireAudience === false && sessionMutable" class="muted">
-            当前职务仅可处理管理范围内的记录。需要调整或关闭整场时，请联系负责整场的管理者。
-          </span>
-          <span v-else class="muted">{{ registrationHint }}</span>
-          <button v-if="sessionMutable" class="secondary-button" type="button" :disabled="!canEditAttendance || !editableCategoryMembers.length" @click="saveAttendance(false)">{{ squadAttendanceOnly ? '保存本分队考勤' : activeCategory ? '保存本类考勤' : selected.status === 'CLOSED' ? '保存' : '保存草稿' }}</button>
+          <div class="registration-info">
+            <div v-if="selected.automaticCloseAt || selected.automaticSealAt" class="registration-times">
+              <span v-if="selected.automaticCloseAt">自动关闭 <time :datetime="selected.automaticCloseAt">{{ formatChineseDateTime(selected.automaticCloseAt, { seconds: false }) }}</time></span>
+              <span v-if="selected.automaticSealAt">自动封账 <time :datetime="selected.automaticSealAt">{{ formatChineseDateTime(selected.automaticSealAt, { seconds: false }) }}</time></span>
+            </div>
+            <p v-if="sessionMutable && (selected.memberScopeLimited || selected.canManageEntireAudience === false)">仅可登记管理范围内的队员</p>
+            <p v-else-if="selected.status === 'CLOSED' && canManageWholeSession">封账后计分并锁定考勤。</p>
+          </div>
+          <button v-if="sessionMutable" class="secondary-button draft-action" type="button" :disabled="!canEditAttendance || !editableCategoryMembers.length" @click="saveAttendance(false)">{{ squadAttendanceOnly ? '保存本分队考勤' : activeCategory ? '保存本类考勤' : selected.status === 'CLOSED' ? '保存' : '保存草稿' }}</button>
           <template v-if="canManageWholeSession && selected.status === 'CLOSED'">
             <button v-if="sealPending" class="seal-countdown" type="button" @click="undoSeal">
               <span class="seal-progress" aria-hidden="true" :style="{ transform: `scaleX(${sealProgress})` }"></span>
               <span aria-live="polite">{{ Math.max(1, Math.ceil(3 * (1 - sealProgress))) }} 秒后{{ activeCategory ? '整场封账' : '封账' }}</span><span class="seal-undo-label">撤销</span>
             </button>
-            <button v-else class="primary-button" type="button" :disabled="saving" @click="startSeal">{{ saving ? '保存中…' : activeCategory ? '整场封账' : '封账' }}</button>
+            <button v-else class="primary-button featured-action" type="button" :disabled="saving" @click="startSeal">{{ saving ? '保存中…' : activeCategory ? '整场封账' : '封账' }}</button>
           </template>
-          <button v-else-if="canManageWholeSession" class="primary-button" type="button" :disabled="saving" @click="saveAttendance(true)">{{ saving ? '保存中…' : activeCategory ? '保存并关闭整场' : '保存并关闭场次' }}</button>
+          <button v-else-if="canManageWholeSession" class="primary-button featured-action" type="button" :disabled="saving" @click="saveAttendance(true)">{{ saving ? '保存中…' : activeCategory ? '保存并关闭整场' : '保存并关闭场次' }}</button>
         </div>
       </template>
     </article>
   </section>
 
-  <TrainingHistoryDialog v-if="showHistory" :sessions="filteredHistorySessions" :initial-session-id="historySessionId" :initial-training-category="trainingCategory" :total-count="historySessions.length" :filters="filters" :squadrons="availableSquadrons" :groups="availableGroups" :session-type="attendanceType" @close="showHistory = false" @filters-change="Object.assign(filters, $event)" @filters-clear="clearFilters" />
-  <TrainingHistoryDialog v-if="showCancelledHistory" kind="cancelled" :sessions="filteredCancelledSessions" :initial-session-id="cancelledHistorySessionId" :total-count="cancelledSessions.length" :filters="filters" :squadrons="availableSquadrons" :groups="availableGroups" :session-type="attendanceType" :can-manage="canManageAttendance" @close="showCancelledHistory = false" @filters-change="Object.assign(filters, $event)" @filters-clear="clearFilters" @delete-session="deleteCancelledSession" />
+  <TrainingHistoryDialog v-if="archiveKind" :key="archiveKind" :kind="archiveKind === 'cancelled' ? 'cancelled' : undefined"
+    :sessions="filteredArchiveSessions" :initial-session-id="archiveSessionId" :initial-training-category="trainingCategory"
+    :total-count="archiveSessions.length" :list-loading="archiveLoading" :list-error="archiveError"
+    :filters="filters" :squadrons="availableSquadrons" :groups="availableGroups" :session-type="attendanceType"
+    :can-manage="canManageAttendance" @close="closeArchive" @reload="reloadArchive"
+    @filters-change="Object.assign(filters, $event)" @filters-clear="clearFilters" @delete-session="deleteCancelledSession" />
   <TrainingDeletionDialog v-if="deletionTarget && canManageAttendance" :key="deletionTarget.id" :session="deletionTarget" @close="deletionTarget = null" @deleted="onSessionDeleted" />
   <!-- 考勤入口已跳转统一管理页。保留原组件、状态和事件处理，恢复浮窗时取消下方注释即可。
   <TrainingGroupsDialog v-if="showGroups && canManageAttendance" @close="showGroups = false" @changed="refreshGroups" @publish="publishGroup" />
   -->
 
+  <SessionRosterDialog v-if="showRoster && selected && canAdjustRoster && !hasDraft" :key="selected.id"
+    :session-id="selected.id" :session-type="selected.sessionType" @close="showRoster = false" @saved="rosterSaved" />
   <div v-if="showEditForm" class="modal-backdrop" @click.self="closeEditSession" @keydown.esc="closeEditSession">
     <div class="modal-card audience-edit-modal" role="dialog" aria-modal="true" aria-labelledby="edit-session-title">
-      <div class="modal-heading"><div><p class="eyebrow">修改场次</p><h3 id="edit-session-title">修改场次信息</h3><p class="modal-subtitle">{{ formatChineseDate(selected?.sessionDate) }} · 日期和类型需通过取消后重建来更正</p></div><button type="button" aria-label="关闭编辑场次弹窗" :disabled="editingSession || editingAudience" @click="closeEditSession">×</button></div>
+      <div class="modal-heading"><div><h3 id="edit-session-title">修改场次信息</h3><p class="modal-subtitle">{{ formatChineseDate(selected?.sessionDate) }} · 更改日期或类型需取消后重建</p></div><button type="button" aria-label="关闭编辑场次弹窗" :disabled="editingSession || editingAudience" @click="closeEditSession">×</button></div>
       <form @submit.prevent="saveSessionEdit">
         <fieldset class="edit-section" :disabled="editDetailsLocked || editingSession || editingAudience">
           <legend>基本信息</legend>
           <label class="field-label"><span>场次名称</span><input v-model="editForm.name" minlength="2" maxlength="120" required /></label>
           <div class="form-columns"><label class="field-label"><span>开始 / 集合时间</span><input v-model="editForm.scheduledTime" type="time" :required="editTimeChanged" /></label><label class="field-label"><span>结束时间{{ selected?.sessionType === 'TASK' ? '（选填）' : '' }}</span><input v-model="editForm.endTime" type="time" :min="editForm.scheduledTime" :required="editTimeChanged && selected?.sessionType === 'TRAINING'" /></label><label class="field-label"><span>地点</span><input v-model="editForm.location" maxlength="120" /></label></div>
-          <p v-if="selected?.sessionType === 'TRAINING' && !selected.endsAt" class="form-note">此历史场次尚未设置结束时间。调整时间时请补齐有效时段；仅改名称或地点可保留原时间。</p>
+          <p v-if="selected?.sessionType === 'TRAINING' && !selected.endsAt" class="form-note">调整时段需补齐结束时间，仅改名称或地点可留空。</p>
         </fieldset>
-        <div v-if="editDetailsLocked" class="form-note">已有请假或考勤记录，基本信息暂不可修改；仍可单独调整训练人员范围。</div>
+        <div v-if="editDetailsLocked" class="form-note">已有请假或考勤，基本信息已锁定。</div>
         <div v-else class="modal-actions"><button class="secondary-button" type="submit" :disabled="editingSession || editingAudience">{{ editingSession ? '保存中…' : '保存基本信息' }}</button></div>
       </form>
       <section v-if="selected?.sessionType === 'TRAINING'" class="edit-section audience-edit-section" aria-label="训练人员范围">
         <h4>训练人员范围</h4>
-        <label class="field-label"><span>发布对象</span><select v-model="editAudienceValue" :disabled="editingAudience || editingSession" @change="loadAudiencePreview"><option value="">全队</option><option v-for="item in editSquadrons" :key="item.id" :value="item.id">{{ item.name }}</option><optgroup v-if="selected.trainingPeriod === 'SPECIAL'" label="备赛小组"><option v-for="item in editGroups" :key="item.id" :value="`group:${item.id}`">{{ item.name }}</option></optgroup></select></label>
-        <template v-if="editForm.targetGroupId"><p class="form-note">本场名单单独保存。可使用小组最新名单，也可为本场添加或移除队员。</p><button class="secondary-button" type="button" :disabled="editingAudience || editingSession || editRosterLoading" @click="syncGroupMembers">使用小组最新名单</button><p v-if="editRosterLoading" class="form-note">正在读取可选队员…</p><TrainingMemberPicker v-else :members="editRosterMembers" :model-value="editParticipantIds || []" :disabled="editingAudience || editingSession" @update:model-value="editMembers" /></template>
-          <p class="form-note">训练开始后仍可调整本场名单，也可使用小组最新名单；关闭、封账或取消后停止调整。缩小范围时会先检查移出队员的请假与考勤。</p>
+        <label class="field-label"><span>发布对象</span><select v-model="editAudienceValue" :disabled="editingAudience || editingSession || editContextLoading || !!editContextError" @change="loadAudiencePreview"><option value="">全队</option><option v-for="item in editSquadrons" :key="item.id" :value="item.id">{{ item.name }}</option><optgroup v-if="selected.trainingPeriod === 'SPECIAL'" label="备赛小组"><option v-for="item in editGroups" :key="item.id" :value="`group:${item.id}`">{{ item.name }}</option></optgroup></select></label>
+        <p v-if="editContextLoading" class="form-note" role="status">正在读取发布对象…</p>
+        <div v-else-if="editContextError" class="alert error" role="alert">{{ editContextError }} <button type="button" @click="refreshGroups">重试</button></div>
+        <template v-if="editForm.targetGroupId">
+          <div class="group-roster-tools">
+            <span>仅调整本场名单</span>
+            <button class="secondary-button compact" type="button" :disabled="editingAudience || editingSession || editRosterLoading" @click="syncGroupMembers">使用小组最新名单</button>
+          </div>
+          <p v-if="editRosterLoading" class="form-note">正在读取可选队员…</p>
+          <TrainingMemberPicker v-else :members="editRosterMembers" :model-value="editParticipantIds || []" :disabled="editingAudience || editingSession" @update:model-value="editMembers" />
+        </template>
         <p v-if="audiencePreviewLoading" class="form-note" role="status">正在检查受影响的请假…</p>
         <button v-else-if="audienceChanged && !audiencePreview" class="secondary-button" type="button" :disabled="editingSession || editingAudience" @click="loadAudiencePreview">预览人员范围</button>
         <template v-if="audiencePreview && audienceChanged">
@@ -809,13 +1035,13 @@ watch(() => route.query?.sessionId, (id) => {
           <div v-if="audiencePreview.affectedLeaves.length" class="audience-impact">
             <p><strong>{{ audiencePreview.affectedLeaves.length }} 条有效请假受影响</strong>：{{ audiencePreview.affectedLeaves.map((item) => `${item.name}（${item.status === 'APPROVED' ? '已批准' : '待审批'}）`).join('、') }}</p>
             <fieldset class="cancellation-options"><legend>选择处理方式</legend>
-              <label><input v-model="audienceResolution" type="radio" value="CANCEL" /><span><strong>取消这些请假</strong><small>统一取消受影响的请假，并清除对应预扣分；队员如仍需请假，可重新申请。</small></span></label>
-              <label><input v-model="audienceResolution" type="radio" value="TRANSFER" /><span><strong>转移到已有训练</strong><small>保留请假审批状态，改为目标场次的日期和训练类型，并按目标场次规则更新预扣分。</small></span></label>
+              <label><input v-model="audienceResolution" type="radio" value="CANCEL" /><span><strong>取消这些请假</strong><small>清除对应待入账分值，队员可重新申请。</small></span></label>
+              <label><input v-model="audienceResolution" type="radio" value="TRANSFER" /><span><strong>转移到已有训练</strong><small>保留审批状态，按新场次更新日期、训练类型和待入账分值。</small></span></label>
             </fieldset>
             <label v-if="audienceResolution === 'TRANSFER'" class="field-label"><span>转入场次</span><select v-model="transferSessionId" :disabled="editingAudience"><option value="">请选择训练场次</option><option v-for="item in audiencePreview.transferOptions" :key="item.id" :value="item.id">{{ formatChineseDate(item.sessionDate) }} · {{ item.name }} · {{ item.targetGroupName || item.targetSquadronName || '全队' }} · {{ trainingPeriodLabels[item.trainingPeriod] }}</option></select></label>
             <p v-if="audienceResolution === 'TRANSFER' && !audiencePreview.transferOptions.length" class="form-note warning-note">没有同时包含所有受影响队员、且没有重复请假或考勤的可转入场次。</p>
           </div>
-          <p v-else class="form-note">没有需要处理的请假，可以直接调整人员范围。</p>
+          <p v-else class="form-note">本次调整未影响请假记录。</p>
         </template>
         <p v-if="editError" class="form-note warning-note" role="alert">{{ editError }}</p>
         <div class="modal-actions"><button class="secondary-button" type="button" :disabled="editingSession || editingAudience" @click="closeEditSession">关闭</button><button v-if="audienceChanged" class="primary-button" type="button" :disabled="!audiencePreview || audiencePreviewLoading || editingAudience || editingSession || (audiencePreview.affectedLeaves.length > 0 && (!audienceResolution || (audienceResolution === 'TRANSFER' && !transferSessionId)))" @click="saveAudienceEdit">{{ editingAudience ? '保存中…' : '保存人员范围' }}</button></div>
@@ -827,13 +1053,13 @@ watch(() => route.query?.sessionId, (id) => {
 
   <div v-if="showCancelForm" class="modal-backdrop" @click.self="!cancellingSession && (showCancelForm = false)" @keydown.esc="!cancellingSession && (showCancelForm = false)">
     <form class="modal-card cancel-session-modal" role="dialog" aria-modal="true" aria-labelledby="cancel-session-title" @submit.prevent="cancelSession">
-      <div class="modal-heading"><div><p class="eyebrow">{{ cancelSessionLabel }}</p><h3 id="cancel-session-title">取消“{{ selected?.name }}”</h3><p class="modal-subtitle">{{ formatChineseDate(selected?.sessionDate) }} · 选择本次处理方式</p></div><button type="button" :aria-label="`关闭${cancelSessionLabel}弹窗`" :disabled="cancellingSession" @click="showCancelForm = false">×</button></div>
+      <div class="modal-heading"><div><h3 id="cancel-session-title">取消“{{ selected?.name }}”</h3><p class="modal-subtitle">{{ formatChineseDate(selected?.sessionDate) }}</p></div><button type="button" :aria-label="`关闭${cancelSessionLabel}弹窗`" :disabled="cancellingSession" @click="showCancelForm = false">×</button></div>
       <fieldset class="cancellation-options" :disabled="cancellingSession"><legend>处理方式</legend>
         <label><input v-model="cancelForm.mode" type="radio" value="CANCEL" :disabled="selected?.status === 'CANCELLED'" /><span><strong>常规取消</strong><small>记录取消原因，保留历史，清除待入账加减分。</small></span></label>
-        <label><input v-model="cancelForm.mode" type="radio" value="ERASE" /><span><strong>彻底抹除</strong><small>{{ selected?.sessionType === 'TASK' ? '移除任务、发布名单和考勤记录，清除待入账加减分。' : '移除训练及关联请假、考勤记录，清除预扣分。' }}</small></span></label>
+        <label><input v-model="cancelForm.mode" type="radio" value="ERASE" /><span><strong>彻底抹除</strong><small>{{ selected?.sessionType === 'TASK' ? '移除任务、发布名单和考勤记录，清除待入账加减分。' : '移除训练及关联请假、考勤记录，清除待入账加减分。' }}</small></span></label>
       </fieldset>
       <label v-if="cancelForm.mode === 'CANCEL'" class="field-label"><span>取消原因</span><textarea v-model="cancelForm.reason" rows="4" minlength="2" maxlength="300" :placeholder="selected?.sessionType === 'TASK' ? '例如：任务安排调整，本次任务取消' : '例如：极端天气，训练暂停'" required></textarea></label>
-      <div class="form-note warning-note">{{ selected?.sessionType === 'TASK' ? '彻底抹除需继续预览并确认，操作日志会保留。' : '两种方式均清除本场预扣分并返还原有扣分。彻底抹除需继续预览并确认，计分冲销及操作日志会保留。' }}</div>
+      <div class="form-note warning-note">{{ selected?.sessionType === 'TASK' ? '彻底抹除需继续预览并确认，操作日志会保留。' : '两种方式均清除本场待入账加减分并返还原有扣分。彻底抹除需继续预览并确认，计分冲销及操作日志会保留。' }}</div>
       <div class="modal-actions"><button class="secondary-button" type="button" :disabled="cancellingSession" @click="showCancelForm = false">返回</button><button class="secondary-button danger" type="submit" :disabled="cancellingSession">{{ cancellingSession ? '取消中…' : cancelForm.mode === 'ERASE' ? '预览抹除记录' : `确认${cancelSessionLabel}` }}</button></div>
     </form>
   </div>
@@ -841,21 +1067,144 @@ watch(() => route.query?.sessionId, (id) => {
 </template>
 
 <style scoped>
+.attendance-toolbar,
+.group-roster-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.attendance-toolbar { margin-bottom: 0; }
+.group-roster-tools span { margin-right: auto; color: var(--muted); font-size: 14px; }
 .session-layout > * { min-width: 0; }
 .attendance-filter-panel { margin-bottom: 16px; }
-.task-attendance-notes { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--muted); font-size:13px; line-height:1.8; }
+.session-layout .panel.session-list-panel { padding: 20px 14px 14px; }
+.session-list-panel .panel-heading { align-items: center; margin-bottom: 4px; }
+.session-list-empty { margin: 0; padding: 12px 6px; color: var(--muted); font-size: 14px; text-align: center; }
+.closed-sessions-toggle {
+  display: flex;
+  margin: 0 0 12px;
+  padding: 0 7px 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.closed-sessions-toggle .setting-toggle-track { flex-basis: 44px; width: 44px; height: 26px; }
+.closed-sessions-toggle .setting-toggle-track::before { top: 2px; left: 2px; width: 22px; height: 22px; }
+.closed-sessions-toggle input:checked + .setting-toggle-track::before { transform: translateX(18px); }
+.session-list-panel .session-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  gap: 4px 9px;
+  padding: 12px 10px 12px 19px;
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+.session-list-panel .session-card:hover { border-color: var(--control-border); }
+.session-list-panel .session-card.active {
+  background: var(--action-tint);
+  border-color: color-mix(in srgb, var(--navy-900) 48%, var(--line));
+}
+.session-card .session-date { grid-row: 1 / 3; width: auto; font-variant-numeric: tabular-nums; }
+.session-card .session-date strong { font-family: inherit; font-size: 20px; }
+.session-card .session-date small { color: var(--muted); font-size: var(--text-list-detail); }
+.session-card .session-name { font-size: var(--text-list-title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-card .status-pill { font-size: 12px; padding: 3px 7px; }
+.session-meta { grid-column: 2 / -1; color: var(--muted); font-size: var(--text-list-detail); line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
+.mobile-session-value { position: relative; min-width: 0; }
+.mobile-session-picker .mobile-session-value .next-session-dot + select { padding-left: 29px; }
+.next-session-dot {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  color: var(--brand-highlight, var(--action-accent));
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 14%, transparent);
+}
+.mobile-session-value .next-session-dot { left: 12px; pointer-events: none; }
+html[data-theme='dawn-formation'] .next-session-dot { color: var(--navy-900); }
+.register-heading { flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 16px; }
+.register-title { display: flex; flex-wrap: wrap; align-items: center; flex: 1 1 280px; min-width: 0; gap: 6px 10px; }
+.register-title h3 { margin: 0; font-family: inherit; font-size: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.register-heading .register-title > p:last-child { flex-basis: 100%; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.session-heading-actions { gap: 6px; }
+.session-heading-actions .text-button { min-height: var(--control-compact-height); font-size: 13px; }
+:deep(.attendance-summary) { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+:deep(.attendance-summary > :is(div, .attendance-stat)) {
+  position: relative;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface-muted, var(--page-background));
+}
+:deep(.attendance-summary span) { font-size: 13px; color: var(--muted); line-height: 1.5; }
+:deep(.attendance-summary strong) { font-family: inherit; font-size: calc(22px + 4px * var(--font-offset)); line-height: 1.2; font-variant-numeric: tabular-nums; }
+:deep(.attendance-summary .attendance-stat svg) { position: absolute; top: 13px; right: 12px; color: var(--muted); }
+:deep(.attendance-summary .attendance-stat:hover) { border-color: var(--control-border); }
+:deep(.attendance-summary .attendance-stat[aria-pressed="true"]) {
+  border-color: var(--navy-900);
+  box-shadow: inset 0 0 0 1px var(--navy-900);
+  background: var(--action-tint);
+}
+:deep(.attendance-summary .attendance-stat[aria-pressed="true"] svg) { color: var(--navy-900); }
+.attendance-member-tools { align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 16px; }
+.attendance-member-tools .search-box { min-width: 0; flex: 1 1 180px; max-width: 380px; }
+.attendance-member-tools .search-box svg { flex-shrink: 0; color: var(--muted); }
+.attendance-member-tools .search-box input { min-width: 0; }
+.attendance-member-tools > span { font-size: 13px; padding: 0; }
+.attendance-member-tools > button { margin-left: auto; }
+.attendance-table .status-pill { margin-top: 5px; }
+.register-actions { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+html[data-theme='dawn-formation'] .register-actions .draft-action {
+  color: #fff; background: var(--action-accent); border-color: var(--action-accent);
+}
+html[data-theme='dawn-formation'] .register-actions .draft-action:hover:not(:disabled) {
+  color: #fff; background: var(--action-accent-hover); border-color: var(--action-accent-hover);
+}
+.registration-info { flex: 1 1 300px; min-width: 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.registration-info:empty { display: none; }
+.registration-info p { margin: 0; }
+.registration-times { display: flex; flex-wrap: wrap; gap: 2px 20px; }
+.registration-times + p { margin-top: 4px; }
+.registration-times time { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
+.task-scoring { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 16px 0; }
+.task-attendance-notes { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); font-size: 14px; line-height: 1.6; }
 .cancellation-options { border: 0; padding: 0; margin: 16px 0; display: grid; gap: 12px; }
 .cancellation-options legend { margin-bottom: 10px; font-weight: 600; }
 .cancellation-options label { display: flex; gap: 12px; align-items: flex-start; border: 1px solid var(--line); padding: 14px; border-radius: 10px; cursor: pointer; }
 .cancellation-options input { width: 18px; height: 18px; flex: 0 0 auto; margin-top: 3px; }
-.cancellation-options small { display: block; color: var(--muted); margin-top: 5px; }
+.cancellation-options label:has(:checked) { border-color: var(--navy-900); background: var(--action-tint); }
+.cancellation-options small { display: block; color: var(--muted); margin-top: 5px; font-size: 13px; line-height: 1.6; }
 .audience-edit-modal { max-height: min(90vh, 880px); overflow-y: auto; }
 .edit-section { border: 0; padding: 0; margin: 14px 0; min-width: 0; }
+.edit-section .form-columns > :last-child { grid-column: 1 / -1; }
 .edit-section legend, .edit-section h4 { font-size: 1rem; font-weight: 700; margin: 0 0 12px; }
 .audience-edit-section { border-top: 1px solid var(--line); padding-top: 20px; }
 .audience-impact { margin-top: 16px; }
 .audience-impact > p { margin: 0; line-height: 1.6; }
 @media (max-width: 680px) {
+  .attendance-toolbar { width: 100%; }
+  .attendance-toolbar > .secondary-button { flex: 1 0 auto; padding-inline: 8px; min-height: 44px; font-size: 13px; }
+  .attendance-toolbar > .secondary-button svg { display: none; }
+  .attendance-register .register-title { flex-basis: auto; width: 100%; }
+  .attendance-register .session-heading-actions { justify-content: flex-start; }
+  .attendance-register .session-heading-actions :is(.secondary-button, .text-button) { padding-inline: 8px; min-height: 44px; font-size: 13px; }
+  :deep(.training-attendance-categories) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  :deep(.attendance-summary) { gap: 8px; }
+  :deep(.attendance-summary > :is(div, .attendance-stat)) { padding: 10px 8px; }
+  :deep(.attendance-summary span) { font-size: 12px; }
+  :deep(.attendance-summary .attendance-stat svg) { top: auto; right: 8px; bottom: 14px; width: 14px; height: 14px; }
+  .attendance-member-tools { flex-direction: row; }
+  .attendance-member-tools .search-box { max-width: none; }
+  .attendance-member-tools > button { width: 100%; }
+  .registration-info { flex-basis: 100%; }
   .audience-edit-modal { padding: 18px; max-height: calc(100dvh - 28px); }
   .audience-edit-modal input, .audience-edit-modal select { min-width: 0; font-size: 16px; min-height: 44px; }
   .audience-edit-modal .modal-actions { flex-wrap: wrap; }

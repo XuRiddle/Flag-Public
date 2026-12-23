@@ -55,13 +55,7 @@ const visibleMembers = computed(() => {
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div>
-      <h2>队员统计</h2>
-      <p>按学期查看每位队员的训练参与、请假和出任务情况。</p>
-    </div>
-  </section>
-
+  <h2 class="visually-hidden">队员统计</h2>
   <p v-if="!canView" class="alert error" role="alert">当前账号没有查看队员统计的权限。</p>
   <section v-else class="panel participation-panel" aria-label="队员参与情况" :aria-busy="loading">
     <div class="participation-controls">
@@ -97,15 +91,20 @@ const visibleMembers = computed(() => {
       </label>
     </div>
 
-    <details class="participation-definitions">
-      <summary>统计口径</summary>
-      <ul>
-        <li>只统计已开始且已保存考勤的训练和任务，包含系统自动登记。没有开始时间的旧场次从北京时间次日计入。已取消场次不计入。</li>
-        <li>实际参训和出任务均按到场考勤计数，迟到、早退但实际到场也计入。</li>
-        <li>训练参与率为实际参训次数除以已登记训练次数。已登记次数包含请假和缺勤，无记录时显示「—」。</li>
-        <li>请假次数按训练和任务考勤中记为请假的场次计算，包含手动登记的请假。</li>
-      </ul>
-    </details>
+    <div class="participation-results">
+      <details class="participation-definitions">
+        <summary>统计口径</summary>
+        <ul>
+          <li>统计已开始且已登记考勤的训练和任务，包含自动登记，排除已取消场次。未填写开始时间的旧场次从北京时间次日计入。</li>
+          <li>实际参训和出任务按到场考勤计数，含迟到及早退。</li>
+          <li>训练参与率为实际参训次数除以已登记训练次数。分母包含请假与缺勤，无记录时显示「—」。</li>
+          <li>请假次数包含训练和任务中记录的请假，含人工补登。</li>
+        </ul>
+      </details>
+      <p v-if="!loading && !error && members.length" class="participation-count" role="status">
+        显示 <strong>{{ visibleMembers.length }}</strong> / {{ members.length }} 人
+      </p>
+    </div>
 
     <div v-if="loading" class="loading-panel" role="status">正在读取队员统计…</div>
     <div v-else-if="error" class="participation-error">
@@ -115,7 +114,6 @@ const visibleMembers = computed(() => {
     <EmptyState v-else-if="!selectedSemesterId" title="暂无学期可统计" description="创建学期后，即可查看该学期的队员统计。" />
     <EmptyState v-else-if="!members.length" title="本学期暂无队员" :description="semesters.length > 1 ? '可以选择其他学期查看。' : '当前查看范围内暂无队员。'" />
     <template v-else>
-      <p class="participation-count" role="status">显示 {{ visibleMembers.length }} / {{ members.length }} 人</p>
       <EmptyState v-if="!visibleMembers.length" title="没有符合条件的队员" description="请调整队员类别或搜索关键词。" />
       <template v-else>
         <div class="participation-table-wrap">
@@ -173,28 +171,29 @@ const visibleMembers = computed(() => {
 .participation-controls {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, .8fr) minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: 14px;
+  gap: 16px;
 }
 .participation-controls .field-label { margin: 0; min-width: 0; }
-.participation-definitions { margin-top: 16px; font-size: 13px; color: var(--muted); }
-.participation-definitions summary { width: fit-content; color: var(--ink); cursor: pointer; }
+.participation-results { display: flex; align-items: start; justify-content: space-between; gap: 0 16px; margin-block: 8px; font-size: 13px; color: var(--muted); }
+.participation-definitions summary { width: fit-content; padding-block: 10px; cursor: pointer; }
 .participation-definitions ul { margin: 8px 0 0; padding-inline-start: 20px; line-height: 1.8; }
-.participation-count { margin: 18px 0 10px; color: var(--muted); font-size: 13px; }
+.participation-count { flex: none; margin: 0; padding-block: 10px; font-variant-numeric: tabular-nums; }
+.participation-count strong { color: var(--ink); }
 .participation-error { margin-top: 18px; }
 .participation-table-wrap { overflow-x: auto; }
-.participation-table { width: 100%; min-width: 580px; font-variant-numeric: tabular-nums; }
-.participation-table :is(th, td) { padding: 13px 10px; }
+.participation-table { width: 100%; min-width: 680px; font-variant-numeric: tabular-nums; }
 .participation-table thead th { color: var(--ink); background: var(--surface-raised, var(--action-tint)); }
 .participation-table tbody :is(th, td) {
   color: var(--ink);
   background: var(--surface);
   border-bottom: 1px solid var(--line);
-  vertical-align: top;
+  vertical-align: middle;
   text-align: left;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
+.participation-table tbody tr:hover > :is(th, td) { background: var(--action-tint); }
 .participation-table tbody :is(th, td) strong { color: var(--ink); }
-.participation-table tbody small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.participation-table tbody small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .participation-table tbody th { min-width: 120px; white-space: normal; overflow-wrap: anywhere; }
 .participation-table tbody td { white-space: nowrap; }
 .participation-track {
@@ -206,7 +205,7 @@ const visibleMembers = computed(() => {
   border-radius: 999px;
   background: var(--navy-100);
 }
-.participation-track span { display: block; height: 100%; border-radius: inherit; background: var(--navy-900); }
+.participation-track span { display: block; height: 100%; border-radius: inherit; background: var(--accent-text); }
 .participation-cards { display: none; }
 
 @media (max-width: 1120px) {
@@ -215,12 +214,12 @@ const visibleMembers = computed(() => {
 
 @media (max-width: 760px) {
   .participation-table-wrap { display: none; }
-  .participation-cards { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+  .participation-cards { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
   .participation-cards li {
     min-width: 0;
-    padding: 14px;
+    padding: 16px;
     border: 1px solid var(--line);
-    border-radius: 9px;
+    border-radius: var(--control-radius);
     color: var(--ink);
     background: var(--surface-raised, var(--surface));
   }
@@ -240,6 +239,7 @@ const visibleMembers = computed(() => {
 }
 
 @media (max-width: 560px) {
-  .participation-controls { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .participation-controls { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .participation-results { flex-wrap: wrap; }
 }
 </style>

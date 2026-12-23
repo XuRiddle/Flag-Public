@@ -131,7 +131,7 @@ onBeforeUnmount(() => { requestVersion++; clearDeletionCountdown(); previousFocu
   <div class="modal-backdrop" @click.self="close" @keydown.esc.prevent="close">
     <form ref="dialog" class="modal-card training-deletion-dialog" role="dialog" aria-modal="true" aria-labelledby="training-deletion-title" tabindex="-1" @submit.prevent="removeSession">
       <div class="modal-heading">
-        <div><p class="eyebrow">彻底抹除</p><h3 id="training-deletion-title">抹除“{{ preview?.name ?? session.name }}”</h3><p class="modal-subtitle">{{ formatChineseDate(preview?.sessionDate ?? session.sessionDate) }}<template v-if="periodLabel"> · {{ periodLabel }}</template></p></div>
+        <div><h3 id="training-deletion-title">抹除“{{ preview?.name ?? session.name }}”</h3><p class="modal-subtitle">{{ formatChineseDate(preview?.sessionDate ?? session.sessionDate) }}<template v-if="periodLabel"> · {{ periodLabel }}</template></p></div>
         <button type="button" :aria-label="`关闭抹除${sessionKind}弹窗`" :disabled="deleting" @click="close">×</button>
       </div>
       <p v-if="error" class="alert error" role="alert">{{ error }}</p>
@@ -144,14 +144,13 @@ onBeforeUnmount(() => { requestVersion++; clearDeletionCountdown(); previousFocu
           <div v-if="!taskSession || preview.cancellationCount"><dt>销假记录</dt><dd>{{ preview.cancellationCount }} 条</dd></div>
           <div><dt>考勤记录</dt><dd>{{ preview.attendanceCount }} 条</dd></div>
           <template v-if="authSession.user?.role === 'admin'">
-            <div v-if="taskSession"><dt>清除待入账加分</dt><dd>{{ preview.pendingReward }} 分</dd></div>
-            <div><dt>{{ taskSession ? '清除待入账扣分' : '清除预扣分' }}</dt><dd>{{ preview.pendingDeduction }} 分</dd></div>
+            <div v-if="preview.pendingReward != null"><dt>清除待入账加分</dt><dd>{{ preview.pendingReward }} 分</dd></div>
+            <div v-if="preview.pendingDeduction != null"><dt>清除待入账扣分</dt><dd>{{ preview.pendingDeduction }} 分</dd></div>
             <div v-if="!taskSession || preview.leaveRefundPoints"><dt>返还请假扣分</dt><dd>{{ preview.leaveRefundPoints }} 分</dd></div>
             <div v-if="!taskSession || preview.attendanceRefundPoints"><dt>返还考勤扣分</dt><dd>{{ preview.attendanceRefundPoints }} 分</dd></div>
           </template>
         </dl>
-        <p v-if="taskSession" class="form-note">抹除会清除待入账加减分，操作日志会保留。</p>
-        <p v-else class="form-note">返还分数为本次合计，将退回对应队员。已返还的扣分不会重复返还，计分冲销和操作日志会保留。</p>
+        <p class="form-note">抹除会清除待入账加减分，已返还的扣分不会重复返还。计分冲销和操作日志会保留。</p>
         <label class="deletion-confirmation"><input v-model="confirmed" type="checkbox" :disabled="deleting || deletionPending" />我已确认彻底抹除本场{{ sessionKind }}及关联记录</label>
       </template>
       <div class="modal-actions">

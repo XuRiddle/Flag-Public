@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import { displayAccountId } from '../account-display';
 import type { TrainingGroupMember } from '../training-group-types';
 
-const props = defineProps<{ members: TrainingGroupMember[]; modelValue: string[]; disabled?: boolean }>();
+const props = defineProps<{ members: TrainingGroupMember[]; modelValue: string[]; disabled?: boolean; label?: string; selectedOnly?: boolean }>();
 const emit = defineEmits<{ 'update:modelValue': [ids: string[]] }>();
 const search = ref('');
 const squadron = ref('');
@@ -15,12 +15,13 @@ const orgUnits = computed(() => [...new Set(props.members.map((item) => item.org
 const visible = computed(() => {
   const query = search.value.trim().toLowerCase();
   return props.members.filter((member) => (!query || `${member.displayName} ${member.username} ${displayAccountId(member.username)}`.toLowerCase().includes(query))
+    && (!props.selectedOnly || selected.value.has(member.id))
     && (!squadron.value || member.squadronName === squadron.value)
     && (!orgUnit.value || member.orgUnit === orgUnit.value))
     .sort((a, b) => a.displayName.localeCompare(b.displayName, 'zh-CN') || a.id.localeCompare(b.id));
 });
 function toggle(id: string, checked: boolean) {
-  if (props.disabled || (checked && props.members.find(member => member.id === id)?.selectionDisabled)) return;
+  if (props.disabled || props.members.find(member => member.id === id)?.selectionDisabled) return;
   const ids = new Set(props.modelValue);
   if (checked) ids.add(id); else ids.delete(id);
   emit('update:modelValue', [...ids]);
@@ -29,7 +30,8 @@ function selectVisible(checked: boolean) {
   if (props.disabled) return;
   const ids = new Set(props.modelValue);
   for (const member of visible.value) {
-    if (checked && member.eligible !== false && !member.selectionDisabled) ids.add(member.id);
+    if (member.selectionDisabled) continue;
+    if (checked && member.eligible !== false) ids.add(member.id);
     else if (!checked) ids.delete(member.id);
   }
   emit('update:modelValue', [...ids]);
@@ -37,7 +39,7 @@ function selectVisible(checked: boolean) {
 </script>
 
 <template>
-  <section class="training-member-picker" aria-label="选择参训成员">
+  <section class="training-member-picker" :aria-label="label || '选择参训成员'">
     <div class="picker-filters">
       <label class="field-label"><span>搜索队员</span><input v-model="search" type="search" placeholder="姓名、学号或账号" :disabled="disabled" /></label>
       <label class="field-label"><span>中队</span><select v-model="squadron" :disabled="disabled"><option value="">全部中队</option><option v-for="name in squadrons" :key="name">{{ name }}</option></select></label>

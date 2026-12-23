@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import ChineseDateInput from '../components/ChineseDateInput.vue';
 import { formatChineseDate, formatChineseDateTime } from '../date-display';
 import { isObserver } from '../api';
@@ -21,7 +22,7 @@ import UniformLoanRequestModal from '../components/UniformLoanRequestModal.vue';
 import { assetPages, type AssetPage } from '../asset-navigation';
 
 const props = withDefaults(defineProps<{ page?: AssetPage }>(), { page: 'summary' });
-const currentPage = computed(() => assetPages.find((item) => item.page === props.page)!);
+const currentPage = computed(() => assetPages.find(item => item.page === props.page) ?? assetPages[0]);
 
 interface BorrowEligibility { allowed: boolean; reason: 'ALLOWED' | 'NO_ACTIVE_MEMBERSHIP' | 'INACTIVE' | 'CONSUMABLE' | 'PAUSED' | 'PERSON_DENIED' | 'RESTRICTED' }
 interface InlineBorrowPolicy {
@@ -1605,8 +1606,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div><p class="eyebrow">{{ currentPage.label }}</p><h2>{{ currentPage.title }}</h2><p>{{ currentPage.description }}</p></div>
+  <PageHeading eyebrow="物资保障" :title="currentPage.label">
     <div class="heading-actions asset-heading-actions" data-tutorial="asset-actions">
       <button class="secondary-button" type="button" :disabled="loading" @click="load">{{ props.page === 'summary' ? '刷新仓库' : '刷新记录' }}</button>
       <template v-if="props.page === 'summary'">
@@ -1623,13 +1623,13 @@ onBeforeUnmount(() => {
         <button v-if="!isObserver" class="primary-button" type="button" @click="openRequestForm">＋ 申请借用物资</button>
       </template>
     </div>
-  </section>
-
+  </PageHeading>
   <nav class="section-tabs section-tabs-three-columns" aria-label="物资功能导航">
     <RouterLink v-for="item in assetPages" :key="item.page" :to="item.path" :aria-current="props.page === item.page ? 'page' : undefined">
       <component :is="{ summary: IconArchive, borrow: IconHandMove, return: IconArrowBack }[item.page]" :size="18" :stroke-width="1.7" aria-hidden="true" />{{ item.label }}
     </RouterLink>
   </nav>
+
 
   <div v-if="notice" class="alert success">{{ notice }}<button @click="notice = ''">×</button></div>
   <div v-if="error" class="alert error">{{ error }}<button @click="error = ''">×</button></div>
@@ -1639,8 +1639,8 @@ onBeforeUnmount(() => {
     <AssetInventoryBoard v-if="props.page === 'summary'" :cards="inventoryCards" :groups="overviewGroups" @category="openInventoryCategory" @overview="openInventoryOverview" />
 
     <section v-if="props.page === 'borrow'" id="loan-requests" class="panel loan-request-panel" data-tutorial="asset-request-panel">
-      <div class="panel-heading"><div><p class="eyebrow">借用申请</p><h3>{{ isObserver || permissions.canReviewUniform || permissions.canDispatchUniform ? '物资借用申请与审批' : '我的物资借用申请' }}</h3><p>这里只保留仍可审批、出库、驳回或撤销的任务；办妥记录统一进入借用历史。</p></div><div class="panel-heading-actions"><button class="secondary-button compact" type="button" @click="showBorrowHistory = true">借用历史 {{ completedLoanRequests.length }}</button><span class="count-badge">{{ pendingRequestCount }}</span></div></div>
-      <EmptyState v-if="!activeLoanRequests.length" title="暂无待处理的物资借用申请" description="已经出库、驳回或撤销的申请可在右上角“借用历史”中查询。" />
+      <div class="panel-heading"><div><h3>{{ isObserver || permissions.canReviewUniform || permissions.canDispatchUniform ? '物资借用申请与审批' : '我的物资借用申请' }}</h3></div><div class="panel-heading-actions"><button class="secondary-button compact" type="button" @click="showBorrowHistory = true">借用历史 {{ completedLoanRequests.length }}</button><span class="count-badge">{{ pendingRequestCount }}</span></div></div>
+      <EmptyState v-if="!activeLoanRequests.length" title="暂无待处理的物资借用申请" />
       <div v-else class="loan-request-list">
         <article v-for="request in activeLoanRequests" :key="request.id" class="loan-request-row" :class="{ dispatching: isDispatchProcessing(request.id) }">
           <div class="loan-person"><span class="avatar small">{{ request.requesterName.slice(-2) }}</span><div><strong>{{ request.requesterName }}</strong><small>{{ displayAccountId(request.requesterUsername) }}</small></div></div>
@@ -1663,11 +1663,11 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-if="props.page === 'return'" id="loan-records" class="panel loan-panel" data-tutorial="asset-return-panel">
-      <div class="panel-heading"><div><p class="eyebrow">物资归还</p><h3>{{ isObserver || canManage ? '待归还物资与跟进' : '我的待归还物资' }}</h3><p>这里只显示尚未全部归还、仍需跟进的借用单。</p></div><div class="panel-heading-actions"><button class="secondary-button compact" type="button" @click="showReturnHistory = true">归还历史 {{ returnedLoans.length }}</button><span class="count-badge">{{ activeLoans.length }}</span></div></div>
-      <div v-if="permissions.canDispatchUniform" class="loan-toolbar" role="group" aria-label="批量催促归还">
+      <div class="panel-heading"><div><h3>{{ isObserver || canManage ? '待归还物资与跟进' : '我的待归还物资' }}</h3></div><div class="panel-heading-actions"><button class="secondary-button compact" type="button" @click="showReturnHistory = true">归还历史 {{ returnedLoans.length }}</button><span class="count-badge">{{ activeLoans.length }}</span></div></div>
+      <div v-if="permissions.canDispatchUniform" class="loan-toolbar reminder-toolbar" role="group" aria-label="批量催促归还">
         <label class="field-label"><span>催促范围</span><select v-model="reminderMode"><option value="OVER_30">借出满 30 天未归还</option><option value="OVER_7">借出满 7 天未归还</option><option value="ALL">全部未归还</option><option value="SELECTED">手动选择</option></select></label>
         <button class="secondary-button" type="button" :disabled="saving || !reminderCandidates.length" @click="sendReminders()">发送催还信息（{{ reminderCandidates.length }} 单）</button>
-        <small class="muted">发送到借用人的工作台；未设置日期的借用不会自动催还。</small>
+        <small class="muted">仅向借用人发送站内提醒。未设置日期的借用单需手动催还。</small>
       </div>
       <div v-if="returnRequests.length" class="loan-request-list">
         <article v-for="request in returnRequests.filter((item) => ['PENDING', 'APPROVED'].includes(item.status)).concat(returnRequests.filter((item) => !['PENDING', 'APPROVED'].includes(item.status)).slice(0, 12))" :key="`return-request-${request.id}`" class="loan-request-row">
@@ -1685,7 +1685,7 @@ onBeforeUnmount(() => {
         </div>
         <span class="muted">显示 {{ filteredLoans.length }} 单</span>
       </div>
-      <EmptyState v-if="!activeLoans.length" title="当前没有待归还物资" description="已经全部归还的记录可在右上角“归还历史”中查询。" />
+      <EmptyState v-if="!activeLoans.length" title="当前没有待归还物资" />
       <EmptyState v-else-if="!filteredLoans.length" title="没有匹配的借用单" description="请调整搜索词或切换借用状态。" />
       <div v-else class="loan-list">
         <article v-for="loan in filteredLoans" :key="loan.id" class="loan-row">
@@ -1698,7 +1698,7 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-if="props.page === 'summary' && (isObserver || permissions.canProposeCategory || permissions.canReviewCategory)" class="panel category-proposal-panel">
-      <div class="panel-heading"><div><p class="eyebrow">类别审批</p><h3>{{ isObserver ? '全队物资类别提议' : permissions.canReviewCategory ? '新增物资类别审批' : '我的物资类别提议' }}</h3><p>正式役均可提出新类别；后勤组审批通过后，系统才会建立正式类别。</p></div><span class="count-badge">{{ categoryProposals.filter((item) => item.status === 'PENDING').length }}</span></div>
+      <div class="panel-heading"><div><h3>{{ isObserver ? '全队物资类别提议' : permissions.canReviewCategory ? '新增物资类别审批' : '我的物资类别提议' }}</h3><p>后勤组审批通过后建立新类别。</p></div><span class="count-badge">{{ categoryProposals.filter((item) => item.status === 'PENDING').length }}</span></div>
       <EmptyState v-if="!categoryProposals.length" title="暂无物资类别提议" :description="isObserver ? '有新提议后，可在此查看申请与审批记录。' : '需要新增物资类别时，请先提交名称、管理方式和使用理由。'" />
       <div v-else class="loan-request-list">
         <article v-for="proposal in categoryProposals" :key="proposal.id" class="loan-request-row">
@@ -1711,7 +1711,7 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-if="props.page === 'summary' && permissions.canViewMovements" class="panel movement-panel">
-      <div class="panel-heading"><div><p class="eyebrow">库存流水</p><h3>最近库存流水</h3></div><span class="muted">显示最近 {{ movements.length }} 条</span></div>
+      <div class="panel-heading"><div><h3>最近库存流水</h3></div><span class="muted">显示最近 {{ movements.length }} 条</span></div>
       <EmptyState v-if="!movements.length" title="暂无库存流水" description="新建规格、借出、归还和调整库存后会自动留痕。" />
       <div v-else class="data-table-wrap movement-table-wrap"><table class="data-table movement-table"><thead><tr><th>时间</th><th>物资</th><th>类型</th><th>总量变化</th><th>可用变化</th><th>原因</th><th>操作人</th></tr></thead><tbody><tr v-for="movement in movements" :key="movement.id"><td>{{ formatChineseDateTime(movement.createdAt) }}</td><td><strong>{{ movement.categoryName }}</strong><small>{{ movement.label }}</small></td><td><span class="status-pill cancelled">{{ movementLabel(movement.movementType) }}</span></td><td :class="{ positive: movement.totalDelta > 0, negative: movement.totalDelta < 0 }">{{ signed(movement.totalDelta) }}</td><td :class="{ positive: movement.availableDelta > 0, negative: movement.availableDelta < 0 }">{{ signed(movement.availableDelta) }}</td><td class="reason-cell">{{ displayAccountText(movement.reason) }}</td><td>{{ movement.operatorName || '系统迁移' }}</td></tr></tbody></table></div>
     </section>
@@ -1724,7 +1724,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showBorrowHistory" class="modal-backdrop" @click.self="showBorrowHistory = false">
     <section class="modal-card wide history-modal-card">
-      <div class="modal-heading"><div><p class="eyebrow">借用历史</p><h3>物资借用申请办理记录</h3><p class="modal-subtitle">已出库、已驳回和已撤销的申请均保留完整办理信息。</p></div><button type="button" @click="showBorrowHistory = false">×</button></div>
+      <div class="modal-heading"><div><h3>物资借用申请办理记录</h3></div><button type="button" @click="showBorrowHistory = false">×</button></div>
       <EmptyState v-if="!completedLoanRequests.length" title="暂无借用历史" description="借用申请办妥后会自动归档到这里。" />
       <div v-else class="history-entry-list">
         <article v-for="request in completedLoanRequests" :key="`request-history-${request.id}`" class="history-entry-row">
@@ -1738,7 +1738,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showReturnHistory" class="modal-backdrop" @click.self="showReturnHistory = false">
     <section class="modal-card wide history-modal-card">
-      <div class="modal-heading"><div><p class="eyebrow">归还历史</p><h3>已经全部归还的借用单</h3><p class="modal-subtitle">每次部分或全部归还的数量、状态、办理人和时间均可追溯。</p></div><button type="button" @click="showReturnHistory = false">×</button></div>
+      <div class="modal-heading"><div><h3>已经全部归还的借用单</h3></div><button type="button" @click="showReturnHistory = false">×</button></div>
       <EmptyState v-if="!returnedLoans.length" title="暂无归还历史" description="借用单全部归还后会自动归档到这里。" />
       <div v-else class="history-entry-list">
         <article v-for="loan in returnedLoans" :key="`return-history-${loan.id}`" class="history-entry-row return-history-row">
@@ -1752,7 +1752,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showCategoryProposalForm && permissions.canProposeCategory" class="modal-backdrop" @click.self="showCategoryProposalForm = false">
     <form class="modal-card" @submit.prevent="submitCategoryProposal">
-      <div class="modal-heading"><div><p class="eyebrow">类别提议</p><h3>提出新增物资类别</h3><p class="modal-subtitle">审批通过后才会写入正式库存目录。</p></div><button type="button" @click="showCategoryProposalForm = false">×</button></div>
+      <div class="modal-heading"><div><h3>提出新增物资类别</h3><p class="modal-subtitle">审批通过后才会写入正式库存目录。</p></div><button type="button" @click="showCategoryProposalForm = false">×</button></div>
       <label class="field-label"><span>类别名称</span><input v-model="proposalForm.name" maxlength="80" placeholder="例如 白手套" required /></label>
       <label class="field-label"><span>流转与记录方式</span><select v-model="proposalForm.trackingMode" @change="categoryModeChanged(proposalForm)"><option value="SIZE_QUANTITY">借还 · 按规格数量</option><option value="INDIVIDUAL">借还 · 逐件编号</option><option value="CONSUMABLE">领用消耗 · 按数量</option></select></label>
       <label v-if="proposalForm.trackingMode !== 'CONSUMABLE'" class="check-label"><input v-model="proposalForm.allowPartialReturn" type="checkbox" /><span>允许分批归还</span></label>
@@ -1766,7 +1766,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showConsumeForm && permissions.canConsumeNonUniform" class="modal-backdrop" @click.self="showConsumeForm = false">
     <form class="modal-card wide" @submit.prevent="submitConsumption">
-      <div class="modal-heading"><div><p class="eyebrow">物资消耗</p><h3>登记非礼服物资消耗</h3><p class="modal-subtitle">仅显示已设置为“消耗品数量管理”的非礼服物资。</p></div><button type="button" @click="showConsumeForm = false">×</button></div>
+      <div class="modal-heading"><div><h3>登记非礼服物资消耗</h3><p class="modal-subtitle">仅显示已设置为“消耗品数量管理”的非礼服物资。</p></div><button type="button" @click="showConsumeForm = false">×</button></div>
       <div class="batch-items-heading"><span>本次消耗明细</span><button class="text-button" type="button" :disabled="consumeItems.length >= consumableVariants.length" @click="addConsumeItem">＋ 添加一项</button></div>
       <div class="batch-loan-items">
         <div v-for="(item, index) in consumeItems" :key="index" class="batch-loan-row">
@@ -1783,7 +1783,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showRequestReview && reviewingRequest" class="modal-backdrop" @click.self="showRequestReview = false">
     <form class="modal-card" @submit.prevent="reviewLoanRequest">
-      <div class="modal-heading"><div><p class="eyebrow">借用审批</p><h3>{{ requestReview.status === 'APPROVED' ? '批准礼服借用' : '驳回礼服借用' }}</h3><p class="modal-subtitle">{{ reviewingRequest.requesterName }} · {{ requestItemsSummary(reviewingRequest) }}</p></div><button type="button" @click="showRequestReview = false">×</button></div>
+      <div class="modal-heading"><div><h3>{{ requestReview.status === 'APPROVED' ? '批准礼服借用' : '驳回礼服借用' }}</h3><p class="modal-subtitle">{{ reviewingRequest.requesterName }} · {{ requestItemsSummary(reviewingRequest) }}</p></div><button type="button" @click="showRequestReview = false">×</button></div>
       <div class="due-date-current"><span>借用用途</span><strong>{{ reviewingRequest.purpose }}</strong><small>{{ reviewingRequest.dueAt ? `计划 ${formatChineseDate(reviewingRequest.dueAt)} 前归还` : '未设置计划归还日期' }}</small></div>
       <label class="field-label"><span>{{ requestReview.status === 'REJECTED' ? '驳回原因（必填）' : '审批说明（选填）' }}</span><textarea v-model="requestReview.reviewNote" rows="4" maxlength="500" :required="requestReview.status === 'REJECTED'" :placeholder="requestReview.status === 'REJECTED' ? '请说明需要调整的尺码、数量或其他原因' : '例如：任务结束后统一交回后勤组'"></textarea></label>
       <div class="form-note">批准只确认申请，不会扣减库存；队员实际领取并点击“出库”时，系统才核对库存并生成正式借用单。</div>
@@ -1793,7 +1793,7 @@ onBeforeUnmount(() => {
 
   <div v-if="selectedOverview" class="modal-backdrop" @click.self="selectedOverviewKey = null">
     <div class="modal-card overview-detail-modal" role="dialog" aria-modal="true" :aria-label="`${selectedOverview.name}库存详情`">
-      <div class="modal-heading"><div><p class="eyebrow">库存详情</p><h3>{{ selectedOverview.name }}库存详情</h3><p class="modal-subtitle">数据与下方“库存明细”同步，数量变化后会自动更新。</p></div><button type="button" aria-label="关闭" @click="selectedOverviewKey = null">×</button></div>
+      <div class="modal-heading"><div><h3>{{ selectedOverview.name }}库存详情</h3></div><button type="button" aria-label="关闭" @click="selectedOverviewKey = null">×</button></div>
       <div class="overview-detail-summary">
         <div><span>可用数量</span><strong>{{ selectedOverview.availableQuantity }}</strong></div>
         <div><span>账面总量</span><strong>{{ selectedOverview.totalQuantity }}</strong></div>
@@ -1816,7 +1816,7 @@ onBeforeUnmount(() => {
 
   <div v-if="selectedCategory" class="inventory-drawer-backdrop" @click.self="closeCategoryPreview">
     <aside class="inventory-drawer" data-tutorial="asset-specs-detail" role="dialog" aria-modal="true" :aria-label="`${selectedCategory.name}库存规格详情`">
-      <div class="inventory-drawer-heading"><div><p class="eyebrow">库存详情</p><h3>{{ selectedCategory.name }}</h3><p>{{ trackingModeLabel(selectedCategory.trackingMode) }} · {{ categoryFitSummary(selectedCategory) }}</p></div><button type="button" aria-label="关闭库存详情" @click="closeCategoryPreview">×</button></div>
+      <div class="inventory-drawer-heading"><div><h3>{{ selectedCategory.name }}</h3><p>{{ trackingModeLabel(selectedCategory.trackingMode) }} · {{ categoryFitSummary(selectedCategory) }}</p></div><button type="button" aria-label="关闭库存详情" @click="closeCategoryPreview">×</button></div>
       <AssetRenameControl v-if="permissions.canManageCatalog" class="inventory-category-rename" kind="category" :id="selectedCategory.id" :name="selectedCategory.name" :disabled="saving || loading || !!pendingCategorySettings" @saved="handleVariantBorrowStatusSaved" />
       <div v-if="previewNotice" class="alert success" role="status">{{ previewNotice }}</div>
       <div v-if="previewError" class="alert error" role="alert">{{ previewError }}</div>
@@ -1891,7 +1891,6 @@ onBeforeUnmount(() => {
       </div>
       <form v-if="permissions.canManageNotes" class="asset-note-form" @submit.prevent="publishVariantNote">
         <label class="field-label"><span>追加共享备注</span><textarea v-model="noteContent" rows="4" minlength="2" maxlength="500" placeholder="例如：58cm 的帽子损坏 1 顶，已单独存放等待维修" required></textarea></label>
-        <div class="form-note">新备注会追加保存，不会覆盖以前的记录；发布后所有队员重新进入物资管理页即可看到。</div>
         <div class="modal-actions"><button class="secondary-button" type="button" @click="noteTarget = null">关闭</button><button class="primary-button" type="submit" :disabled="saving">{{ saving ? '发布中…' : '发布共享备注' }}</button></div>
       </form>
       <div v-else class="overview-detail-footer"><span>只有后勤组和系统管理员可以发布或处理待办。</span><button class="primary-button" type="button" @click="noteTarget = null">查看完毕</button></div>
@@ -1900,7 +1899,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showMaintenance && canMaintain" class="modal-backdrop" @click.self="closeMaintenance">
     <div class="modal-card ledger-modal" role="dialog" aria-modal="true" aria-label="维护库存台账">
-      <div class="modal-heading"><div><p class="eyebrow">库存维护</p><h3>维护库存台账</h3><p class="modal-subtitle">所有新增与调整都会记录到库存流水和管理员审计日志。</p></div><button type="button" aria-label="关闭库存维护" @click="closeMaintenance">×</button></div>
+      <div class="modal-heading"><div><h3>维护库存台账</h3><p class="modal-subtitle">所有新增与调整都会记录到库存流水和管理员审计日志。</p></div><button type="button" aria-label="关闭库存维护" @click="closeMaintenance">×</button></div>
       <div v-if="notice" class="alert success" role="status">{{ notice }}<button type="button" aria-label="关闭成功提示" @click="notice = ''">×</button></div>
       <div v-if="error" class="alert error" role="alert">{{ error }}<button type="button" aria-label="关闭错误提示" @click="error = ''">×</button></div>
       <div v-if="permissions.canManageCatalog" class="form-note ledger-delete-note">删除类别或规格前，请核对并清空库存；有未完成借用或申请时仍不能删除。删除后历史流水与审计记录保留。</div>
@@ -1941,7 +1940,7 @@ onBeforeUnmount(() => {
           <div class="form-columns"><label class="field-label"><span>变化类型</span><select v-model="adjustForm.action"><option value="RESTOCK">采购 / 补充入库</option><option value="MAINTENANCE_OUT">送修（减少可用）</option><option value="MAINTENANCE_IN">修复入库（恢复可用）</option><option value="WRITE_OFF_AVAILABLE">报废在库物资</option><option value="WRITE_OFF_UNAVAILABLE">报废送修 / 损坏物资</option><option value="OTHER">其他</option></select></label><label class="field-label"><span>数量</span><input v-model.number="adjustForm.quantity" type="number" min="1" required /></label></div>
           <label v-if="adjustForm.action === 'OTHER'" class="field-label"><span>其他变化方向</span><select v-model="adjustForm.direction" required><option value="IN">库存增加</option><option value="OUT">库存减少</option></select></label>
           <label class="field-label"><span>调整原因</span><textarea v-model="adjustForm.reason" rows="2" minlength="2" maxlength="500" placeholder="例如：新采购白手套 20 双，验收入库" required></textarea></label>
-          <div class="form-note">“送修”只减少可用数量；“修复入库”只恢复可用数量。“其他”同时增减账面和可用库存，适合更正误入库；请写明原因。报废时请区分物资当前是否仍在库。</div>
+          <div class="form-note">送修和修复入库只变更可用数量。“其他”同时增减账面和可用库存，适合更正误入库；请写明原因。报废时请区分物资当前是否仍在库。</div>
           <button class="primary-button" type="submit" :disabled="saving || !adjustmentVariants.some((variant) => variant.id === adjustForm.variantId)">确认调整</button>
         </form>
       </div>
@@ -1951,7 +1950,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showLoanForm" class="modal-backdrop" @click.self="showLoanForm = false">
     <form class="modal-card wide" @submit.prevent="createLoan">
-      <div class="modal-heading"><div><p class="eyebrow">批量借用</p><h3>批量登记个人借用</h3></div><button type="button" @click="showLoanForm = false">×</button></div>
+      <div class="modal-heading"><div><h3>批量登记个人借用</h3></div><button type="button" @click="showLoanForm = false">×</button></div>
       <div class="borrower-picker">
         <label class="field-label"><span>检索并选择借用人</span><input :value="borrowerSearch" autocomplete="off" placeholder="输入姓名、学号或所属组别" @input="updateBorrowerSearch" @focus="borrowerOptionsVisible = true" /></label>
         <div v-if="borrowerOptionsVisible && filteredBorrowers.length" class="borrower-options" role="listbox" aria-label="可选借用人账号">
@@ -1971,14 +1970,14 @@ onBeforeUnmount(() => {
       </div>
       <div class="field-label"><label class="check-label"><input v-model="form.useReturnDate" type="checkbox" @change="setDefaultLoanReturnDate" /><span>设置计划归还日期</span></label><label v-if="form.useReturnDate" class="field-label"><span>计划归还日期</span><ChineseDateInput v-model="form.dueAt" type="date" :min="dateInputValue(new Date().toISOString())" required /><small>默认 30 天后，可自行调整。</small></label><small v-else>未设置日期时不会自动催还。</small></div>
       <label class="field-label"><span>借用用途</span><input v-model="form.purpose" minlength="2" maxlength="200" required /></label>
-      <div class="form-note">{{ permissions.directIssueScope === 'NON_UNIFORM' ? '活动宣教组只能直接登记非礼服物资；礼服仍须由本人提交申请并经后勤审批、出库。' : '系统会逐项校验库存，并把操作写入库存流水。' }}</div>
+      <div v-if="permissions.directIssueScope === 'NON_UNIFORM'" class="form-note">活动宣教组可直接登记非礼服物资。礼服需本人申请、后勤审批出库。</div>
       <div class="modal-actions"><button class="secondary-button" type="button" @click="showLoanForm = false">取消</button><button class="primary-button" type="submit" :disabled="saving || !directIssueSelectionValid">{{ saving ? '登记中…' : `确认借出 ${loanItems.length} 项` }}</button></div>
     </form>
   </div>
 
   <div v-if="showReturnRequestForm && returningLoan" class="modal-backdrop" @click.self="showReturnRequestForm = false">
     <form class="modal-card wide" @submit.prevent="submitReturnRequest">
-      <div class="modal-heading"><div><p class="eyebrow">自主归还</p><h3>提交归还申请</h3><p class="modal-subtitle">{{ returningLoan.purpose }} · 后勤审批后由组长核对入库</p></div><button type="button" @click="showReturnRequestForm = false">×</button></div>
+      <div class="modal-heading"><div><h3>提交归还申请</h3><p class="modal-subtitle">{{ returningLoan.purpose }} · 后勤审批后由组长核对入库</p></div><button type="button" @click="showReturnRequestForm = false">×</button></div>
       <div class="return-toolbar"><span>本次不归还的物品数量填 0</span><div><button class="text-button" type="button" @click="clearReturnQuantities">全部清零</button><button class="text-button" type="button" @click="fillAllReturns">全部填满</button></div></div>
       <div class="return-item-list"><div v-for="item in returnItems" :key="item.variantId" class="return-item-row"><div><strong>{{ item.name }} · {{ item.label }}</strong><small>尚未归还 {{ item.remaining }} 件</small></div><label v-if="item.allowPartialReturn" class="field-label"><span>本次申请数量</span><input v-model.number="item.quantity" type="number" min="0" :max="item.remaining" required /></label><label v-else class="check-label return-whole-category"><input type="checkbox" :checked="item.quantity > 0" @change="setCategoryReturn(item.categoryId, ($event.target as HTMLInputElement).checked)" /><span>整类归还（不支持分批）</span></label></div></div>
       <label class="field-label"><span>补充说明（选填）</span><textarea v-model="returnRequestNote" rows="2" maxlength="500" placeholder="例如：已把物资交给后勤组"></textarea></label>
@@ -1989,7 +1988,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showReturnReview && reviewingReturnRequest" class="modal-backdrop" @click.self="showReturnReview = false">
     <form class="modal-card" @submit.prevent="reviewReturnRequest">
-      <div class="modal-heading"><div><p class="eyebrow">归还审批</p><h3>{{ returnReview.status === 'APPROVED' ? '批准归还申请' : '驳回归还申请' }}</h3><p class="modal-subtitle">{{ reviewingReturnRequest.requesterName }} · {{ reviewingReturnRequest.items.map((item) => `${item.name} ${item.label} ×${item.quantity}`).join('、') }}</p></div><button type="button" @click="showReturnReview = false">×</button></div>
+      <div class="modal-heading"><div><h3>{{ returnReview.status === 'APPROVED' ? '批准归还申请' : '驳回归还申请' }}</h3><p class="modal-subtitle">{{ reviewingReturnRequest.requesterName }} · {{ reviewingReturnRequest.items.map((item) => `${item.name} ${item.label} ×${item.quantity}`).join('、') }}</p></div><button type="button" @click="showReturnReview = false">×</button></div>
       <label class="field-label"><span>审批意见{{ returnReview.status === 'REJECTED' ? '（必填）' : '（选填）' }}</span><textarea v-model="returnReview.reviewNote" rows="3" maxlength="500" :required="returnReview.status === 'REJECTED'"></textarea></label>
       <div class="modal-actions"><button class="secondary-button" type="button" @click="showReturnReview = false">取消</button><button class="primary-button" type="submit" :disabled="saving">{{ saving ? '提交中…' : '确认审批' }}</button></div>
     </form>
@@ -1997,7 +1996,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showReturnForm && returningLoan" class="modal-backdrop" @click.self="closeReturnForm">
     <form class="modal-card wide return-confirm-card" :class="{ processing: processingReturn }" @submit.prevent="toggleReturnProcessing">
-      <div class="modal-heading"><div><p class="eyebrow">物资归还</p><h3>{{ receivingRequest ? '核对申请并入库' : '直接归还入库' }}</h3><p class="modal-subtitle">{{ returningLoan.borrowerName }} · {{ returningLoan.purpose }}</p></div><button type="button" @click="closeReturnForm">×</button></div>
+      <div class="modal-heading"><div><h3>{{ receivingRequest ? '核对申请并入库' : '直接归还入库' }}</h3><p class="modal-subtitle">{{ returningLoan.borrowerName }} · {{ returningLoan.purpose }}</p></div><button type="button" @click="closeReturnForm">×</button></div>
       <div class="return-toolbar"><span>{{ receivingRequest ? '入库数量以已批准的申请为准；请核对实物状态' : '本次不归还的物品数量填 0' }}</span><div v-if="!receivingRequest"><button class="text-button" type="button" @click="clearReturnQuantities">全部清零</button><button class="text-button" type="button" @click="fillAllReturns">全部填满</button></div></div>
       <div class="return-item-list">
         <div v-for="item in returnItems" :key="item.variantId" class="return-item-row">
@@ -2015,7 +2014,7 @@ onBeforeUnmount(() => {
 
   <div v-if="showDueDateForm && dueDateLoan" class="modal-backdrop" @click.self="showDueDateForm = false">
     <form class="modal-card" @submit.prevent="updateDueDate">
-      <div class="modal-heading"><div><p class="eyebrow">期限跟进</p><h3>调整归还期限</h3><p class="modal-subtitle">{{ dueDateLoan.borrowerName }} · {{ dueDateLoan.purpose }}</p></div><button type="button" aria-label="关闭" @click="showDueDateForm = false">×</button></div>
+      <div class="modal-heading"><div><h3>调整归还期限</h3><p class="modal-subtitle">{{ dueDateLoan.borrowerName }} · {{ dueDateLoan.purpose }}</p></div><button type="button" aria-label="关闭" @click="showDueDateForm = false">×</button></div>
       <div class="due-date-current"><span>当前期限</span><strong>{{ dueLabel(dueDateLoan.dueAt) }}</strong><small>{{ dueDateLoan.status === 'OVERDUE' ? '该借用单当前已经逾期' : '借用单尚未全部归还' }}</small></div>
       <label class="field-label"><span>新的计划归还日期</span><ChineseDateInput v-model="dueDateForm.dueDate" type="date" :min="dateInputValue(dueDateLoan.borrowedAt)" required /></label>
       <label class="field-label"><span>调整原因</span><textarea v-model="dueDateForm.reason" rows="3" minlength="2" maxlength="300" placeholder="例如：任务延期，经装备负责人确认延长至本周五" required></textarea></label>

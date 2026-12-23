@@ -706,3 +706,73 @@ test('管理员可调整邮件图片大小，已有预览按新限制提交，�
   assert.equal((await request('/notifications/' + sent.id)).images[0].size, large.bytes.length);
   await waitFor(async () => (await emailState(sent.id)).email_status === 'SUBMITTED');
 });
+
+test('定时邮件将正文、图片和收件人持久化，计划时间前不会尝试投递', async () => {
+  await db.query("UPDATE team_notifications SET created_at=NOW()-INTERVAL '2 hours' WHERE sender_id=$1", [ids.command001]);
+  const image = { filename: 'scheduled.png', contentType: 'image/png', bytes: Buffer.from('89504e470d0a1a0a', 'hex') };
+  const input = draft();
+  await request('/notifications/preview', 'command001', 'POST', { ...input, scheduledAt: new Date(Date.now() - 60_000).toISOString() }, 400);
+  await request('/notifications/preview', 'command001', 'POST', {
+    ...input, scheduledAt: new Date(Date.now() + 60_000).toISOString(), dueAt: new Date(Date.now() + 30_000).toISOString(),
+  }, 400);
+  const scheduledAt = new Date(Date.now() + 4500).toISOString();
+  const preview = await request('/notifications/preview', 'command001', 'POST', imageDraft({ ...input, scheduledAt }, [image]));
+  assert.equal(preview.scheduledAt, scheduledAt);
+  const submission = { ...input, scheduledAt, previewHash: preview.previewHash, requestId: randomUUID() };
+  await request('/notifications', 'command001', 'POST', imageDraft({ ...submission, scheduledAt: new Date(Date.now() + 60_000).toISOString() }, [image]), 409);
+  const result = await request('/notifications', 'command001', 'POST', imageDraft(submission, [image]));
+  assert.equal(result.scheduledAt, scheduledAt);
+  const queued = await emailState(result.id);
+  assert.equal(queued.email_status, 'QUEUED');
+  assert.equal(queued.next_attempt_at.toISOString(), scheduledAt);
+  assert.equal(queued.attempts, 0);
+  const detail = await request(`/notifications/${result.id}`);
+  assert.equal(detail.canCancel, true);
+  assert.equal(detail.images[0].filename, 'scheduled.png');
+  assert.equal(detail.recipients[0].id, ids.reserve001);
+  assert.ok((await request('/notifications')).items.some(item => item.id === result.id && item.scheduledAt === scheduledAt));
+
+  // Even a ready recipient row cannot bypass its parent schedule.
+  await db.query('UPDATE team_notification_recipients SET next_attempt_at=NOW() WHERE notification_id=$1', [result.id]);
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.equal((await emailState(result.id)).attempts, 0);
+  assert.ok(!messages.some(message => message.raw.includes(result.id)));
+  await waitFor(async () => (await emailState(result.id)).email_status === 'SUBMITTED', 10000);
+  const attempt = (await db.query('SELECT started_at FROM notification_email_attempts WHERE notification_id=$1', [result.id])).rows[0];
+  assert.ok(attempt.started_at.getTime() >= Date.parse(scheduledAt));
+  const delivered = messages.find(message => message.raw.includes(result.id));
+  assert.ok(delivered);
+  assert.ok(mimeParts(delivered.raw).some(part => part.type === 'image/png' && part.bytes.equals(image.bytes)));
+  assert.equal((await request(`/notifications/${result.id}`)).canCancel, false);
+  await request(`/notifications/${result.id}/cancel`, 'command001', 'POST', undefined, 409);
+  const duplicate = await request('/notifications', 'command001', 'POST', imageDraft(submission, [image]));
+  assert.equal(duplicate.id, result.id);
+  assert.equal(duplicate.duplicate, true);
+});
+
+test('预约可由本人取消，取消后释放该计划的催办时间并阻止投递', async () => {
+  const source = await sessionFixture({ offset: 8, participants: ['reserve001'] });
+  const scheduledAt = new Date(Date.now() + 2 * 3600_000).toISOString();
+  const result = await send({ ...source.draft, scheduledAt });
+  const conflicting = await request('/notifications/preview', 'command001', 'POST', {
+    ...source.draft, scheduledAt: new Date(Date.now() + 3 * 3600_000).toISOString(),
+  });
+  assert.ok(conflicting.coolingUntil);
+  const later = await request('/notifications/preview', 'command001', 'POST', {
+    ...source.draft, scheduledAt: new Date(Date.now() + 27 * 3600_000).toISOString(),
+  });
+  assert.equal(later.coolingUntil, null);
+  await request(`/notifications/${result.id}/cancel`, 'captain001', 'POST', undefined, 404);
+  await request(`/notifications/${result.id}/cancel`, 'command001', 'POST');
+  await request(`/notifications/${result.id}/cancel`, 'command001', 'POST');
+  const detail = await request(`/notifications/${result.id}`);
+  assert.ok(detail.cancelledAt);
+  assert.equal(detail.canCancel, false);
+  assert.equal(detail.recipients[0].emailReason, 'SCHEDULE_CANCELLED');
+  assert.equal((await request('/notifications/preview', 'command001', 'POST', { ...source.draft, scheduledAt })).coolingUntil, null);
+  await db.query('UPDATE team_notification_recipients SET next_attempt_at=NOW() WHERE notification_id=$1', [result.id]);
+  await db.query('UPDATE team_notifications SET scheduled_at=NOW() WHERE id=$1', [result.id]);
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.equal((await emailState(result.id)).attempts, 0);
+  assert.ok(!messages.some(message => message.raw.includes(result.id)));
+});

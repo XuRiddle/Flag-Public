@@ -128,16 +128,16 @@ const selectedMonth = computed(() => months.value.find((month) => month.key === 
   --attendance-present: var(--success-copy, #216f52);
   --attendance-leave: var(--warning-copy, #8c6325);
   --attendance-absent: var(--danger-copy, #a52332);
-  --attendance-training: var(--navy-900);
+  --attendance-training: var(--accent-text);
   --attendance-task: #4e829c;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
-  gap: 14px;
-  margin-bottom: 20px;
+  gap: var(--section-gap);
+  margin-bottom: var(--section-gap);
   font-variant-numeric: tabular-nums;
 }
 
-.personal-attendance-overview > .panel { min-width: 0; }
+.personal-attendance-overview > .panel { min-width: 0; container-type: inline-size; }
 .attendance-distribution {
   display: grid;
   grid-template-columns: clamp(94px, 34%, 144px) minmax(0, 1fr);
@@ -166,7 +166,7 @@ const selectedMonth = computed(() => months.value.find((month) => month.key === 
   background: var(--surface);
   color: var(--muted);
   text-align: center;
-  font-size: 11px;
+  font-size: 12px;
 }
 .attendance-total strong {
   color: var(--ink);
@@ -188,10 +188,10 @@ const selectedMonth = computed(() => months.value.find((month) => month.key === 
   align-items: baseline;
   column-gap: 5px;
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
 }
 .attendance-share-label > span, .attendance-series > span { display: inline-flex; align-items: center; gap: 5px; }
-.attendance-share-label small { color: var(--muted); text-align: right; font-size: 11px; }
+.attendance-share-label small { color: var(--muted); text-align: right; font-size: 12px; }
 .attendance-share-label > span::before, .attendance-series > span::before {
   content: '';
   width: 7px;
@@ -202,12 +202,12 @@ const selectedMonth = computed(() => months.value.find((month) => month.key === 
 }
 .attendance-share-track { height: 5px; margin-top: 5px; border-radius: 999px; background: var(--navy-100); }
 .attendance-share-track span { display: block; height: 100%; border-radius: inherit; background: var(--series-color); }
-.attendance-definitions { margin-top: 14px; color: var(--muted); font-size: 12px; }
-.attendance-definitions summary { width: fit-content; cursor: pointer; }
+.attendance-definitions { margin-top: 12px; color: var(--muted); font-size: 13px; }
+.attendance-definitions summary { width: fit-content; padding-block: 8px; cursor: pointer; }
 .attendance-definitions p { margin: 6px 0 0; line-height: 1.7; }
 
 .attendance-months-heading { flex-wrap: wrap; gap: 7px 14px; }
-.attendance-series { display: flex; gap: 12px; color: var(--muted); font-size: 12px; }
+.attendance-series { display: flex; gap: 12px; color: var(--muted); font-size: 13px; }
 .attendance-months {
   display: grid;
   grid-auto-flow: column;
@@ -237,7 +237,7 @@ const selectedMonth = computed(() => months.value.find((month) => month.key === 
   align-items: flex-end;
   justify-content: center;
   width: 100%;
-  height: 72px;
+  height: 104px;
   border-bottom: 1px solid var(--line);
 }
 .attendance-column {
@@ -259,15 +259,15 @@ const selectedMonth = computed(() => months.value.find((month) => month.key === 
   font-size: 12px;
   text-align: center;
 }
-.attendance-month-label { font-size: 12px; }
-.attendance-month-label small { display: block; font-size: 10px; }
+.attendance-month-label { font-size: 13px; }
+.attendance-month-label small { display: block; font-size: 12px; }
 .attendance-month-detail {
   display: flex;
   flex-wrap: wrap;
   gap: 3px 12px;
-  margin: 9px 0 0;
+  margin: 12px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 .attendance-month-detail strong { color: var(--ink); }
 .attendance-chart-empty {
@@ -280,7 +280,11 @@ const selectedMonth = computed(() => months.value.find((month) => month.key === 
   font-size: 13px;
 }
 
-@media (max-width: 920px) {
-  .personal-attendance-overview { grid-template-columns: 1fr; }
+@media (max-width: 1024px) {
+  .personal-attendance-overview { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 270px) {
+  .attendance-distribution { grid-template-columns: minmax(0, 1fr); }
+  .attendance-ring { width: 114px; justify-self: center; }
 }
 </style>

@@ -53,7 +53,6 @@ const showForm = ref(false);
 const editingSquad = ref<TrainingSquad | null>(null);
 const form = reactive({ name: '', traineeSquadronId: '', captainIds: [] as string[] });
 const canReadManaged = computed(() => hasCapability('organization.squad.read.managed'));
-const reservePortal = computed(() => hasCapability('organization.squad.join') && !canReadManaged.value);
 
 const filteredSquads = computed(() => {
   const keyword = search.value.trim().toLowerCase();
@@ -164,15 +163,6 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div>
-      <p class="eyebrow">训练分队</p>
-      <h2>{{ reservePortal ? '我的分队' : '分队基础管理' }}</h2>
-      <p>{{ reservePortal ? '可主动申请加入分队；分队长直接配置后立即入队，并以配置后的分队归属为准。' : '分队长可直接配置本人分队的预备役成员；刀手和主席团可配置全队分队。' }}</p>
-    </div>
-    <button v-if="canReadManaged && data?.canConfigure" class="primary-button" type="button" @click="openCreate">＋ 创建分队</button>
-  </section>
-
   <template v-if="canReadManaged">
     <div v-if="notice" class="alert success">{{ notice }}<button @click="notice = ''">×</button></div>
     <div v-if="error" class="alert error">{{ error }}<button @click="error = ''">×</button></div>
@@ -180,21 +170,24 @@ onMounted(load);
 
     <template v-else>
     <section class="directory-stats squad-stats">
-      <article><span>当前学期</span><strong class="organization-semester-name">{{ data?.semester?.name || '未启用' }}</strong><small>分队在每个学期独立留档</small></article>
-      <article><span>现役分队</span><strong>{{ activeCount }}</strong><small>共 {{ data?.squads.length ?? 0 }} 个分队档案</small></article>
-      <article><span>分队长</span><strong>{{ captainCount }}</strong><small>同一分队可设置多名并列分队长</small></article>
-      <article><span>预备役队员</span><strong>{{ memberCount }}</strong><small>当前学期有效分队归属</small></article>
+      <article><span>当前学期</span><strong class="organization-semester-name">{{ data?.semester?.name || '未启用' }}</strong></article>
+      <article><span>现役分队</span><strong>{{ activeCount }}</strong></article>
+      <article><span>分队长</span><strong>{{ captainCount }}</strong></article>
+      <article><span>预备役队员</span><strong>{{ memberCount }}</strong></article>
     </section>
 
     <section v-if="data?.canConfigure && !data.squadronOptions.length" class="panel squad-prerequisite">
-      <div><p class="eyebrow">前置设置</p><h3>请先建立目标中队</h3><p>分队需要归属于预备役所在中队，例如“26中队第一分队”。</p></div>
+      <div><h3>请先建立目标中队</h3><p>分队需要归属于预备役所在中队，例如“26中队第一分队”。</p></div>
       <RouterLink class="primary-button" to="/squadrons">前往中队管理</RouterLink>
     </section>
 
     <section class="panel squads-panel" data-tutorial="squad-directory">
       <div class="panel-heading">
-        <div><p class="eyebrow">分队名录</p><h3>{{ data?.canConfigure || isObserver ? '全队分队档案' : '我带领的分队' }}</h3><p>{{ isObserver ? '可查看当前学期全队分队与队员记录。' : data?.canConfigure ? '刀手和主席团可配置所有分队的成员、并列分队长、名称及归档状态。' : '这里只显示你当前学期担任分队长的分队，可在下方直接添加或调整队员。' }}</p></div>
-        <label class="search-box squad-search"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="search" placeholder="搜索分队、中队或分队长" /></label>
+        <h3>{{ data?.canConfigure || isObserver ? '全队分队档案' : '我带领的分队' }}</h3>
+        <div class="panel-heading-actions squad-tools">
+          <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="search" aria-label="搜索分队" placeholder="搜索分队、中队或分队长" /></label>
+          <button v-if="data?.canConfigure" class="primary-button featured-action" type="button" @click="openCreate">＋ 创建分队</button>
+        </div>
       </div>
       <EmptyState v-if="!filteredSquads.length" :title="data?.canConfigure ? '还没有分队档案' : '暂未分配带领分队'" :description="data?.canConfigure ? '创建中队后，可在这里建立分队并设置一名或多名分队长。' : '被管理员设置为分队长后，相关分队会显示在这里。'" />
       <div v-else class="training-squad-grid">
@@ -204,12 +197,11 @@ onMounted(load);
             <span class="squad-cohort-mark">{{ squad.traineeSquadronCode }}</span>
           </div>
           <div class="captain-section">
-            <span>并列分队长</span>
+            <span>分队长</span>
             <div class="captain-list"><span v-if="!squad.captains.length" class="muted">待任命分队长</span>
               <span v-for="captain in squad.captains" :key="captain.id" class="captain-chip"><b>{{ captain.displayName.slice(-2) }}</b><span><strong>{{ captain.displayName }}</strong><small>{{ captain.squadronName || '未分中队' }} · {{ displayAccountId(captain.username) }}</small></span></span>
             </div>
           </div>
-          <div class="squad-stage-note"><span>成员配置</span><p>可在下方直接添加预备役、调整分队归属、审批入队申请，并处理退队或移出。</p></div>
           <div class="training-squad-actions">
             <button v-if="!isObserver" class="secondary-button" type="button" @click="openEdit(squad)">{{ data?.canConfigure ? '配置分队' : '修改名称' }}</button>
             <button v-if="data?.canConfigure" class="text-button" type="button" :disabled="saving" @click="toggleStatus(squad)">{{ squad.status === 'ACTIVE' ? '归档分队' : '恢复分队' }}</button>
@@ -225,7 +217,7 @@ onMounted(load);
 
   <div v-if="canReadManaged && showForm" class="modal-backdrop" @click.self="showForm = false">
     <form class="modal-card wide squad-form-modal" @submit.prevent="saveSquad">
-      <div class="modal-heading"><div><p class="eyebrow">分队资料</p><h3>{{ editingSquad ? '配置分队' : '创建分队' }}</h3><p v-if="editingSquad" class="modal-subtitle">{{ editingSquad.traineeSquadronName }} · {{ editingSquad.status === 'ACTIVE' ? '使用中' : '已归档' }}</p></div><button type="button" @click="showForm = false">×</button></div>
+      <div class="modal-heading"><div><h3>{{ editingSquad ? '配置分队' : '创建分队' }}</h3><p v-if="editingSquad" class="modal-subtitle">{{ editingSquad.traineeSquadronName }} · {{ editingSquad.status === 'ACTIVE' ? '使用中' : '已归档' }}</p></div><button type="button" @click="showForm = false">×</button></div>
       <label class="field-label"><span>分队名称</span><input v-model="form.name" minlength="2" maxlength="100" placeholder="例如：26中队第一分队" required /></label>
       <label v-if="!editingSquad" class="field-label"><span>目标预备役中队</span><select v-model="form.traineeSquadronId" required><option v-for="squadron in data?.squadronOptions" :key="squadron.id" :value="squadron.id">{{ squadron.name }}（{{ squadron.entryYear }}年届）</option></select></label>
       <div v-if="data?.canConfigure" class="captain-selector">

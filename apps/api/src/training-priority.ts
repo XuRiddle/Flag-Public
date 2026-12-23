@@ -7,9 +7,10 @@ import { frozenTrainingRosterSql, trainingAudienceSql } from './training-audienc
 import { outsideDepartureAtSql, outsideDeparturePeriodSql } from './member-departure';
 import type { ScoringConfigService } from './scoring-config.service';
 import type { MemberType } from './types';
-import type { TrainingLeaveRule, TrainingPeriod } from './training-policy';
+import { trainingMemberMatchesCategory, type TrainingLeaveRule, type TrainingMemberCategory, type TrainingPeriod } from './training-policy';
 import { snapshotLeavePoints, trainingLeaveRule } from './volunteer-policy';
 import { assertNoManualIncident } from './deduction-duplicates';
+import { taskLeaveRule, type TaskRule } from './task-policy';
 
 type Runner = Pick<DatabaseService, 'query'>;
 export const sessionPriority = (type: string, groupId?: string | null) => type === 'TASK' ? 3 : groupId ? 2 : 1;
@@ -17,6 +18,7 @@ export const priorityLabel = (priority: number) => priority === 3 ? '任务' : p
 export interface PublicationScope {
   semesterId: string; sessionDate: string; scheduledAt: string; endsAt?: string | null; sessionType: string;
   targetSquadronId?: string | null; targetGroupId?: string | null; participantIds?: string[];
+  targetMemberCategory?: TrainingMemberCategory | null;
   defaultMemberIds?: string[];
 }
 interface Overlap {
@@ -32,7 +34,8 @@ interface MovingLeave {
 interface RecordRow { id: string; session_id: string; user_id: string; status: string; notes: string | null; score_event_id: string | null; updated_at: string }
 
 export async function publicationAudience(runner: Runner, scope: PublicationScope) {
-  const eligible = await eligibleTrainingGroupMembers(runner, scope.semesterId, undefined, scope.sessionDate, Boolean(scope.targetGroupId));
+  const eligible = (await eligibleTrainingGroupMembers(runner, scope.semesterId, undefined, scope.sessionDate, Boolean(scope.targetGroupId)))
+    .filter(member => trainingMemberMatchesCategory(member.memberType, scope.targetMemberCategory));
   const allowedIds = (await runner.query<{ id: string }>(`SELECT id FROM users u
     WHERE u.id=ANY($1::uuid[]) AND ${outsideDepartureAtSql('$2::timestamptz', 'u.id', true)}`,
     [eligible.map((member) => member.id), scope.scheduledAt])).rows;
@@ -50,12 +53,13 @@ export async function publicationAudience(runner: Runner, scope: PublicationScop
   }
   const requested = scope.participantIds ?? defaults.filter(id => allowed.has(id));
   if (new Set(requested).size !== requested.length || requested.some(id => !allowed.has(id))) {
-    throw new BadRequestException('参训名单存在重复、停用、离队或不属于当前学期的队员，请重新预览');
+    throw new BadRequestException(scope.targetMemberCategory ? '参训名单包含重复或不符合参训身份的队员，请重新预览'
+      : '参训名单存在重复、停用、离队或不属于当前学期的队员，请重新预览');
   }
   return { candidates, requestedIds: [...requested].sort() };
 }
 
-export async function inspectSessionPriority(runner: Runner, scope: PublicationScope) {
+export async function inspectSessionPriority(runner: Runner, scope: PublicationScope, excludeSessionId?: string) {
   const { candidates, requestedIds } = await publicationAudience(runner, scope);
   const priority = sessionPriority(scope.sessionType, scope.targetGroupId);
   const overlaps = (await runner.query<Overlap>(`SELECT other.id,other.name,other.session_type,other.target_group_id,
@@ -70,8 +74,9 @@ export async function inspectSessionPriority(runner: Runner, scope: PublicationS
             AND (u.left_on IS NULL OR u.left_on>=other.session_date) AND ${trainingAudienceSql('other', 'u.id')})
           OR EXISTS(SELECT 1 FROM attendance_records ar WHERE ar.session_id=other.id AND ar.user_id=u.id)) ORDER BY 1) AS "memberIds"
     FROM training_sessions other WHERE other.semester_id=$1 AND other.session_date=$2::date
-      AND other.scheduled_at=$3::timestamptz AND other.status<>'CANCELLED' ORDER BY other.id`,
-  [scope.semesterId, scope.sessionDate, scope.scheduledAt])).rows;
+      AND other.scheduled_at=$3::timestamptz AND other.status<>'CANCELLED'
+      AND other.id IS DISTINCT FROM $4::uuid ORDER BY other.id`,
+  [scope.semesterId, scope.sessionDate, scope.scheduledAt, excludeSessionId ?? null])).rows;
   const sourceIds: string[] = [];
   const overlapsByMember = new Map<string, { session: Overlap; priority: number }[]>();
   for (const session of overlaps) {
@@ -159,8 +164,16 @@ export function assertPriorityRevision(expected: string | undefined, plan: Sessi
 
 export async function applySessionPriority(client: PoolClient, policies: ScoringConfigService, actorId: string,
   destinationId: string, plan: SessionPriorityPlan) {
+  await applyPriorityTransfers(client, policies, actorId, destinationId, plan);
+  await saveTrainingParticipants(client,destinationId,plan.participantIds);
+  await client.query('UPDATE training_sessions SET roster_frozen=TRUE WHERE id=$1', [destinationId]);
+}
+
+// A roster edit applies the priority rule only to new arrivals, never to retained members.
+export async function applyPriorityTransfers(client: PoolClient, policies: ScoringConfigService, actorId: string,
+  destinationId: string, plan: SessionPriorityPlan) {
   const destination = (await client.query<{ semester_id: string; session_date: string; session_type: 'TRAINING' | 'TASK'; training_period: TrainingPeriod;
-    leave_rule_snapshot: TrainingLeaveRule | null; task_rule_snapshot: { version: string; points: number } | null }>(
+    leave_rule_snapshot: TrainingLeaveRule | null; task_rule_snapshot: TaskRule | null }>(
     `SELECT *,TO_CHAR(session_date,'YYYY-MM-DD') AS session_date FROM training_sessions WHERE id=$1`, [destinationId])).rows[0];
   const selectedIds = new Set(plan.participantIds);
   for (const source of plan.overlaps) {
@@ -177,25 +190,23 @@ export async function applySessionPriority(client: PoolClient, policies: Scoring
   }
   const policy = plan.leaves.length ? await policies.get(destination.semester_id, client) : null;
   for (const leave of plan.leaves) {
-    const taskRule = destination.task_rule_snapshot;
     const rule: TrainingLeaveRule = destination.session_type === 'TASK'
-      ? { version: taskRule!.version, taskPenalty: taskRule!.points,
-        penalty: { reserve: taskRule!.points, other: taskRule!.points }, sickPenalty: { reserve: taskRule!.points, other: taskRule!.points } }
+      ? taskLeaveRule(destination.task_rule_snapshot!)
       : destination.leave_rule_snapshot ?? trainingLeaveRule(policy!.config, policy!.version, destination.training_period);
     // Preserve the request identity, decision, reviewer and cancellation requests.
-    // Tasks retain the original training-period classification; their rule snapshot defines task deductions.
+    // Tasks retain the original training-period classification and apply the frozen exception score.
     await client.query(`UPDATE leave_requests SET training_session_id=$2,training_date=$3::date,
       training_period=$4,leave_rule_snapshot=$5::jsonb,updated_at=NOW() WHERE id=$1`,
     [leave.id,destinationId,destination.session_date,destination.session_type === 'TASK' ? leave.training_period : destination.training_period,JSON.stringify(rule)]);
     await client.query(`INSERT INTO score_events(user_id,semester_id,source_type,source_id,event_type,points,description,
       policy_version,occurred_on,created_by,reversed_event_id,metadata)
-      SELECT user_id,semester_id,'session_priority_transfer',source_id,'LEAVE_REVERSAL',-points,'优先级转移，返还原场次请假扣分',
+      SELECT user_id,semester_id,'session_priority_transfer',source_id,'LEAVE_REVERSAL',-points,'优先级转移，冲销原场次请假计分',
         policy_version,occurred_on,$2,id,jsonb_build_object('destinationId',$3::uuid)
-      FROM score_events e WHERE source_type='leave_request' AND source_id=$1 AND points<0 AND reversed_event_id IS NULL
+      FROM score_events e WHERE source_type='leave_request' AND source_id=$1 AND points<>0 AND reversed_event_id IS NULL
         AND NOT EXISTS(SELECT 1 FROM score_events reversal WHERE reversal.reversed_event_id=e.id)`, [leave.id,actorId,destinationId]);
     if (leave.status === 'APPROVED') {
       const points = snapshotLeavePoints(rule,leave.member_type,leave.leave_type);
-      if (points < 0) await assertNoManualIncident(client,destination.semester_id,leave.user_id,destination.session_date,destination.session_type);
+      if (points) await assertNoManualIncident(client,destination.semester_id,leave.user_id,destination.session_date,destination.session_type);
       await client.query(`INSERT INTO attendance_records(session_id,user_id,status,notes,recorded_by,score_points,policy_version,notified_at)
         VALUES($1,$2,'LEAVE_APPROVED','请假审批自动同步',$3,$4,$5,NOW())`, [destinationId,leave.user_id,actorId,points,rule.version]);
     }
@@ -204,6 +215,4 @@ export async function applySessionPriority(client: PoolClient, policies: Scoring
       sourceId:leave.source_id,destinationId,status:leave.status,previousRule:leave.leave_rule_snapshot,
       destinationRule:rule,reviewedBy:leave.reviewed_by,reviewedAt:leave.reviewed_at })]);
   }
-  await saveTrainingParticipants(client,destinationId,plan.participantIds);
-  await client.query('UPDATE training_sessions SET roster_frozen=TRUE WHERE id=$1', [destinationId]);
 }

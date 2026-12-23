@@ -24,7 +24,7 @@ watch(() => props.sessionType, () => heading.value?.focus(), { flush: 'post' });
     <header class="calendar-publish-heading">
       <div>
         <h2 id="calendar-publish-title" ref="heading" tabindex="-1">{{ title }}</h2>
-        <p><template v-if="props.date">{{ calendarDateLabel(props.date) }}<template v-if="props.time"> {{ props.time }}</template><template v-if="props.sessionType"> · </template></template><template v-if="props.sessionType">预览名单后发布</template></p>
+        <p v-if="props.date">{{ calendarDateLabel(props.date) }}<template v-if="props.time"> {{ props.time }}</template></p>
       </div>
       <button type="button" class="text-button" :aria-label="`关闭${title}`" :disabled="busy === 'create'" @click="close"><IconX :size="20" /></button>
     </header>
@@ -39,10 +39,11 @@ watch(() => props.sessionType, () => heading.value?.focus(), { flush: 'post' });
 .calendar-publish-dialog { width: min(1000px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--line); border-radius: 18px; color: var(--ink); background: var(--surface); overscroll-behavior: contain; }
 .calendar-publish-dialog.calendar-type-picker { width: min(400px, calc(100vw - 32px)); }
 .calendar-publish-dialog::backdrop { background: rgb(5 17 29 / .5); backdrop-filter: blur(4px); }
-.calendar-publish-heading { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px 28px; border-bottom: 1px solid var(--line); background: var(--surface); }
-.calendar-publish-heading h2 { margin: 0; font-size: 22px; }.calendar-publish-heading p { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-.calendar-publish-dialog :deep(.training-publish-form) { margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+.calendar-publish-heading { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.calendar-publish-heading > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 16px; }
+.calendar-publish-heading h2 { margin: 0; font-size: 20px; }.calendar-publish-heading p { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.calendar-publish-dialog :deep(.panel.training-publish-form) { margin: 0; border: 0; border-radius: 0; box-shadow: none; }
 .calendar-type-options { display: flex; gap: 10px; padding: 20px; }
 .calendar-type-options button { flex: 1; }
-@media(max-width:680px) { .calendar-publish-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 24px); border-radius: 14px; }.calendar-publish-heading { padding: 18px; }.calendar-publish-dialog :deep(.training-publish-form) { padding: 18px; } }
+@media(max-width:680px) { .calendar-publish-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 24px); border-radius: 14px; }.calendar-publish-heading { padding: 10px 16px; }.calendar-publish-dialog :deep(.training-publish-form) { padding: 18px; } }
 </style>

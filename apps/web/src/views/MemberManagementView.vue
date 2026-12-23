@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { api, isObserver, hasCapability, session } from '../api';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
@@ -143,14 +144,13 @@ onMounted(() => { window.addEventListener('pagehide', clearDepartureCountdown); 
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div><p class="eyebrow">组织管理</p><h2>队员管理</h2><p>查看队员统计与名录，维护资料、账号和当前学期的身份、组别及兼任职务。</p></div>
+  <PageHeading eyebrow="组织管理" title="队员管理">
     <div v-if="!loading && data" class="heading-actions" data-tutorial="member-actions">
-      <RouterLink class="secondary-button" to="/organization">查看架构设置</RouterLink>
+      <RouterLink class="secondary-button" to="/organization">架构设置</RouterLink>
       <button class="secondary-button" type="button" :disabled="!canManageOrganization" @click="openImportMembers">导入 Excel</button>
       <button class="primary-button" type="button" :disabled="!canManageOrganization" @click="openCreateMember">＋ 新增队员</button>
     </div>
-  </section>
+  </PageHeading>
   <div v-if="notice" class="alert success">{{ notice }}<button @click="notice = ''">×</button></div>
   <div v-if="error" class="alert error" role="alert">{{ error }}<button type="button" :disabled="loading || saving" @click="load">重新加载组织信息</button></div>
   <div v-if="loading && !data" class="loading-panel">正在读取队员组织信息…</div>
@@ -160,7 +160,7 @@ onMounted(() => { window.addEventListener('pagehide', clearDepartureCountdown); 
   </template>
   <div v-if="editingMember" class="modal-backdrop" @click.self="closeMember" @keydown.esc.prevent="closeMember">
     <form class="modal-card wide organization-member-modal" role="dialog" aria-modal="true" aria-labelledby="organization-member-title" @submit.prevent="saveMemberProfile">
-      <div class="modal-heading"><div><p class="eyebrow">队员归属</p><h3 id="organization-member-title">设置 {{ editingMember.displayName }} 的归属与职务</h3><p class="modal-subtitle">{{ roleLabels[editingMember.role] }}</p></div><button type="button" aria-label="关闭归属与职务设置" :disabled="saving || departureSaving" @click="closeMember">×</button></div>
+      <div class="modal-heading"><div><h3 id="organization-member-title">设置 {{ editingMember.displayName }} 的归属与职务</h3><p class="modal-subtitle">{{ roleLabels[editingMember.role] }}</p></div><button type="button" aria-label="关闭归属与职务设置" :disabled="saving || departureSaving" @click="closeMember">×</button></div>
       <p v-if="error" class="alert error" role="alert">{{ error }}</p>
       <fieldset class="observer-fieldset" :disabled="saving || departureOpen">
       <div class="form-columns">

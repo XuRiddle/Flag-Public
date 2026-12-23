@@ -1,4 +1,5 @@
 import { reserveTypeForSemester } from './member-profile-policy';
+import { eligibleAccountSql } from './semester-transition-roster';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { hash } from 'bcryptjs';
 import { existsSync, promises as fs } from 'node:fs';
@@ -70,26 +71,31 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       && !files.includes('075_organization_position_authorization.sql')) {
       throw new Error('Organization authorization migration 075 is pending review. Startup stopped before applying migrations.');
     }
-    await this.pool.query(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        version VARCHAR(120) PRIMARY KEY,
-        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
+    // Concurrent API starts must recheck pending files under the same database lock.
+    const lock = "SELECT pg_advisory_xact_lock(hashtext('flag.schema_migrations'))";
+    const applied = await this.transaction(async client => {
+      await client.query(lock);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version VARCHAR(120) PRIMARY KEY,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      const { rows } = await client.query<{ version: string }>('SELECT version FROM schema_migrations');
+      return new Set(rows.map(row => row.version));
+    });
 
     for (const file of files) {
-      const applied = await this.pool.query(
-        'SELECT 1 FROM schema_migrations WHERE version = $1',
-        [file],
-      );
-      if (applied.rowCount) continue;
-
+      if (applied.has(file)) continue;
       const sql = await fs.readFile(path.join(migrationsDir, file), 'utf8');
-      await this.transaction(async (client) => {
+      const migrated = await this.transaction(async (client) => {
+        await client.query(lock);
+        if ((await client.query('SELECT 1 FROM schema_migrations WHERE version = $1', [file])).rowCount) return false;
         await client.query(sql);
         await client.query('INSERT INTO schema_migrations(version) VALUES ($1)', [file]);
+        return true;
       });
-      this.logger.log(`Applied migration ${file}`);
+      if (migrated) this.logger.log(`Applied migration ${file}`);
     }
   }
 
@@ -386,7 +392,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
                 END,
                 u.role
          FROM semesters s CROSS JOIN users u
-         WHERE s.is_active = TRUE AND u.role <> 'observer'
+         WHERE s.is_active = TRUE AND s.status IN ('ACTIVE','REVIEW') AND ${eligibleAccountSql}
          ON CONFLICT (semester_id, user_id) DO NOTHING
          RETURNING semester_id,user_id,duty_group,member_type`,
       );
@@ -404,7 +410,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       const reserves = await client.query<{user_id:string;semester_id:string;member_type:'reserve_first'|'reserve_second';joined_on:string|null;starts_on:string}>(
         `SELECT sm.user_id,sm.semester_id,sm.member_type,TO_CHAR(u.joined_on,'YYYY-MM-DD') AS joined_on,TO_CHAR(s.starts_on,'YYYY-MM-DD') AS starts_on
          FROM semester_memberships sm JOIN semesters s ON s.id=sm.semester_id AND s.is_active=TRUE AND s.status IN ('ACTIVE','REVIEW')
-         JOIN users u ON u.id=sm.user_id WHERE sm.member_type IN ('reserve_first','reserve_second')`);
+         JOIN users u ON u.id=sm.user_id WHERE sm.is_active AND sm.member_type IN ('reserve_first','reserve_second')
+           AND ${eligibleAccountSql}`);
       for (const row of reserves.rows) {
         const type=reserveTypeForSemester(row.member_type,row.joined_on,row.starts_on);
         if (type!==row.member_type) {

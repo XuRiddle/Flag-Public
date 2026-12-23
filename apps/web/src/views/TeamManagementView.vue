@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import { computed } from 'vue';
 import { IconFlag, IconUsers, IconUsersGroup } from '@tabler/icons-vue';
 import { hasCapability, isObserver, session } from '../api';
@@ -16,6 +17,7 @@ const pages = computed(() => accessibleTeamManagementPages(session.user).map((pa
 </script>
 
 <template>
+  <PageHeading eyebrow="组织与编制" title="队伍管理" />
   <SectionTabs v-if="pages.length" label="队伍管理栏目" :pages="pages" :mobile-columns="pages.length" />
   <RouterView />
 </template>

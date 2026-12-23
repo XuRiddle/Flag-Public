@@ -35,6 +35,106 @@ function fixture(stored = {}, storageBlocked = false, environment = {}) {
 const user = { id: 'a', role: 'member', uiTheme: 'dawn-formation', uiColorMode: 'dark' };
 const storedUser = value => ({ 'flag-guard-user': JSON.stringify(value), 'flag-guard-token': 'demo-session' });
 
+function modeSwitch(f, compactOnMobile = true) {
+  const source = readFileSync(path.join(__dirname, '../src/components/ColorModeSwitch.vue'), 'utf8')
+    .match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '');
+  const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const listeners = new Set();
+  const media = { matches: true, addEventListener: (_,fn) => listeners.add(fn), removeEventListener: (_,fn) => listeners.delete(fn) };
+  let dispose;
+  const context = {
+    ...vue, ...f, Error, window: { matchMedia: () => media }, useId: () => 'mode',
+    defineProps: () => ({ compactOnMobile }), onBeforeUnmount: fn => { dispose = fn; },
+    IconSun: {}, IconMoon: {}, IconClock: {}, IconDeviceDesktop: {},
+  };
+  vm.runInNewContext(code + '\nthis.control = { compact, sheet, openSheet, setMode, error, disabled, selectedMode };', context);
+  context.control.sheet.value = {
+    open: false, showModal() { this.open = true; }, close() { this.open = false; }, querySelector: () => null,
+  };
+  return { ...context.control, listeners, dispose, resize: matches => listeners.forEach(fn => fn({ matches })) };
+}
+
+test('手机模式面板可在切回桌面时关闭，个人设置保留四个直接选项', t => {
+  const f = fixture();
+  const header = modeSwitch(f), settings = modeSwitch(f, false);
+  t.after(settings.dispose);
+  assert.equal(header.compact.value, true);
+  assert.equal(settings.compact.value, false);
+  assert.equal(settings.listeners.size, 0);
+  header.openSheet();
+  assert.equal(header.sheet.value.open, true);
+  header.resize(false);
+  assert.equal(header.sheet.value.open, false);
+  assert.equal(header.compact.value, false);
+  header.dispose();
+  assert.equal(header.listeners.size, 0);
+});
+
+test('手机模式保存失败保留面板和原选择，重试成功后关闭并同步外观', async t => {
+  const f = fixture(storedUser({ ...user, uiColorMode: 'light' }));
+  const control = modeSwitch(f);
+  t.after(control.dispose);
+  control.openSheet();
+  f.reply(async () => { throw new Error('暂时无法保存'); });
+  await control.setMode('dark');
+  assert.equal(control.sheet.value.open, true);
+  assert.equal(control.error.value, '暂时无法保存');
+  assert.equal(control.selectedMode.value.value, 'light');
+  f.reply(async () => ({ ...user, uiColorMode: 'dark' }));
+  await control.setMode('dark');
+  assert.equal(control.sheet.value.open, false);
+  assert.equal(control.error.value, '');
+  assert.equal(control.selectedMode.value.value, 'dark');
+  assert.equal(f.session.user.uiColorMode, 'dark');
+  control.openSheet();
+  await control.setMode('dark');
+  assert.equal(control.sheet.value.open, false);
+  assert.equal(f.calls.length, 2);
+  f.session.user.mustChangePassword = true;
+  control.openSheet();
+  assert.equal(control.sheet.value.open, false);
+});
+
+test('五档字号即时切换，只保存字号；刷新和换肤保持本人选择', async () => {
+  const f = fixture(storedUser(user));
+  assert.equal(f.document.documentElement.dataset.fontSize, 'default');
+  for (const uiFontSize of ['small', 'smaller', 'default', 'larger', 'large']) {
+    f.reply(async () => ({ ...user, uiFontSize }));
+    const saving = f.updateAppearancePreference({ uiFontSize });
+    assert.equal(f.document.documentElement.dataset.fontSize, uiFontSize);
+    await saving;
+    assert.deepEqual(JSON.parse(f.calls.at(-1).options.body), { uiFontSize });
+    assert.equal(f.session.user.uiFontSize, uiFontSize);
+    assert.equal(f.currentUiTheme(), user.uiTheme);
+    assert.equal(f.currentUiColorMode(), user.uiColorMode);
+  }
+  const restored = fixture(Object.fromEntries(f.values));
+  assert.equal(restored.appearance.fontSize, 'large');
+  restored.reply(async () => ({ ...user, uiTheme: 'minimal', uiFontSize: 'large' }));
+  await restored.updateUiThemePreference('minimal');
+  assert.equal(restored.document.documentElement.dataset.fontSize, 'large');
+});
+
+test('字号保存失败恢复原值，旧版账号登录时使用默认档，延迟刷新不能覆盖新字号', async () => {
+  const f = fixture(storedUser({ ...user, uiFontSize: 'small' }));
+  f.reply(async () => { throw new Error('offline'); });
+  await assert.rejects(f.updateAppearancePreference({ uiFontSize: 'larger' }), /offline/);
+  assert.equal(f.document.documentElement.dataset.fontSize, 'small');
+  assert.equal(JSON.parse(f.values.get('flag-guard-user')).uiFontSize, 'small');
+  f.reply(async () => ({ accessToken: 'second', user: { ...user, id: 'b' }, mustChangePassword: false }));
+  await f.login('second', 'demo');
+  assert.equal(f.appearance.fontSize, 'default');
+  let finishRefresh;
+  const delayed = new Promise(resolve => { finishRefresh = resolve; });
+  f.reply(url => url.endsWith('/auth/me') ? delayed : Promise.resolve({ ...user, uiFontSize: 'smaller' }));
+  const refreshing = f.refreshSession();
+  await f.updateAppearancePreference({ uiFontSize: 'smaller' });
+  finishRefresh({ user: { ...user, id: 'b', uiFontSize: 'default' } });
+  await refreshing;
+  assert.equal(f.session.user.uiFontSize, 'smaller');
+  assert.equal(f.document.documentElement.dataset.fontSize, 'smaller');
+});
+
 test('跟随系统实时使用浏览器外观偏好，保存跟随系统而不是解析后的颜色', async () => {
   let updateSystem;
   const media = { matches: true, addEventListener: (_type, listener) => { updateSystem = listener; } };

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import ThemeArtwork from '../components/ThemeArtwork.vue';
-import { IconFlag, IconPalette } from '@tabler/icons-vue';
+import { IconFlag } from '@tabler/icons-vue';
 import { api, currentUiTheme, login } from '../api';
 import ColorModeSwitch from '../components/ColorModeSwitch.vue';
 import { DEFAULT_LOGIN_APPEARANCE, parseLoginAppearance, type LoginAppearanceSettings } from '../login-appearance';
@@ -69,7 +69,7 @@ async function submit() {
 
 function useAccount(account: string) {
   username.value = accounts.find((item) => item.username === account)?.label ?? account;
-  password.value = 'DemoOnly-1234';
+  password.value = showDemoAccounts ? 'DemoOnly-1234' : '';
 }
 </script>
 
@@ -88,14 +88,12 @@ function useAccount(account: string) {
         </div>
         <div v-show="loginTheme !== 'crimson-documentary' || artworkReady" class="login-intro-copy">
           <div>
-            <p class="eyebrow">队务平台 · 日常队务</p>
             <h1>国旗护卫队<br />日常管理平台</h1>
-            <p class="login-intro-description">训练考勤、请假审批、物资借还与队员资料，统一办理与记录。</p>
           </div>
           <ul class="login-feature-list" aria-label="平台主要功能">
-            <li><span aria-hidden="true">01</span><div><strong>训练与请假</strong><small>训练安排 · 出勤记录 · 请假审批</small></div></li>
-            <li><span aria-hidden="true">02</span><div><strong>志愿与统计</strong><small>计分维护 · 学期统计 · 资料导出</small></div></li>
-            <li><span aria-hidden="true">03</span><div><strong>物资与队员</strong><small>库存借还 · 队员资料 · 组织管理</small></div></li>
+            <li>训练与请假</li>
+            <li>志愿与统计</li>
+            <li>物资与队员</li>
           </ul>
         </div>
         <div v-if="loginTheme === 'crimson-documentary' && isCrimsonTrio" class="login-crimson-frame" aria-hidden="true">
@@ -105,13 +103,11 @@ function useAccount(account: string) {
     </section>
 
     <section class="login-panel">
-      <div class="login-appearance-bar"><ColorModeSwitch /></div>
       <form class="login-card" @submit.prevent="submit">
         <div v-if="loginTheme === 'minimal'" class="minimal-login-brand"><IconFlag aria-hidden="true" /><strong>队务平台<span>国旗护卫队管理平台</span></strong></div>
         <div class="login-heading">
-          <p class="eyebrow">欢迎归队</p>
           <h2>登录队务平台</h2>
-          <p>使用队员账号登录；新队员可先提交注册申请。</p>
+          <div class="login-appearance-bar"><ColorModeSwitch compact-on-mobile /></div>
         </div>
 
         <label class="field-label">
@@ -139,9 +135,7 @@ function useAccount(account: string) {
               {{ account.label }}
             </button>
           </div>
-          <small>所有测试账号初始密码：DemoOnly-1234</small>
         </div>
-        <div class="login-theme-memory"><IconPalette :size="16" :stroke-width="1.7" aria-hidden="true" /><span>登录后可在“个人设置”中切换皮肤，系统会记住每个账号的选择。</span></div>
       </form>
     </section>
   </main>

@@ -1,4 +1,6 @@
 import { scheduleTime } from './training-schedule';
+import { attendanceAudienceLabel } from './attendance-navigation';
+import type { TrainingMemberCategory } from './training-planner';
 
 export type CalendarView = 'month' | 'week' | 'day';
 export type CalendarCategory = 'training' | 'special' | 'task';
@@ -9,7 +11,7 @@ export interface CalendarSession {
   trainingPeriod: string; taskSize: string | null; taskNotes: string | null; location: string | null;
   status: string; finalizedAt: string | null; semesterId: string; semesterName: string; isCurrentSemester: boolean;
   targetSquadronId: string | null; targetSquadronName: string | null; targetGroupId: string | null;
-  targetGroupName: string | null; createdByName: string | null;
+  targetGroupName: string | null; targetMemberCategory?: TrainingMemberCategory | null; createdByName: string | null;
 }
 export interface CalendarData { semesters: CalendarSemester[]; activeSemester: CalendarSemester | null; sessions: CalendarSession[] }
 export const calendarCategories: { value: CalendarCategory; label: string }[] = [
@@ -36,7 +38,7 @@ export const calendarCategory = (item: CalendarSession): CalendarCategory => ite
   : item.trainingPeriod === 'SPECIAL' || item.targetGroupId ? 'special' : 'training';
 export const calendarStatus = (item: CalendarSession) => item.status === 'CANCELLED' ? '已取消' : item.finalizedAt ? '已封账'
   : item.status === 'CLOSED' ? '已关闭' : item.status === 'OPEN' ? '登记中' : '已安排';
-export const calendarAudience = (item: CalendarSession) => item.targetGroupName || item.targetSquadronName || (item.sessionType === 'TASK' ? '指定任务名单' : '全队');
+export const calendarAudience = (item: CalendarSession) => item.sessionType === 'TASK' ? '指定任务名单' : attendanceAudienceLabel(item);
 export const calendarMinutes = (item: CalendarSession) => {
   if (!item.scheduledAt) return null;
   const [hour, minute] = scheduleTime(item.scheduledAt).split(':').map(Number);

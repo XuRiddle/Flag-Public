@@ -233,7 +233,7 @@ watch(() => JSON.stringify([form.mode, form.allowedMemberTypes, form.allowedDuty
 <template>
   <div v-if="open" class="modal-backdrop asset-policy-backdrop" @click.self="!saving && emit('close')">
     <div ref="modalCard" class="modal-card wide borrow-policy-modal" role="dialog" aria-modal="true" aria-label="借用权限设置">
-      <div class="modal-heading"><div><p class="eyebrow">物资借用</p><h3>借用权限设置</h3><p class="modal-subtitle">类别规则适用于该类别的所有规格；单独设置的规格规则会完全替代类别规则。</p></div><button type="button" aria-label="关闭借用权限设置" :disabled="saving" @click="emit('close')">×</button></div>
+      <div class="modal-heading"><div><h3>借用权限设置</h3><p class="modal-subtitle">类别规则适用于该类别的所有规格；单独设置的规格规则会完全替代类别规则。</p></div><button type="button" aria-label="关闭借用权限设置" :disabled="saving" @click="emit('close')">×</button></div>
       <button class="secondary-button compact" type="button" :disabled="saving" @click="emit('batch')">批量暂停／恢复借用</button>
       <div v-if="error" class="alert error" role="alert">{{ error }}<button v-if="!loaded && !loading" type="button" @click="load">重新加载</button></div>
       <section v-if="currentPreview" class="borrow-policy-preview" role="status" aria-label="借用权限影响预览">

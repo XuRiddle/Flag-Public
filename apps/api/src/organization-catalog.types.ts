@@ -17,6 +17,7 @@ export interface OrganizationDepartment {
   isBuiltin: boolean;
   legacyDutyGroup: LegacyDutyGroup | null;
   activeMemberCount: number;
+  openMembershipCount?: number;
   activePositionCount: number;
   childCount: number;
 }
@@ -30,6 +31,7 @@ export interface OrganizationCatalogPosition {
   isBuiltin: boolean;
   grants: OrganizationPositionGrant[];
   activeMemberCount: number;
+  openAppointmentCount: number;
 }
 export interface OrganizationCapabilityOption {
   code: string;

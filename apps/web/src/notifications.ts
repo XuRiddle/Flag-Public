@@ -103,6 +103,7 @@ export const emailStatusLabels: Record<string, string> = {
   FAILED: '发送失败', UNKNOWN: '发送结果不确定', SKIPPED: '已跳过',
 };
 export const emailReasonLabels: Record<string, string> = {
+  SCHEDULE_CANCELLED: '定时发送已取消', REMINDER_COOLDOWN: '同一事项在最近 24 小时已有邮件投递',
   NO_EMAIL: '未填写有效邮箱', EMAIL_CHANGED: '邮箱已变更，请重新确认收件地址', ACKNOWLEDGED: '队员已知悉',
   SEMESTER_INACTIVE: '原学期已停用', SENDER_INACTIVE: '发送人已停用或离队', RECIPIENT_INACTIVE: '收件人已停用或离队',
   SOURCE_RESOLVED: '事项已处理或发送权限已变化', ROUTING_CHANGED: '当前负责人已变化', SCOPE_CHANGED: '管理范围已变化',
@@ -111,6 +112,14 @@ export const emailReasonLabels: Record<string, string> = {
   SMTP_TEMPORARY: '邮件服务器暂时拒绝，将按规则重试', SMTP_CONNECTION: '邮件服务连接失败',
   SMTP_UNCERTAIN: '发送过程被中断，可能已经发出；为避免重复，不自动重发',
 };
+
+export function shanghaiMailSchedule(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
+  const instant = new Date(`${value}:00+08:00`);
+  if (!Number.isFinite(instant.getTime()) || new Date(instant.getTime() + 8 * 3600000).toISOString().slice(0, 16) !== value) return null;
+  return instant.toISOString();
+}
+
 export function notificationRequestId(): string {
   // getRandomValues also works on the current HTTP IP deployment.
   const bytes = crypto.getRandomValues(new Uint8Array(16));

@@ -13,6 +13,7 @@ import {
   IconArrowsExchange,
   IconAward,
   IconBook2,
+  IconCalendar,
   IconCalendarCheck,
   IconCalendarX,
   IconArrowBack,
@@ -22,7 +23,6 @@ import {
   IconCode,
   IconFileSpreadsheet,
   IconFlag,
-  IconHelp,
   IconHierarchy3,
   IconHistory,
   IconInbox,
@@ -135,7 +135,6 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
   },
 ];
 
-const navItems = navGroups.flatMap((group) => group.items);
 const visibleNavGroups = computed(() =>
   navGroups.map((group) => ({
     ...group,
@@ -163,7 +162,6 @@ function navTutorialKey(item: NavItem) {
 }
 
 function startTutorial() {
-  closeMobileSidebar(false);
   void tutorialOverlay.value?.startManual();
 }
 
@@ -173,12 +171,17 @@ function showTutorialNavigation(open: boolean) {
 }
 
 const navigationPath = computed(() => route.meta?.systemSettings ? '/settings' : route.meta?.teamManagement ? teamManagementPath : route.path);
-const title = computed(() => {
-  if (route.path === '/change-password') return '账号安全';
-  if (route.path === '/account') return '个人设置';
-  if (route.path === '/reports' && !hasCapability('report.export') && !hasCapability('business.snapshot.export') && !isObserver.value) return '计分说明';
-  return navLabel(navItems.find((item) => item.to === navigationPath.value) ?? navItems[0]);
+const dateFormat = new Intl.DateTimeFormat('zh-CN', {
+  month: 'long', day: 'numeric', weekday: 'long', timeZone: 'Asia/Shanghai',
 });
+function headerDate() {
+  const parts = dateFormat.formatToParts(new Date());
+  return {
+    date: parts.filter(part => part.type !== 'weekday').map(part => part.value).join('').trim(),
+    weekday: parts.find(part => part.type === 'weekday')?.value,
+  };
+}
+const today = ref(headerDate());
 const roleLabel = computed(() => {
   const user = session.user;
   const capabilities = user?.capabilities ?? [];
@@ -223,12 +226,12 @@ async function toggleSidebar() {
   if (!disposed && revision === focusRevision && drawerOpen.value) brandButton.value?.focus({ preventScroll: true });
 }
 
-async function closeMobileSidebar(restoreFocus = true) {
+async function closeMobileSidebar() {
   if (!mobileSidebarOpen.value) return;
   mobileSidebarOpen.value = false;
   const revision = ++focusRevision;
   await sidebarLayoutReady();
-  if (!disposed && revision === focusRevision && mobileLayout.value && !drawerOpen.value && restoreFocus) mobileMenuButton.value?.focus({ preventScroll: true });
+  if (!disposed && revision === focusRevision && mobileLayout.value && !drawerOpen.value) mobileMenuButton.value?.focus({ preventScroll: true });
 }
 
 function updateSidebarLayout() {
@@ -285,7 +288,10 @@ onMounted(async () => {
     appState.currentSemesterName = '';
   }
   await refreshInboxSummary();
-  inboxTimer = window.setInterval(() => void refreshInboxSummary(), 60_000);
+  inboxTimer = window.setInterval(() => {
+    today.value = headerDate();
+    void refreshInboxSummary();
+  }, 60_000);
   window.addEventListener('flag-inbox-updated', acceptInboxUpdate);
 });
 
@@ -340,12 +346,11 @@ onBeforeUnmount(() => {
       </nav>
 
       <div class="sidebar-footer">
-        <button class="tutorial-restart-button" type="button" data-tutorial="tutorial-restart" aria-label="新手教程" :title="sidebarCompact ? '新手教程' : undefined" @click="startTutorial"><IconHelp :size="18" :stroke-width="1.7" aria-hidden="true" /><strong>新手教程</strong></button>
         <div class="identity-card">
           <span class="avatar">{{ session.user?.displayName.slice(-2) }}</span>
           <span>
             <strong>{{ session.user?.displayName }}</strong>
-            <small>{{ roleLabel }}<template v-if="!isObserver && session.user?.orgUnit"> · {{ session.user.orgUnit }}</template></small>
+            <small>{{ roleLabel }}<template v-if="!isObserver && session.user?.orgUnit && session.user.orgUnit !== roleLabel"> · {{ session.user.orgUnit }}</template></small>
           </span>
         </div>
         <div class="account-actions"><button class="text-button" type="button" aria-label="退出登录" :title="sidebarCompact ? '退出登录' : undefined" @click="signOut"><IconLogout :size="18" aria-hidden="true" /><span class="signout-copy">退出登录</span></button></div>
@@ -355,22 +360,24 @@ onBeforeUnmount(() => {
     <div class="main-panel" :inert="drawerOpen" :aria-hidden="drawerOpen ? true : undefined">
       <header class="topbar" :class="{ 'topbar-christmas': christmasDecor.headerEnabled }">
         <div class="topbar-heading">
-          <button ref="mobileMenuButton" type="button" class="mobile-sidebar-trigger" aria-label="打开功能导航" title="点按队徽打开功能导航" aria-controls="primary-sidebar" :aria-expanded="drawerOpen" @click="toggleSidebar"><IconFlag aria-hidden="true" /></button>
-          <div class="topbar-title"><p>国旗护卫队 · 日常管理</p><h1>{{ title }}</h1></div>
+          <button ref="mobileMenuButton" type="button" class="mobile-sidebar-trigger" aria-label="打开功能导航" title="点按旗帜图标打开功能导航" aria-controls="primary-sidebar" :aria-expanded="drawerOpen" @click="toggleSidebar"><IconFlag aria-hidden="true" /></button>
+          <span class="platform-name">国旗护卫队管理平台</span>
+          <span class="topbar-date">
+            <IconCalendar :size="17" aria-hidden="true" />
+            <span class="topbar-day">{{ today.date }}</span>
+            <span class="topbar-weekday">{{ today.weekday }}</span>
+          </span>
         </div>
         <ChristmasTrim v-if="christmasDecor.headerEnabled" edge="header" :scale="christmasDecor.trimScale" :lights="christmasDecor.lightsEnabled" />
         <div class="topbar-actions">
-          <ColorModeSwitch />
-          <div class="topbar-context">
-            <button class="mobile-tutorial-trigger" type="button" data-tutorial="tutorial-restart" @click="startTutorial">新手教程</button>
-            <span v-if="showLocalEnvironment" class="environment-badge"><i></i> 本地测试环境</span>
-            <span class="date-label">{{ appState.currentSemesterName || '未设置当前学期' }}</span>
-          </div>
+          <ColorModeSwitch compact-on-mobile />
+          <span v-if="showLocalEnvironment" class="environment-badge" title="本地测试环境"><i></i><span>本地<span class="environment-extra">测试环境</span></span></span>
+          <span class="date-label">{{ appState.currentSemesterName || '未设置当前学期' }}</span>
         </div>
       </header>
       <main class="page-content">
-        <p v-if="isObserver" class="observer-notice" role="status">参观者账号 · 可只读浏览队伍建设、训练与任务、组织、物资概况和已封账学期回顾。</p>
-        <RouterView />
+        <p v-if="isObserver" class="observer-notice" role="status">参观者账号 · 只读浏览</p>
+        <RouterView v-on="route.name === 'manual' ? { startTutorial } : {}" />
       </main>
       <SiteFooter />
     </div>
@@ -380,7 +387,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.app-frame { --sidebar-width: 220px; }
+.app-frame { --sidebar-width: 224px; }
 .app-frame > .sidebar { display:flex;width:var(--sidebar-width);height:100dvh;padding:20px 16px 18px; }
 .app-frame > .main-panel { display:flex;flex-direction:column;margin-left:var(--sidebar-width);padding-bottom:0;min-width:0; }
 .main-panel > .page-content { flex:1;width:100%; }
@@ -391,25 +398,44 @@ onBeforeUnmount(() => {
 .brand:focus-visible,.nav-item:focus-visible,.sidebar-footer button:focus-visible { outline:2px solid currentColor;outline-offset:2px; }
 .sidebar .side-nav { flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--sidebar-copy,#c8d6df) 30%,transparent) transparent;overscroll-behavior:contain; }
 .sidebar .nav-group-heading { display:flex;flex-shrink:0; }.sidebar .nav-copy { display:block; }.sidebar .nav-unread-badge { display:grid;place-items:center; }
-.sidebar .nav-item { position:relative;justify-content:flex-start;gap:10px;min-height:36px;padding:0 10px; }
+.sidebar .nav-item { position:relative;justify-content:flex-start;gap:12px;min-height:40px;padding:0 12px;font-size:var(--control-font-size); }
+.sidebar .nav-group-heading { font-size:11px; height:26px; }
+.sidebar .identity-card small { font-size:11px; line-height:1.5; }
+.sidebar .brand small { font-size:11px; }
+.sidebar .identity-card strong { font-size:14px; }
+.platform-name { font-family:var(--display-font); font-size:17px; font-weight:600; letter-spacing:.04em; white-space:nowrap; }
+.topbar-date { display:inline-flex; align-items:center; gap:7px; white-space:nowrap; color:var(--muted); font-size:var(--text-action); }
+.topbar-date svg { color:var(--accent-text); }
+.topbar-weekday::before { content: '·'; margin-right: 7px; }
+@media (min-width:1181px) {
+  .topbar-date { border-left:1px solid var(--line); padding-left:16px; }
+}
+@media (max-width:1180px) {
+  .platform-name { display:none; }
+}
+@media (max-width:1050px) {
+  .app-frame .topbar-actions .date-label { display:none; }
+}
+.app-frame .topbar { padding-inline:var(--page-inset); min-height:68px; height:auto; }
+.app-frame .date-label { font-size:13px; color:var(--muted); }
+.app-frame .environment-badge { font-size:11px; }
+.app-frame .topbar-actions { gap:16px; }
 .sidebar .nav-copy { min-width:0;white-space:nowrap; }.sidebar .nav-unread-badge { margin-left:auto; }
 .sidebar .sidebar-footer { display:block;flex-shrink:0;margin-top:12px; }
-.sidebar .account-actions .text-button,.sidebar .tutorial-restart-button { width:100%;min-height:34px;justify-content:flex-start;gap:9px;padding:0 9px;border:1px solid color-mix(in srgb,var(--sidebar-copy,#c8d6df) 24%,transparent);border-radius:6px; }
-.sidebar .account-actions .text-button { background:color-mix(in srgb,var(--sidebar-copy,#c8d6df) 5%,transparent); }
+.sidebar .account-actions .text-button { width:100%;min-height:34px;justify-content:flex-start;gap:9px;padding:0 9px;border:1px solid color-mix(in srgb,var(--sidebar-copy,#c8d6df) 24%,transparent);border-radius:6px;background:color-mix(in srgb,var(--sidebar-copy,#c8d6df) 5%,transparent); }
 .sidebar .account-actions .text-button:hover { background:color-mix(in srgb,var(--sidebar-copy,#c8d6df) 12%,transparent); }
 .sidebar .signout-copy { display:block; }
 .sidebar-collapsed { --sidebar-width:80px; }
 .sidebar-collapsed > .sidebar { padding-inline:12px; }
 .sidebar-collapsed .brand { width:100%;justify-content:center;margin-inline:0;gap:0; }
 .sidebar-collapsed .brand-copy,.sidebar-collapsed .sidebar-collapse-hint,.sidebar-collapsed .nav-copy,
-.sidebar-collapsed .nav-group-heading i,.sidebar-collapsed .identity-card,.sidebar-collapsed .tutorial-restart-button strong,.sidebar-collapsed .signout-copy { display:none; }
+.sidebar-collapsed .nav-group-heading i,.sidebar-collapsed .identity-card,.sidebar-collapsed .signout-copy { display:none; }
 .sidebar-collapsed .nav-group-heading { height:25px;justify-content:center;padding:0;letter-spacing:.12em;font-size:10px; }
 .sidebar-collapsed .nav-item { justify-content:center;min-height:38px;padding:0; }
 .sidebar-collapsed .nav-unread-badge { position:absolute;top:0;right:0;min-width:15px;height:15px;margin:0;padding:0 2px;font-size:8px; }
 .sidebar-collapsed .sidebar-footer { padding-inline:0; }
-.sidebar-collapsed .tutorial-restart-button,.sidebar-collapsed .account-actions .text-button { justify-content:center;padding:0; }
-.topbar-heading { display:flex;align-items:center;gap:11px;min-width:0; }.topbar-title { min-width:0; }
-.topbar-context { display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:inherit; }
+.sidebar-collapsed .account-actions .text-button { justify-content:center;padding:0; }
+.topbar-heading { display:flex;align-items:center;gap:16px;min-width:0; }
 .topbar-christmas { gap:clamp(12px,2vw,36px); }
 .topbar-christmas > .christmas-trim { flex:1 1 0;min-width:0; }
 .topbar-christmas > .topbar-actions { flex-shrink:0; }
@@ -427,25 +453,51 @@ onBeforeUnmount(() => {
   .drawer-open > .sidebar { transform:translateX(0);visibility:visible;transition-property:transform; }
   .sidebar .brand { margin-bottom:12px; }.sidebar .nav-item { min-height:44px; }.sidebar .nav-group + .nav-group { margin-top:9px; }
   .sidebar .nav-group-heading { height:25px;font-size:11px; }.sidebar .nav-copy { font-size:14px; }
-  .sidebar .sidebar-footer { margin-top:10px;padding-top:10px; }.sidebar .tutorial-restart-button { margin-bottom:9px; }
-  .sidebar .tutorial-restart-button,.sidebar .account-actions .text-button { min-height:44px;font-size:12px; }.sidebar .tutorial-restart-button strong { font-size:12px; }
-  .mobile-sidebar-trigger { display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;padding:5px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink); }
-  .mobile-sidebar-trigger svg { width:30px;height:30px;object-fit:contain; }.mobile-sidebar-trigger:focus-visible { outline:2px solid var(--ink);outline-offset:2px; }
-  .app-frame .topbar { position:sticky;top:0;z-index:40;height:auto;min-height:76px;gap:8px;padding:10px 14px; }
-  .topbar-heading { flex:1 1 auto;gap:9px; }.topbar-title h1,.topbar-title p { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
-  .app-frame .topbar-actions { flex-wrap:wrap;justify-content:flex-end;gap:6px; }.app-frame .topbar-actions .date-label { display:none; }
-  .mobile-tutorial-trigger { display:inline-flex; }
+  .sidebar .sidebar-footer { margin-top:10px;padding-top:10px; }
+  .sidebar .account-actions .text-button { min-height:44px;font-size:12px; }
+  .mobile-sidebar-trigger { display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;padding:2px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink); }
+  .mobile-sidebar-trigger svg { width:25px;height:25px;object-fit:contain; }.mobile-sidebar-trigger:focus-visible { outline:2px solid var(--ink);outline-offset:2px; }
+  .app-frame .topbar { position:sticky;top:0;z-index:40;height:auto;min-height:60px;gap:8px;padding:8px 14px; }
+  .topbar-heading { flex:0 0 auto;gap:9px; }
+  .topbar-day { font-size:14px;font-weight:600;color:var(--ink); }
+  .app-frame .topbar-actions { flex-wrap:nowrap;justify-content:flex-end;gap:8px; }
+  .environment-badge { order:-1;white-space:nowrap; }
+  /* 保持原图比例，避免灯光与图案错位，同时不超过两侧按钮的高度。 */
+  .topbar-christmas :deep(.christmas-trim__scene) { max-inline-size:calc(44px * 1600 / 197); }
+  .topbar-christmas :deep(.spring-trim .christmas-trim__scene) { max-inline-size:calc(44px * 1600 / 278); }
+}
+@media (min-width:901px) {
+  /* Keep enough room for the lanterns when the date and theme controls share the bar. */
+  .topbar:has(> .spring-trim) .topbar-heading { flex:0 0 auto; }
+  .topbar-christmas > .spring-trim { flex:1 0 clamp(164px,17vw,230px); }
+  .app-frame .topbar:has(> .spring-trim) .topbar-actions {
+    flex:0 1 auto;
+    min-width:0;
+    flex-wrap:wrap;
+    justify-content:flex-end;
+    row-gap:4px;
+  }
+  .app-frame .topbar:has(> .spring-trim) { padding-block:6px; }
+}
+@media (min-width:1181px) and (max-width:1399px) {
+  .topbar:has(> .spring-trim) .topbar-heading { flex-direction:column;align-items:flex-start;gap:3px; }
+  .topbar:has(> .spring-trim) .topbar-date { border:0;padding:0; }
 }
 @media (max-width:620px) {
-  .app-frame .topbar { display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:6px; }
-  .app-frame .topbar-actions { display:contents; }
-  .topbar-heading { grid-column:1;grid-row:1; }
-  .topbar-context { grid-column:2;grid-row:1;max-width:148px; }
-  .topbar-actions > .color-mode-control { grid-column:1/-1;grid-row:2;justify-self:start; }
-  .topbar-christmas > .christmas-trim { grid-column:1/-1;grid-row:3;max-width:clamp(164px,61vw,300px);justify-self:center; }
+  .topbar-date svg { display:none; }
+  .topbar:is(.topbar-christmas, :has(.environment-badge)) .topbar-date { flex-direction:column;align-items:flex-start;gap:1px;line-height:1.4; }
+  .topbar:is(.topbar-christmas, :has(.environment-badge)) .topbar-weekday::before { content:none; }
+  .environment-extra { display:none; }
+  .app-frame .environment-badge { padding:5px 8px; }
+}
+@media (max-width:480px) {
+  .topbar-christmas :deep(.mode-trigger span),
+  .topbar-actions:has(.environment-badge) :deep(.mode-trigger span) { display:none; }
+}
+@media (max-width:380px) {
+  .topbar-actions :deep(.mode-trigger span) { display:none; }
 }
 @media (max-width:900px) and (max-height:540px), (pointer:coarse) and (max-height:540px) {
-  .sidebar .sidebar-footer { display:grid;grid-template-columns:1fr 1fr;gap:8px; }
-  .sidebar .identity-card { display:none; }.sidebar .tutorial-restart-button { margin:0; }
+  .sidebar .identity-card { display:none; }
 }
 </style>

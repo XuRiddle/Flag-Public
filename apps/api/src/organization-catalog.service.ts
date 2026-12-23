@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { isUUID } from 'class-validator';
 import type { DatabaseError } from 'pg';
 import { DatabaseService } from './database.service';
+import { currentAppointmentTermSql, currentPositionHoldersSql } from './member-organization';
+import { eligibleRosterSql } from './semester-transition-roster';
 import { organizationCapabilityOptions, validatePositionGrants } from './organization-grant-policy';
 import type { CreateOrganizationDepartmentDto, CreateOrganizationPositionDto, UpdateOrganizationDepartmentDto, UpdateOrganizationPositionDto } from './organization-catalog.dto';
 import type { OrganizationCapabilityOption, OrganizationCatalog, OrganizationCatalogPosition, OrganizationDepartment, OrganizationGrantScope, OrganizationPositionGrant, PublicOrganizationCatalog } from './organization-catalog.types';
@@ -13,9 +15,6 @@ type Runner = Pick<DatabaseService, 'query'>;
 const maxDepartmentDepth = 12;
 const departmentFields = 'id, parent_id AS "parentId", code, name, description, sort_order AS "sortOrder", is_active AS "isActive", is_builtin AS "isBuiltin", legacy_duty_group AS "legacyDutyGroup"';
 const positionFields = 'code, department_id AS "departmentId", name, description, sort_order AS "sortOrder", is_active AS "isActive", is_builtin AS "isBuiltin"';
-const currentAppointment = `(assignment.semester_id IS NULL OR EXISTS (
-  SELECT 1 FROM semesters semester WHERE semester.id=assignment.semester_id AND semester.is_active=TRUE AND semester.status IN ('ACTIVE','REVIEW')
-))`;
 const groupLabels: Record<string, string> = {
   auth: '账号基础', dashboard: '工作台', leave: '请假与审批', attendance: '训练与考勤', score: '计分与统计',
   inventory: '物资库存', asset: '物资借还', member: '队员管理', approval: '审批关系', report: '报表导出',
@@ -96,13 +95,21 @@ export class OrganizationCatalogService {
       runner.query<OrganizationDepartment>(`SELECT ${departmentFields},
         (SELECT COUNT(DISTINCT membership.user_id)::int FROM member_department_memberships membership
           JOIN semesters semester ON semester.id=membership.semester_id AND semester.is_active=TRUE AND semester.status IN ('ACTIVE','REVIEW')
-          WHERE membership.department_id=department.id AND membership.ended_at IS NULL) AS "activeMemberCount",
+          JOIN semester_memberships sm ON sm.semester_id=membership.semester_id AND sm.user_id=membership.user_id
+          JOIN users u ON u.id=membership.user_id
+          WHERE membership.department_id=department.id AND membership.ended_at IS NULL AND membership.started_at<=NOW()
+            AND ${eligibleRosterSql}) AS "activeMemberCount",
+        (SELECT COUNT(*)::int FROM member_department_memberships membership
+          JOIN semesters semester ON semester.id=membership.semester_id AND semester.is_active=TRUE AND semester.status IN ('ACTIVE','REVIEW')
+          WHERE membership.department_id=department.id AND membership.ended_at IS NULL) AS "openMembershipCount",
         (SELECT COUNT(*)::int FROM organization_positions position WHERE position.department_id=department.id AND position.is_active=TRUE) AS "activePositionCount",
         (SELECT COUNT(*)::int FROM organization_departments child WHERE child.parent_id=department.id AND child.is_active=TRUE) AS "childCount"
         FROM organization_departments department ORDER BY sort_order,name,id`),
-      runner.query<Omit<OrganizationCatalogPosition, 'grants'>>(`SELECT ${positionFields},
-        (SELECT COUNT(DISTINCT assignment.user_id)::int FROM member_position_assignments assignment
-         WHERE assignment.position_code=position.code AND assignment.ended_at IS NULL AND ${currentAppointment}) AS "activeMemberCount"
+      runner.query<Omit<OrganizationCatalogPosition, 'grants'>>(`WITH current_holders AS (${currentPositionHoldersSql})
+        SELECT ${positionFields},
+        (SELECT COUNT(*)::int FROM current_holders holder WHERE holder.position_code=position.code) AS "activeMemberCount",
+        (SELECT COUNT(*)::int FROM member_position_assignments assignment
+         WHERE assignment.position_code=position.code AND assignment.ended_at IS NULL AND ${currentAppointmentTermSql}) AS "openAppointmentCount"
         FROM organization_positions position ORDER BY sort_order,name,code`),
       runner.query<OrganizationPositionGrant & { positionCode: string }>(`SELECT position_code AS "positionCode",capability_code AS "capabilityCode",scope_type AS "scopeType" FROM organization_position_grants ORDER BY position_code,capability_code`),
       runner.query<{ code: string; name: string; description: string }>(`SELECT code,name,description FROM capability_catalog ORDER BY code`),
@@ -202,7 +209,12 @@ export class OrganizationCatalogService {
         if (before.isActive && !after.isActive) {
           const catalog = await this.readCatalog(client, currentRevision);
           const occupied = catalog.departments.find(node => node.id === id)!;
-          if (occupied.childCount || occupied.activeMemberCount || occupied.activePositionCount) throw new ConflictException({ message: '部门仍有关联成员、启用职务或下属部门，请先转移或停用后再操作。', childCount: occupied.childCount, activeMemberCount: occupied.activeMemberCount, activePositionCount: occupied.activePositionCount });
+          const openMembershipCount = occupied.openMembershipCount ?? occupied.activeMemberCount;
+          if (occupied.childCount || openMembershipCount || occupied.activePositionCount) throw new ConflictException({
+            message: '部门仍有未结束的成员归属、启用职务或下属部门，请先处理这些关联。',
+            childCount: occupied.childCount, activeMemberCount: occupied.activeMemberCount, openMembershipCount,
+            activePositionCount: occupied.activePositionCount,
+          });
         }
         if (['name', 'parentId', 'description', 'sortOrder', 'isActive'].every(key => before[key as keyof OrganizationDepartment] === after[key as keyof OrganizationDepartment])) return this.readCatalog(client, currentRevision);
         await client.query(`UPDATE organization_departments SET parent_id=$2,name=$3,description=$4,sort_order=$5,is_active=$6,updated_at=NOW(),updated_by=$7 WHERE id=$1`, [id, after.parentId, after.name, after.description, after.sortOrder, after.isActive, actor.id]);
@@ -252,13 +264,14 @@ export class OrganizationCatalogService {
           grants: dto.grants === undefined ? before.grants : await this.grants(client, dto.grants),
         };
         if (after.isActive || after.departmentId !== before.departmentId) this.requireActiveDepartment(after.departmentId, await this.departments(client));
-        if (after.departmentId !== before.departmentId && before.activeMemberCount) throw new ConflictException({ message: '该职务仍有有效任职，请先结束任职，再调整所属部门。', activeMemberCount: before.activeMemberCount });
+        const appointmentCounts = { activeMemberCount: before.activeMemberCount, openAppointmentCount: before.openAppointmentCount };
+        if (after.departmentId !== before.departmentId && before.openAppointmentCount) throw new ConflictException({ message: '该职务还有未结束的任职记录，请先处理任职再调整所属部门。', ...appointmentCounts });
         if (dto.endAppointments && after.isActive) throw new BadRequestException('结束全部任职仅可与停用职务同时进行。');
-        if (!after.isActive && before.activeMemberCount && !dto.endAppointments) throw new ConflictException({ message: '该职务仍有有效任职，请明确选择结束任职后停用。', activeMemberCount: before.activeMemberCount, requiresEndAppointments: true });
+        if (!after.isActive && before.openAppointmentCount && !dto.endAppointments) throw new ConflictException({ message: '该职务还有未结束的任职记录，请明确选择结束任职后停用。', ...appointmentCounts, requiresEndAppointments: true });
         let endedAppointmentCount = 0;
         if (!after.isActive && dto.endAppointments) {
           const ended = await client.query(`UPDATE member_position_assignments assignment SET ended_at=GREATEST(NOW(),started_at),ended_by=$2
-            WHERE assignment.position_code=$1 AND assignment.ended_at IS NULL AND ${currentAppointment} RETURNING id`, [code, actor.id]);
+            WHERE assignment.position_code=$1 AND assignment.ended_at IS NULL AND ${currentAppointmentTermSql} RETURNING id`, [code, actor.id]);
           endedAppointmentCount = ended.rows.length;
         }
         if (!endedAppointmentCount && ['name', 'departmentId', 'description', 'sortOrder', 'isActive'].every(key => before[key as keyof OrganizationCatalogPosition] === after[key as keyof OrganizationCatalogPosition]) && JSON.stringify(before.grants) === JSON.stringify(after.grants)) return catalog;

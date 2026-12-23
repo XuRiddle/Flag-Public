@@ -181,7 +181,7 @@ watch([subject, userId, startsOn, endsOn], () => {
 <template>
   <div v-if="open" class="modal-backdrop" @click.self="emit('close')">
     <div ref="dialog" class="modal-card wide borrow-special-modal" role="dialog" aria-modal="true" aria-label="特殊借用授权">
-      <div class="modal-heading"><div><p class="eyebrow">物资借用</p><h3>特殊借用授权</h3><p class="modal-subtitle">在指定日期内，为全队或单独一名在队成员临时开放全部可借物资。</p></div><button type="button" aria-label="关闭特殊借用授权" @click="emit('close')">×</button></div>
+      <div class="modal-heading"><div><h3>特殊借用授权</h3><p class="modal-subtitle">在指定日期内，为全队或单独一名在队成员临时开放全部可借物资。</p></div><button type="button" aria-label="关闭特殊借用授权" @click="emit('close')">×</button></div>
       <div v-if="error" class="alert error" role="alert">{{ error }}<button v-if="!context && !loading" type="button" @click="load">重新加载</button></div>
       <section v-if="currentPreview" class="borrow-policy-preview" role="status" aria-label="特殊借用授权预览">
         <strong>特殊借用授权预览</strong>

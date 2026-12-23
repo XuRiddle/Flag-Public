@@ -61,6 +61,10 @@ test('六种外观的正文、辅助文字和主按钮在常态及悬停时清�
         for (const text of ['ink', 'muted']) assertContrast(palette, text, background, context);
       }
       for (const background of ['action-accent', 'action-accent-hover']) assertContrast(palette, '#fff', background, context);
+      if (skin === 'dawn-formation') {
+        for (const background of ['featured-action', 'featured-action-hover']) assertContrast(palette, '#fff', background, context);
+        assert.notEqual(palette['featured-action'], palette['action-accent']);
+      }
     }
   }
 });

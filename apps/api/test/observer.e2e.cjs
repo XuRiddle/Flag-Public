@@ -277,7 +277,11 @@ test('原有架构管理授权仍可查看，未授权的普通账号保持拒�
 
 test('外观、已读、教程与资料只影响本人，首次改密可完成且不授予业务权限', async () => {
   const other=(await request('/auth/me')).user.uiTheme;
-  await request('/auth/preferences','visitor001','PATCH',{uiTheme:'dawn-formation'});
+  assert.equal((await request('/auth/me','visitor001')).user.uiFontSize, 'default');
+  const saved = await request('/auth/preferences','visitor001','PATCH',{uiFontSize:'smaller'});
+  assert.equal(saved.uiFontSize, 'smaller');
+  const oldClient = await request('/auth/preferences','visitor001','PATCH',{uiTheme:'dawn-formation'});
+  assert.equal(oldClient.uiFontSize, 'smaller');
   assert.equal((await request('/auth/me','visitor001')).user.uiTheme,'dawn-formation');
   assert.equal((await request('/auth/me')).user.uiTheme,other);
   const otherMode=(await request('/auth/me')).user.uiColorMode;
@@ -287,13 +291,17 @@ test('外观、已读、教程与资料只影响本人，首次改密可完成�
       await request('/auth/preferences','visitor001','PATCH',{uiColorMode});
       const own=(await request('/auth/me','visitor001')).user;
       assert.equal(own.uiTheme,uiTheme);assert.equal(own.uiColorMode,uiColorMode);
+      assert.equal(own.uiFontSize, 'smaller');
     }
   }
   const unaffected=(await request('/auth/me')).user;
   assert.equal(unaffected.uiTheme,other);assert.equal(unaffected.uiColorMode,otherMode);
+  assert.equal(unaffected.uiFontSize, 'default');
+  const relogin = await request('/auth/login','','POST',{username:'visitor001',password:'DemoOnly-1234'});
+  assert.equal(relogin.user.uiFontSize, 'smaller');
   await request('/auth/preferences','visitor001','PATCH',{uiTheme:'crimson-documentary'});
   assert.equal((await request('/auth/me','visitor001')).user.uiColorMode,'system');
-  for (const body of [{},{uiColorMode:'unknown'},{uiTheme:null},{uiColorMode:null}]) {
+  for (const body of [{},{uiColorMode:'unknown'},{uiTheme:null},{uiColorMode:null},{uiFontSize:null},{uiFontSize:'unknown'}]) {
     await request('/auth/preferences','visitor001','PATCH',body,400);
   }
   await request('/auth/preferences','visitor001','PATCH',{uiTheme:'crimson-documentary',userId:ids.command001},400);

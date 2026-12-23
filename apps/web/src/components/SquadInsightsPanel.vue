@@ -180,9 +180,8 @@ onMounted(load);
   <section class="panel squad-insights-panel">
     <div class="panel-heading">
       <div>
-        <p class="eyebrow">分队概览</p>
         <h3>队员状态看板</h3>
-        <p>{{ context?.canViewAll ? '查看全部分队，并下钻核对每名队员的训练与物资记录。' : '只显示你当前带领分队内的队员数据。' }}</p>
+        <p v-if="!context?.canViewAll">仅显示所带分队</p>
       </div>
       <span v-if="context?.semester" class="status-pill approved">{{ context.semester.name }}</span>
     </div>
@@ -243,7 +242,7 @@ onMounted(load);
   <div v-if="detail" class="modal-backdrop" @click.self="detail = null">
     <section class="modal-card wide member-insight-modal">
       <div class="modal-heading">
-        <div><p class="eyebrow">队员档案</p><h3>{{ detail.member.displayName }} · 队员档案</h3><p class="modal-subtitle">{{ detail.member.squadName }} · {{ detail.member.gradeLabel || '未设置年级' }}</p></div>
+        <div><h3>{{ detail.member.displayName }} · 队员档案</h3><p class="modal-subtitle">{{ detail.member.squadName }} · {{ detail.member.gradeLabel || '未设置年级' }}</p></div>
         <button type="button" @click="detail = null">×</button>
       </div>
 

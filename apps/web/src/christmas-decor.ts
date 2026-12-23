@@ -1,42 +1,66 @@
-import { readonly, shallowRef } from 'vue';
+import { computed, readonly, shallowRef } from 'vue';
 
-export interface ChristmasDecorSettings {
-  revision: number;
+type Festival = 'christmas' | 'spring-festival';
+interface DecorProfile {
   headerEnabled: boolean;
   footerEnabled: boolean;
   overlayEnabled: boolean;
-  snowmenEnabled?: boolean;
+  snowmenEnabled: boolean;
   trimScale: number;
   density: number;
   speed: number;
   lightsEnabled: boolean;
 }
 
+/** The public endpoint may still return the legacy flat configuration. */
+export interface ChristmasDecorSettings extends Omit<DecorProfile, 'snowmenEnabled'> {
+  revision: number;
+  festival?: Festival;
+  snowmenEnabled?: boolean;
+}
+
+export interface DecorProfiles {
+  revision: number;
+  festival: Festival;
+  profiles: Record<Festival, DecorProfile>;
+}
+
 export const CHRISTMAS_DECOR_RANGES = { trimScale: [70, 130], density: [10, 100], speed: [20, 200] } as const;
 const switches = ['headerEnabled', 'footerEnabled', 'overlayEnabled', 'lightsEnabled'] as const;
 
-export const DEFAULT_CHRISTMAS_DECOR: Readonly<ChristmasDecorSettings> = Object.freeze({
-  revision: 0, headerEnabled: false, footerEnabled: false, overlayEnabled: false, snowmenEnabled: false,
+const defaultProfile: DecorProfile = {
+  headerEnabled: false, footerEnabled: false, overlayEnabled: false, snowmenEnabled: false,
   trimScale: 100, density: 45, speed: 70, lightsEnabled: true,
+};
+export const DEFAULT_CHRISTMAS_DECOR: Readonly<ChristmasDecorSettings> = Object.freeze({
+  revision: 0, festival: 'christmas', ...defaultProfile,
+});
+export const DEFAULT_DECOR_PROFILES: Readonly<DecorProfiles> = Object.freeze({
+  revision: 0, festival: 'christmas',
+  profiles: { christmas: { ...defaultProfile }, 'spring-festival': { ...defaultProfile } },
 });
 
-export function parseChristmasDecor(value: unknown): ChristmasDecorSettings | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  const input = value as Record<string, unknown>;
-  if (!['revision', ...switches, ...Object.keys(CHRISTMAS_DECOR_RANGES)].every(key => Object.hasOwn(input, key))) return;
-  if (typeof input.revision !== 'number' || !Number.isSafeInteger(input.revision) || input.revision < 1 || input.revision > 2147483647) return;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+function isRevision(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 2147483647;
+}
+function isFestival(value: unknown): value is Festival {
+  return value === 'christmas' || value === 'spring-festival';
+}
+
+function parseControls(input: Record<string, unknown>) {
+  if (![...switches, ...Object.keys(CHRISTMAS_DECOR_RANGES)].every(key => Object.hasOwn(input, key))) return;
   if (switches.some(key => typeof input[key] !== 'boolean')) return;
-  if (Object.hasOwn(input, 'snowmenEnabled') && typeof input.snowmenEnabled !== 'boolean') return;
   for (const [key, [min, max]] of Object.entries(CHRISTMAS_DECOR_RANGES)) {
     const next = input[key];
     if (typeof next !== 'number' || !Number.isInteger(next) || next < min || next > max) return;
   }
   return {
-    revision: input.revision,
     headerEnabled: input.headerEnabled as boolean,
     footerEnabled: input.footerEnabled as boolean,
     overlayEnabled: input.overlayEnabled as boolean,
-    ...(typeof input.snowmenEnabled === 'boolean' ? { snowmenEnabled: input.snowmenEnabled } : {}),
     lightsEnabled: input.lightsEnabled as boolean,
     trimScale: input.trimScale as number,
     density: input.density as number,
@@ -44,8 +68,40 @@ export function parseChristmasDecor(value: unknown): ChristmasDecorSettings | un
   };
 }
 
+export function parseChristmasDecor(input: unknown): ChristmasDecorSettings | undefined {
+  if (!isRecord(input) || !Object.hasOwn(input, 'revision') || !isRevision(input.revision)) return;
+  if (Object.hasOwn(input, 'festival') && !isFestival(input.festival)) return;
+  if (Object.hasOwn(input, 'snowmenEnabled') && typeof input.snowmenEnabled !== 'boolean') return;
+  const controls = parseControls(input);
+  if (!controls) return;
+  return {
+    revision: input.revision, ...controls,
+    ...(isFestival(input.festival) ? { festival: input.festival } : {}),
+    ...(typeof input.snowmenEnabled === 'boolean' ? { snowmenEnabled: input.snowmenEnabled } : {}),
+  };
+}
+
+function parseProfile(value: unknown): DecorProfile | undefined {
+  if (!isRecord(value) || typeof value.snowmenEnabled !== 'boolean') return;
+  const controls = parseControls(value);
+  if (controls) return { ...controls, snowmenEnabled: value.snowmenEnabled };
+}
+
+export function parseDecorProfiles(input: unknown): DecorProfiles | undefined {
+  if (!isRecord(input) || !isRevision(input.revision) || !isFestival(input.festival) || !isRecord(input.profiles)) return;
+  const christmas = parseProfile(input.profiles.christmas);
+  const spring = parseProfile(input.profiles['spring-festival']);
+  if (!christmas || !spring) return;
+  return { revision: input.revision, festival: input.festival, profiles: { christmas, 'spring-festival': spring } };
+}
+
+export function publishDecorProfiles({ revision, festival, profiles }: DecorProfiles): void {
+  publishChristmasDecor({ revision, festival, ...profiles[festival] });
+}
+
 const state = shallowRef<ChristmasDecorSettings>({ ...DEFAULT_CHRISTMAS_DECOR });
 export const christmasDecor = readonly(state);
+export const springOverlayActive = computed(() => state.value.festival === 'spring-festival' && state.value.overlayEnabled);
 const signalKey = 'flag-christmas-decor-refresh';
 let publication = 0;
 

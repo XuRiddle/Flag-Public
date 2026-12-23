@@ -164,20 +164,20 @@ defineExpose({ refresh });
 
 <template>
   <div class="training-groups-panel" :class="{ compact }">
-    <div v-if="!compact" class="page-heading-row">
-      <div><p class="eyebrow">比赛备赛</p><h2>备赛小组管理</h2><p class="muted">{{ semesterName }} · 集中查看小组、维护成员并安排特殊训练</p></div>
-      <div class="heading-actions"><button class="secondary-button" type="button" :disabled="Boolean(busy)" @click="refresh">刷新列表</button><button v-if="canManage" class="primary-button" type="button" :disabled="Boolean(busy)" @click="choose()"><IconPlus :size="17" aria-hidden="true" />新建备赛小组</button></div>
+    <div v-if="!compact" class="page-tools">
+      <span class="muted">{{ semesterName }}</span>
+      <div class="heading-actions"><button class="secondary-button" type="button" :disabled="Boolean(busy)" @click="refresh">刷新列表</button><button v-if="canManage" class="primary-button featured-action" type="button" :disabled="Boolean(busy)" @click="choose()"><IconPlus :size="17" aria-hidden="true" />新建备赛小组</button></div>
     </div>
     <p v-else class="group-semester muted">{{ semesterName }} · 支持跨中队、跨组别选人，同一队员可加入多个小组</p>
     <p v-if="error" class="alert error" role="alert">{{ error }}</p><p v-if="notice" class="alert success" role="status">{{ notice }}</p>
     <div v-if="busy === 'loading'" class="loading-panel compact">正在读取小组与队员…</div>
     <template v-else>
       <section v-if="!compact" class="metric-grid group-overview" aria-label="当前学期备赛小组概览" data-tutorial="training-group-overview">
-        <article class="metric-card"><span>全部小组</span><strong>{{ groups.length }}</strong><small>当前学期全部备赛小组</small></article>
-        <article class="metric-card"><span>使用中</span><strong>{{ activeGroups.length }}</strong><small>可维护成员并发布训练</small></article>
-        <article class="metric-card"><span>已归档</span><strong>{{ archivedGroups.length }}</strong><small>可恢复、封存或删除</small></article>
-        <article class="metric-card"><span>已封存</span><strong>{{ sealedGroups.length }}</strong><small>仅可查看，不可修改或删除</small></article>
-        <article class="metric-card"><span>参与队员</span><strong>{{ participantCount }}</strong><small>使用中小组的队员，重复不计</small></article>
+        <article class="metric-card"><span>全部小组</span><strong>{{ groups.length }}</strong></article>
+        <article class="metric-card"><span>使用中</span><strong>{{ activeGroups.length }}</strong></article>
+        <article class="metric-card"><span>已归档</span><strong>{{ archivedGroups.length }}</strong></article>
+        <article class="metric-card"><span>已封存</span><strong>{{ sealedGroups.length }}</strong></article>
+        <article class="metric-card"><span>参与队员</span><strong>{{ participantCount }}</strong></article>
       </section>
       <div class="group-management-grid" :class="{ panel: !compact }">
         <section class="group-list" aria-label="备赛小组列表">
@@ -208,7 +208,7 @@ defineExpose({ refresh });
           </div>
         </section>
         <form v-if="selected || canManage" class="group-editor" @submit.prevent="save">
-          <div class="group-editor-heading"><div><p class="eyebrow">{{ selected ? '小组详情' : '创建小组' }}</p><h3>{{ selected?.name || '新建备赛小组' }}</h3></div><span v-if="selected" class="status-pill" :class="selected.status === 'ACTIVE' ? 'approved' : 'cancelled'">{{ statusText(selected.status) }}</span></div>
+          <div class="group-editor-heading"><div><h3>{{ selected?.name || '新建备赛小组' }}</h3></div><span v-if="selected" class="status-pill" :class="selected.status === 'ACTIVE' ? 'approved' : 'cancelled'">{{ statusText(selected.status) }}</span></div>
           <div v-if="draftIsStale" class="group-stale-note" role="status"><p>小组资料已更新，当前编辑内容基于旧版本。重新载入会替换尚未保存的内容。</p><button class="secondary-button group-action" type="button" :disabled="Boolean(busy)" @click="choose(selected)">重新载入小组</button></div>
           <fieldset :disabled="Boolean(busy) || !canEditSelection">
             <label class="field-label"><span>小组名称</span><input v-model="form.name" required minlength="2" maxlength="100" placeholder="例如：省赛备赛队" /></label>
@@ -232,9 +232,9 @@ defineExpose({ refresh });
 .page-heading-row { align-items: center; }
 .heading-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .group-semester { font-size: 12px; margin: 0 0 20px; line-height: 1.8; }
-.group-overview { margin-bottom: 22px; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.group-overview { margin: 0 0 var(--section-gap); grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .group-overview .metric-card > span { color: var(--muted); font-size: 12px; }
-.group-overview .metric-card > small { color: var(--muted); font-size: 11px; line-height: 1.7; }
+
 .group-management-grid { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 28px; }
 .compact .group-management-grid { grid-template-columns: 260px minmax(0, 1fr); gap: 24px; }
 .group-list, .group-editor { min-width: 0; }
@@ -244,8 +244,8 @@ defineExpose({ refresh });
 .group-list-tools { display: grid; gap: 12px; margin-bottom: 16px; }
 .group-list-tools .field-label { margin: 0; }
 .group-search > div { position: relative; }
-.group-search svg { position: absolute; top: 13px; left: 11px; color: var(--muted); }
-.group-search input { padding-left: 34px; }
+.group-search svg { position: absolute; top: 50%; transform: translateY(-50%); left: 12px; color: var(--muted); pointer-events: none; }
+.group-search > div > input { padding-inline-start: 36px; }
 .group-directory { max-height: 680px; overflow-y: auto; }
 .compact .group-directory { max-height: 470px; }
 .group-item { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; padding: 15px; background: var(--surface, #fff); }

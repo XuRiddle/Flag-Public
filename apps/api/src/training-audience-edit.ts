@@ -7,13 +7,14 @@ import { trainingAudienceSql } from './training-audience';
 import { publicationAudience } from './training-priority';
 import { competitionGroupAudience, eligibleTrainingGroupMembers, saveTrainingParticipants, trainingGroupConflicts, validateGroupTrainingScope } from './competition-groups';
 import { trainingLeaveRule, snapshotLeavePoints } from './volunteer-policy';
-import type { TrainingLeaveRule, TrainingPeriod } from './training-policy';
+import { trainingMemberMatchesCategory, type TrainingLeaveRule, type TrainingMemberCategory, type TrainingPeriod } from './training-policy';
 import type { MemberType } from './types';
 
 interface TrainingRow {
   id: string; semester_id: string; session_date: string; training_period: TrainingPeriod;
   name: string; status: string; session_type: string; semester_status: string; finalized_at: string | null;
   target_squadron_id: string | null; scheduled_at: string | null; revision: number;
+  target_member_category: TrainingMemberCategory | null;
   target_group_id: string | null; target_group_name: string | null;
   leave_rule_snapshot: TrainingLeaveRule | null;
 }
@@ -63,7 +64,7 @@ export async function inspectTrainingAudienceChange(client: PoolClient, id: stri
   const source = (await client.query<TrainingRow>(
     `SELECT ts.id, ts.semester_id, TO_CHAR(ts.session_date, 'YYYY-MM-DD') AS session_date,
             ts.training_period, ts.name, ts.status, ts.session_type, s.status AS semester_status, ts.finalized_at,
-            ts.target_squadron_id, ts.target_group_id, ts.target_group_name, ts.scheduled_at, ts.revision, ts.leave_rule_snapshot
+            ts.target_squadron_id, ts.target_group_id, ts.target_group_name, ts.target_member_category, ts.scheduled_at, ts.revision, ts.leave_rule_snapshot
      FROM training_sessions ts JOIN semesters s ON s.id = ts.semester_id
      WHERE ts.id = $1 FOR UPDATE OF ts`, [id],
   )).rows[0];
@@ -81,7 +82,9 @@ export async function inspectTrainingAudienceChange(client: PoolClient, id: stri
   if (targetGroupId) {
     if (participantIds === undefined) {
       const group = (await competitionGroupAudience(client, source.semester_id, targetGroupId))!;
-      proposedIds = group.memberIds; groupName = group.name; groupRevision = group.revision;
+      const eligible = new Set(group.members.filter(member => trainingMemberMatchesCategory(member.memberType, source.target_member_category)).map(member => member.id));
+      proposedIds = group.memberIds.filter(memberId => eligible.has(memberId));
+      groupName = group.name; groupRevision = group.revision;
     } else {
       const group = (await client.query<{ name: string; status: string; revision: number }>(
         'SELECT name, status, revision FROM competition_groups WHERE id = $1 AND semester_id = $2',
@@ -90,7 +93,8 @@ export async function inspectTrainingAudienceChange(client: PoolClient, id: stri
       if (!group || (group.status !== 'ACTIVE' && source.target_group_id !== targetGroupId)) throw new BadRequestException('所选备赛小组不存在或已归档、封存、删除');
       proposedIds = [...new Set(participantIds)].sort();
       if (!proposedIds.length || proposedIds.length !== participantIds.length) throw new BadRequestException('参训名单不能为空或重复');
-      const eligible = new Set((await eligibleTrainingGroupMembers(client, source.semester_id, proposedIds)).map((item) => item.id));
+      const eligible = new Set((await eligibleTrainingGroupMembers(client, source.semester_id, proposedIds))
+        .filter(member => trainingMemberMatchesCategory(member.memberType, source.target_member_category)).map(member => member.id));
       if (source.target_group_id === targetGroupId) currentParticipants.forEach((memberId) => eligible.add(memberId));
       if (proposedIds.some((memberId) => !eligible.has(memberId))) throw new BadRequestException('参训名单存在跨学期、停用或不适用的新增队员');
       groupName = group.name; groupRevision = group.revision;
@@ -99,9 +103,10 @@ export async function inspectTrainingAudienceChange(client: PoolClient, id: stri
   } else {
     const audience = await publicationAudience(client, { semesterId: source.semester_id, sessionDate: source.session_date,
       sessionType: 'TRAINING', scheduledAt: source.scheduled_at ?? `${source.session_date}T23:59:59+08:00`,
-      targetSquadronId, participantIds });
+      targetSquadronId, participantIds, targetMemberCategory: source.target_member_category });
     proposedIds = audience.requestedIds;
   }
+  if (source.target_member_category && !proposedIds.length) throw new BadRequestException('所选范围内没有符合参训身份的队员');
   if (source.target_squadron_id === targetSquadronId && source.target_group_id === targetGroupId
     && JSON.stringify(currentParticipants) === JSON.stringify(proposedIds)) throw new BadRequestException('人员范围未发生变化');
   if (targetSquadronId) {
@@ -115,7 +120,8 @@ export async function inspectTrainingAudienceChange(client: PoolClient, id: stri
          AND other.session_type = 'TRAINING' AND other.status <> 'CANCELLED'
          AND other.training_period IN ('WEEKDAY', 'WEEKEND')
          AND ($4::uuid IS NULL OR other.target_squadron_id IS NULL OR other.target_squadron_id = $4)
-       LIMIT 1`, [id, source.semester_id, source.session_date, targetSquadronId],
+         AND ($5::text IS NULL OR other.target_member_category IS NULL OR other.target_member_category=$5)
+       LIMIT 1`, [id, source.semester_id, source.session_date, targetSquadronId, source.target_member_category],
     );
     if (overlap.rowCount) throw new ConflictException('调整后将与同日已有训练的发布范围冲突');
   } else if (!targetGroupId) {
@@ -126,7 +132,8 @@ export async function inspectTrainingAudienceChange(client: PoolClient, id: stri
          AND other.training_period = 'SPECIAL' AND other.target_group_id IS NULL AND other.name = $4
          AND other.scheduled_at IS NOT DISTINCT FROM $5::timestamptz
          AND ($6::uuid IS NULL OR other.target_squadron_id IS NULL OR other.target_squadron_id = $6)
-       LIMIT 1`, [id, source.semester_id, source.session_date, source.name, source.scheduled_at, targetSquadronId],
+         AND ($7::text IS NULL OR other.target_member_category IS NULL OR other.target_member_category=$7)
+       LIMIT 1`, [id, source.semester_id, source.session_date, source.name, source.scheduled_at, targetSquadronId, source.target_member_category],
     );
     if (duplicate.rowCount) throw new ConflictException('调整后将与同日同名同时间的特殊训练重复');
   }
@@ -208,10 +215,10 @@ async function reverseOutstandingLeaveScores(client: PoolClient, actorId: string
     `INSERT INTO score_events(user_id, semester_id, source_type, source_id, event_type, points,
        description, policy_version, occurred_on, created_by, reversed_event_id, metadata)
      SELECT e.user_id, e.semester_id, 'session_audience_change', e.source_id, 'LEAVE_REVERSAL',
-       -e.points, '训练人员范围调整，返还原请假扣分', e.policy_version, e.occurred_on, $2, e.id,
+       -e.points, '训练人员范围调整，冲销原请假计分', e.policy_version, e.occurred_on, $2, e.id,
        jsonb_build_object('trainingSessionId', $3::uuid)
      FROM score_events e WHERE e.source_type = 'leave_request' AND e.source_id = ANY($1::uuid[])
-       AND e.points < 0 AND e.reversed_event_id IS NULL
+       AND e.points <> 0 AND e.reversed_event_id IS NULL
        AND NOT EXISTS (SELECT 1 FROM score_events reversal WHERE reversal.reversed_event_id = e.id)`,
     [leaveIds, actorId, sessionId],
   );

@@ -32,7 +32,7 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', keydown); docume
 <template>
   <div class="modal-backdrop training-groups-backdrop" @click.self="close">
     <div ref="dialog" class="modal-card training-groups-modal" role="dialog" aria-modal="true" aria-labelledby="training-groups-heading" tabindex="-1">
-      <div class="modal-heading"><div><p class="eyebrow">比赛备赛</p><h3 id="training-groups-heading">备赛小组管理</h3></div><button type="button" aria-label="关闭备赛小组管理" :disabled="busy" @click="close">×</button></div>
+      <div class="modal-heading"><div><h3 id="training-groups-heading">备赛小组管理</h3></div><button type="button" aria-label="关闭备赛小组管理" :disabled="busy" @click="close">×</button></div>
       <TrainingGroupsPanel compact @busy-change="busy = $event" @changed="emit('changed', $event)" @publish="emit('publish', $event)" />
     </div>
   </div>

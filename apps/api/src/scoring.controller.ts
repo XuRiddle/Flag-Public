@@ -1,9 +1,11 @@
 import { ScoringSummaryService } from './scoring-summary.service';
+import { readEdition } from './result-versions';
 import { ScoringConfigService } from './scoring-config.service';
 import { DeductionsService } from './deductions.service';
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   ForbiddenException,
   Get,
@@ -21,7 +23,6 @@ import { DatabaseService } from './database.service';
 import { currentSquadScoringMemberIds, scoreReadCapability, scoreWorkspaceAccess } from './scoring-access';
 import {
   achievementFactors,
-  CURRENT_POLICY_VERSION,
   manualEventLabels,
   manualEventPoints,
   type AchievementLevel,
@@ -31,6 +32,9 @@ import type { AuthUser, MemberType } from './types';
 
 const manualTypes = Object.keys(manualEventLabels) as ManualScoreEventType[];
 const achievementLevels = Object.keys(achievementFactors) as AchievementLevel[];
+const achievementLabels: Record<AchievementLevel, string> = {
+  FIRST: '一等奖', SECOND: '二等奖', THIRD: '三等奖', PARTICIPATION: '参与但未获奖',
+};
 
 class CreateScoreEventDto {
   @IsString() userId!: string;
@@ -39,6 +43,7 @@ class CreateScoreEventDto {
   @IsOptional() @IsIn(achievementLevels) achievementLevel?: AchievementLevel;
   @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(-100) @Max(100) customPoints?: number;
   @IsOptional() @IsString() @MaxLength(240) description?: string;
+  @IsOptional() @IsString() @MaxLength(40) expectedVersion?: string;
 }
 
 @Controller('scoring')
@@ -47,17 +52,25 @@ export class ScoringController {
   constructor(private readonly db: DatabaseService, private readonly summaries: ScoringSummaryService, private readonly policies: ScoringConfigService, private readonly deductions: DeductionsService) {}
 
   @Get('options')
+  @Header('Cache-Control', 'no-store')
   @RequireCapabilities('score.manage')
-  options() {
+  async options() {
+    const { config, version } = await this.policies.current();
     return {
-      eventTypes: manualTypes.map((value) => ({ value, label: manualEventLabels[value] })),
-      achievementLevels: [
-        { value: 'FIRST', label: '一等奖 / 最高分', factor: 1 },
-        { value: 'SECOND', label: '二等奖', factor: 0.8 },
-        { value: 'THIRD', label: '三等奖', factor: 0.6 },
-        { value: 'PARTICIPATION', label: '参与但未获奖', factor: 0.5 },
-      ],
-      policyVersion: CURRENT_POLICY_VERSION,
+      eventTypes: manualTypes.map(value => {
+        const choice = { value, label: manualEventLabels[value] };
+        if (value === 'MANUAL_ADJUSTMENT') return choice;
+        if (!value.includes('COMPETITION')) return { ...choice, points: config.manualScores[value] };
+        const pointsByLevel = Object.fromEntries(achievementLevels.map(level => [level, {
+          reserve: manualEventPoints('reserve_first', value, level, undefined, config),
+          other: manualEventPoints('formal', value, level, undefined, config),
+        }]));
+        return { ...choice, pointsByLevel };
+      }),
+      achievementLevels: achievementLevels.map(value => ({
+        value, label: achievementLabels[value], factor: config.achievementFactors[value],
+      })),
+      policyVersion: version,
     };
   }
 
@@ -100,7 +113,7 @@ export class ScoringController {
   async events(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     const access = scoreWorkspaceAccess(user);
     if (!access) throw new ForbiddenException('当前账号没有查看计分明细的权限');
-    const current = (await this.db.query<{ id: string }>('SELECT id FROM semesters WHERE is_active=TRUE')).rows[0];
+    const current = (await this.db.query<{ id: string; status:string }>('SELECT id,status FROM semesters WHERE is_active=TRUE')).rows[0];
     if (!current) return [];
     if (user.globalCapabilities !== undefined) {
       const permitted = await this.scoreLedgerMembers(user,current.id);
@@ -125,9 +138,29 @@ export class ScoringController {
        ORDER BY se.occurred_on DESC, se.created_at DESC`,
       [id, current.id],
     );
+    if (current.status === 'CLOSED') {
+      const edition = await readEdition(this.db,current.id);
+      const version = edition.revisions[0];
+      if (!version) return result.rows;
+      const originals = new Map(result.rows.map(row=>[row.id,row]));
+      for (const change of edition.adjustments) {
+        if (change.userId !== id) continue;
+        const matched = change.eventId && originals.get(change.eventId);
+        if (matched) {
+          matched.points = change.points;
+          matched.policyVersion = version.policyVersion;
+        } else if (!change.eventId) {
+          result.rows.unshift({ id: change.id, eventType:change.eventType, points:change.points, description:change.description,
+            sourceType:'attendance_record', occurredOn:change.date, policyVersion:version.policyVersion,
+            createdByName:'结算重算', createdAt:version.createdAt, reversed:false, metadata:{} });
+        }
+      }
+      return result.rows;
+    }
     const pending = await this.db.query(`SELECT ar.id, ar.status AS "eventType", ar.score_points::float8 AS points,
       ts.name || '：' || CASE ar.status WHEN 'LEAVE_APPROVED' THEN '已批准请假'
-        WHEN 'LEAVE_PERSONAL' THEN '人工登记事假' WHEN 'LEAVE_SICK' THEN '人工登记病假' WHEN 'PRESENT' THEN '正常出任务' ELSE '考勤异常' END AS description,
+        WHEN 'LEAVE_PERSONAL' THEN '人工登记事假' WHEN 'LEAVE_SICK' THEN '人工登记病假'
+        WHEN 'PRESENT' THEN CASE WHEN ts.session_type='TASK' THEN '正常出任务' ELSE '正常出勤' END ELSE '考勤异常' END AS description,
       'attendance_pending' AS "sourceType", TO_CHAR(ts.session_date, 'YYYY-MM-DD') AS "occurredOn",
       ar.policy_version AS "policyVersion", recorder.display_name AS "createdByName", FALSE AS reversed, TRUE AS "isPending"
       FROM attendance_records ar JOIN training_sessions ts ON ts.id = ar.session_id
@@ -164,13 +197,18 @@ export class ScoringController {
       await new OrganizationAccessService(this.db).assertMemberScope(actor,'score.manage',dto.userId,semester.rows[0].id,client);
 
       const policy = await this.policies.get(semester.rows[0].id, client);
-      if (dto.eventType === 'MANUAL_ADJUSTMENT' && Number(dto.customPoints) < 0) await this.deductions.assert(actor, semester.rows[0].id, dto.userId, client);
+      if (dto.expectedVersion !== undefined && dto.expectedVersion !== policy.version) {
+        throw new ConflictException('计分配置已更新，请重新打开登记窗口核对分值');
+      }
       const points = manualEventPoints(
         member.rows[0].member_type,
         dto.eventType,
         dto.achievementLevel,
         dto.customPoints,
+        policy.config,
       );
+      if (!points) throw new BadRequestException('该项为 0 分，无需登记');
+      if (points < 0) await this.deductions.assert(actor, semester.rows[0].id, dto.userId, client);
       const description = dto.description?.trim() || manualEventLabels[dto.eventType];
       const result = await client.query<{ id: string }>(
         `INSERT INTO score_events(
@@ -181,7 +219,7 @@ export class ScoringController {
         [
           dto.userId, semester.rows[0].id, dto.eventType, points, description,
           policy.version, dto.occurredOn, actor.id,
-          JSON.stringify({ achievementLevel: dto.achievementLevel ?? null }),
+          JSON.stringify({ achievementLevel: dto.achievementLevel ?? null, memberType: member.rows[0].member_type }),
         ],
       );
       await client.query(

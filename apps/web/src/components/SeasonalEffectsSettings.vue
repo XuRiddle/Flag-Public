@@ -5,6 +5,7 @@ import DeveloperSettingSwitch from './DeveloperSettingSwitch.vue';
 import DeveloperSettingsPanel from './DeveloperSettingsPanel.vue';
 import { DEFAULT_SEASONAL_EFFECTS, parseSeasonalEffects, publishSeasonalEffects } from '../seasonal-effects';
 import { useDeveloperSettings } from '../use-developer-settings';
+import { springOverlayActive } from '../christmas-decor';
 
 const emit = defineEmits<{ draftChange: [changed: boolean] }>();
 const { canManage, settings, draft, busy, needsReload, error, notice, changed, canSave, load, save, discard } = useDeveloperSettings({
@@ -44,7 +45,7 @@ function controlValue(key: typeof controls[number]['key']) {
     :error="error" :notice="notice" @reload="load" @save="save" @discard="discard">
     <section class="settings-group" aria-labelledby="seasonal-effect-type-heading">
       <DeveloperSettingSwitch v-model="draft.enabled" label="开启季节浮屏"
-        description="关闭后仍可调整并保存图案和参数。">
+        :description="springOverlayActive ? '春节浮屏正在显示。关闭春节浮屏后，已开启的季节浮屏会自动恢复。' : '关闭后仍可调整并保存图案和参数。'">
         <template #icon><IconWind :size="20" /></template>
       </DeveloperSettingSwitch>
       <h4 id="seasonal-effect-type-heading">飘落图案</h4>

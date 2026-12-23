@@ -7,6 +7,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createServer } = require('node:net');
 const { randomBytes } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { Pool } = require('pg');
 const { hash } = require('bcryptjs');
 
@@ -55,12 +56,10 @@ test('生产增量升级及重复启动保留开发者账号、已改密码、�
       for(const table of ['registration_applications','leave_requests','training_squads','training_squad_captains','score_events','semester_final_results'])
         tables[table]=(await db.query(`SELECT COALESCE(jsonb_agg(legacy ORDER BY legacy::text),'[]') AS rows
           FROM (SELECT to_jsonb(t) - 'college' - 'policy_snapshot' - 'leave_rule_snapshot'
-            - 'training_session_id' - 'department_id' AS legacy FROM ${table} t) records`)).rows[0].rows;
+            - 'training_session_id' AS legacy FROM ${table} t) records`)).rows[0].rows;
       return {users,tables};
     };
     const before=await snapshot();
-    // Migration 051 adds a defined empty value to old applications; every old field stays identical.
-    before.tables.registration_applications=before.tables.registration_applications.map(row=>({...row,personal_info:{}}));
     const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise((resolve)=>probe.close(resolve));
     const request=async(endpoint,method='GET',body,token)=>{
       const response=await fetch(`http://127.0.0.1:${port}/api${endpoint}`,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(10000)});
@@ -81,7 +80,18 @@ test('生产增量升级及重复启动保留开发者账号、已改密码、�
       const registrationOptions = (await request('/registration/options')).body;
       assert.equal(registrationOptions.isOpen, false, 'Upgrade must preserve the registration switch');
       assert.deepEqual(registrationOptions.allowedCategories, phase === 0 ? ['PRESIDIUM', 'FORMAL', 'RESERVE'] : ['RESERVE']);
-      assert.deepEqual(await snapshot(),before,'Existing credentials and business data must be unchanged');
+      if (phase === 0) {
+        // 051 adds empty personal info. 076 links the existing duty group to its new department.
+        const { rows: [training] } = await db.query(
+          "SELECT id FROM organization_departments WHERE code='TRAINING' AND legacy_duty_group='TRAINING'",
+        );
+        assert.ok(training);
+        before.tables.registration_applications = before.tables.registration_applications.map(row => ({
+          ...row, personal_info: {}, department_id: row.duty_group === 'TRAINING' ? training.id : null,
+        }));
+      }
+      // Compare password hashes too, without including them in assertion output.
+      assert.ok(isDeepStrictEqual(await snapshot(), before), 'Existing credentials and business data must be unchanged');
       const registrationDepartments = await db.query(`
         SELECT a.student_no, d.code
         FROM registration_applications a
@@ -95,12 +105,32 @@ test('生产增量升级及重复启动保留开发者账号、已改密码、�
       assert.equal((await db.query('SELECT COUNT(*)::int n FROM schema_migrations')).rows[0].n,readdirSync(directory).filter((f)=>f.endsWith('.sql')).length);
       assert.equal((await db.query('SELECT COUNT(*)::int n FROM users WHERE college IS NOT NULL')).rows[0].n,0,'Upgrade must not guess existing colleges');
       assert.equal((await db.query("SELECT COUNT(*)::int n FROM users WHERE ui_color_mode <> 'light'")).rows[0].n,0,'Migration 054 must preserve the light appearance for old accounts');
+      const expectedAdminSize = phase === 0 ? 'default' : 'large';
+      const sizes = await db.query('SELECT id,ui_font_size FROM users ORDER BY id');
+      assert.deepEqual(sizes.rows, before.users.map(({id}) => ({
+        id, ui_font_size: id === admin ? expectedAdminSize : 'default',
+      })));
       const login=await request('/auth/login','POST',{username:'flagadmin',password:adminPassword});
       assert.equal(login.status,201);assert.equal(login.body.user.displayName,'开发者');assert.equal(login.body.mustChangePassword,false);
+      if (phase === 0) {
+        // Previous server code still uses the singleton during a rolling upgrade.
+        await db.query(`UPDATE attendance_automation_settings SET task_close_after_hours=0,
+          task_seal_after_hours=24, task_revision=task_revision+1 WHERE id`);
+      }
+      const deadlineSettings = async suffix => (await request('/attendance/automation-settings'+suffix,
+        'GET', undefined, login.body.accessToken)).body;
+      assert.deepEqual(await deadlineSettings(''), {closeAfterHours:72,sealAfterHours:168,revision:1});
+      assert.deepEqual(await deadlineSettings('/tasks'), {closeAfterHours:0,sealAfterHours:24,revision:2});
+      assert.equal(login.body.user.uiFontSize, expectedAdminSize);
       const squads=await request('/squads','GET',undefined,login.body.accessToken);
       assert.ok(squads.body.captainCandidates.some((candidate)=>candidate.id===captain),'Confirmed existing captain retains qualification');
       assert.equal((await request('/members','GET',undefined,login.body.accessToken)).body.length,3);
-      if (phase === 0) assert.equal((await request('/registration/admin/settings', 'PATCH', { allowedCategories: ['RESERVE'] }, login.body.accessToken)).status, 200);
+      if (phase === 0) {
+        assert.equal((await request('/registration/admin/settings', 'PATCH', { allowedCategories: ['RESERVE'] }, login.body.accessToken)).status, 200);
+        const saved = await request('/auth/preferences', 'PATCH', { uiFontSize: 'large' }, login.body.accessToken);
+        assert.equal(saved.status, 200);
+        assert.equal(saved.body.uiFontSize, 'large');
+      }
       await stop();
     }
   } finally {

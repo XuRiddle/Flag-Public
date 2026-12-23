@@ -11,7 +11,9 @@ import PublicationRoster from './PublicationRoster.vue';
 import type { PublicationRosterData } from '../publication-roster';
 import { defaultTaskRewards, recommendTaskDate, taskDateSuggestions, taskSizeLabels, type TaskSize } from '../task-planner';
 import type { TrainingGroupMember } from '../training-group-types';
-import { currentWeekRange, defaultWeekdayPlans, selectTrainingPeriod, suggestedEndTime, validTimeRange, trainingPeriodLabels, trainingPeriods, weekdayForDate, weekdayLabel, type TrainingDefaults, type TrainingPeriod, type WeekdayPlan } from '../training-planner';
+import { currentWeekRange, defaultWeekdayPlan, defaultWeekdayPlans, selectTrainingPeriod, suggestedEndTime, trainingDurationMinutes, validTimeRange, trainingMemberCategories,
+  trainingMemberCategoryLabels, trainingPeriodLabels, trainingPeriods, trainingScheduleFor, weekdayForDate, weekdayLabel,
+  type TrainingDefaults, type TrainingMemberCategory, type TrainingPeriod, type WeekdayPlan } from '../training-planner';
 
 const emit = defineEmits<{ cancel: []; created: [id: string | undefined, message: string, count?: number]; busyChange: [busy: string] }>();
 const props = defineProps<{
@@ -27,7 +29,7 @@ interface Squadron { id: string; name: string }
 interface Preview {
   createCount: number; skippedCount: number; policyVersion: string;
   priorityRevision?: string; audienceRevision?: string; groupName?: string; members?: TrainingGroupMember[];
-  taskSize?: TaskSize; taskRule?: { version: string; points: number };
+  taskSize?: TaskSize; taskRule?: { version: string; points: number; exceptionPoints?: number };
   items: Array<{ sessionDate: string; dayOfWeek: number; trainingPeriod: TrainingPeriod | 'TASK'; scheduledTime: string; endTime?: string | null; conflict: boolean; existingNames: string[]; roster?: PublicationRosterData }>;
 }
 const formElement = ref<HTMLFormElement | null>(null);
@@ -44,6 +46,10 @@ const preview = ref<Preview | null>(null);
 const today = ref('');
 const task = reactive({ size: 'LARGE' as TaskSize, participantIds: [] as string[], notes: '' });
 const taskRewards = ref(defaultTaskRewards());
+const taskExceptions = ref<Record<TaskSize, number>>();
+function signedScore(points: number) {
+  return points > 0 ? `+${points}` : String(points);
+}
 const taskCandidates = ref<TrainingGroupMember[]>([]);
 const taskCandidatesLoading = ref(false);
 const taskCandidatesError = ref('');
@@ -62,7 +68,8 @@ function updateRoster(ids:string[]) {
   if (!activeRosterItem.value || busy.value) return;
   rosterSelections.value[rosterKey(activeRosterItem.value)] = ids; previewDirty.value = true; revision++;
 }
-const form = reactive({ name: '日常训练', sessionType: 'TRAINING' as 'TRAINING' | 'TASK', targetSquadronId: '', targetGroupId: '', location: '', startDate: '', endDate: '', sessionDate: '', weekdays: [] as number[], taskTime: '', taskEndTime: '' });
+const form = reactive({ name: '日常训练', sessionType: 'TRAINING' as 'TRAINING' | 'TASK', targetSquadronId: '', targetGroupId: '',
+  targetMemberCategory: null as TrainingMemberCategory | null, location: '', startDate: '', endDate: '', sessionDate: '', weekdays: [] as number[], taskTime: '', taskEndTime: '' });
 const isTaskPublication = computed(() => (props.lockSessionType ? props.initialSessionType ?? form.sessionType : form.sessionType) === 'TASK');
 const plans = ref<WeekdayPlan[]>([]);
 const specialTimes = reactive<Record<number, Array<{ scheduledTime: string; endTime: string }>>>({});
@@ -94,16 +101,49 @@ let taskCandidatesRevision = 0;
 let contextRevision = 0;
 let disposed = false;
 
+type TrainingSlot = Pick<WeekdayPlan, 'scheduledTime' | 'endTime'> & Partial<Pick<WeekdayPlan, 'trainingPeriod'>>;
+function changeStart(plan: TrainingSlot, start: string, resetEnd = false) {
+  const duration = defaults.value && trainingDurationMinutes(
+    trainingScheduleFor(defaults.value, form.targetMemberCategory), plan.trainingPeriod ?? 'SPECIAL',
+  );
+  // Keep a valid manually entered end time. Otherwise move it with the start.
+  const suggested = suggestedEndTime(plan.scheduledTime, duration ?? undefined);
+  if (resetEnd || !plan.endTime || plan.endTime === suggested || (start && !validTimeRange(start, plan.endTime))) {
+    plan.endTime = suggestedEndTime(start, duration ?? undefined);
+  }
+  plan.scheduledTime = start;
+}
 function choose(plan: WeekdayPlan, period: TrainingPeriod) {
   if (form.targetGroupId && period !== 'SPECIAL') return;
-  const calendarTime = props.initialDate && plan === single ? single.scheduledTime || form.taskTime || props.initialTime : '';
+  const calendarTime = plan === single && props.initialTime && form.sessionDate === props.initialDate
+    ? single.scheduledTime || props.initialTime : '';
   if (defaults.value) {
-    selectTrainingPeriod(plan, period, defaults.value);
-    if (calendarTime) { plan.scheduledTime = calendarTime; plan.endTime = suggestedEndTime(calendarTime); }
+    selectTrainingPeriod(plan, period, defaults.value, form.targetMemberCategory);
+    if (calendarTime) changeStart(plan, calendarTime, true);
   }
 }
-function fillEnd(plan: { scheduledTime: string; endTime: string }) {
-  if (!validTimeRange(plan.scheduledTime, plan.endTime)) plan.endTime = suggestedEndTime(plan.scheduledTime);
+function applySingleDefault() {
+  const config = defaults.value;
+  const day = weekdayForDate(form.sessionDate);
+  if (!config || !Number.isInteger(day) || form.sessionType !== 'TRAINING') return;
+  single.weekday = day;
+  if (form.targetGroupId || single.trainingPeriod === 'SPECIAL') return;
+  Object.assign(single, defaultWeekdayPlan(config, day, form.targetMemberCategory));
+  if (props.initialTime && props.initialDate === form.sessionDate) changeStart(single, props.initialTime, true);
+}
+function selectMemberCategory(category: TrainingMemberCategory | null) {
+  const config = defaults.value;
+  if (!config || busy.value || category === form.targetMemberCategory) return;
+  form.targetMemberCategory = category;
+  const schedule = trainingScheduleFor(config, category);
+  form.location = schedule.location;
+  form.weekdays = [...schedule.weekdays];
+  if (form.targetGroupId) return;
+  for (const plan of plans.value) {
+    if (!plan.trainingPeriod && specialTimes[plan.weekday]?.length) continue;
+    Object.assign(plan, defaultWeekdayPlan(config, plan.weekday, category));
+  }
+  applySingleDefault();
 }
 function toggleSpecial(weekday: number) {
   if (!defaults.value?.enabledPeriods.includes('SPECIAL')) return;
@@ -112,6 +152,7 @@ function toggleSpecial(weekday: number) {
 function cancel() { if (!busy.value) emit('cancel'); }
 function batchBody() {
   return { name: form.name, location: form.location, targetSquadronId: form.targetSquadronId || null, targetGroupId: form.targetGroupId || null,
+    targetMemberCategory: form.targetMemberCategory ?? undefined,
     rosterSelections: Object.entries(rosterSelections.value).map(([key,participantIds])=>{const [sessionDate,trainingPeriod,scheduledTime]=key.split('|');return {sessionDate,trainingPeriod,scheduledTime,participantIds};}),
     startDate: form.startDate, endDate: form.endDate, weekdays: [...form.weekdays], weekdayPlans: activePlans.value.flatMap((plan) => [
     ...(plan.trainingPeriod ? [{ ...plan }] : []),
@@ -124,6 +165,7 @@ function singleBody() {
     endTime: form.sessionType === 'TASK' ? form.taskEndTime || undefined : single.endTime,
     ...(form.sessionType === 'TRAINING' ? { trainingPeriod: single.trainingPeriod,
       targetSquadronId: form.targetSquadronId || null, targetGroupId: form.targetGroupId || null,
+      targetMemberCategory: form.targetMemberCategory ?? undefined,
       participantIds: rosterSelections.value[[form.sessionDate,single.trainingPeriod,single.scheduledTime].join('|')] }
       : { taskSize: task.size, participantIds: rosterSelections.value[[form.sessionDate,'TASK',form.taskTime].join('|')] ?? [...task.participantIds], taskNotes: task.notes }) };
 }
@@ -154,9 +196,10 @@ function chooseGroup(id: string) {
   audienceKind.value = 'GROUP';
   form.targetGroupId = id; form.targetSquadronId = '';
   if (form.name === '日常训练') form.name = groups.value.find((item) => item.id === id)?.name || '备赛训练';
-  single.trainingPeriod = 'SPECIAL';
-  single.scheduledTime = props.initialDate ? single.scheduledTime || form.taskTime || props.initialTime || '' : '';
-  if (!validTimeRange(single.scheduledTime, single.endTime)) single.endTime = suggestedEndTime(single.scheduledTime);
+  if (single.trainingPeriod !== 'SPECIAL') {
+    single.trainingPeriod = 'SPECIAL';
+    changeStart(single, form.sessionDate === props.initialDate ? props.initialTime || '' : '', true);
+  }
   for (const plan of plans.value) {
     plan.trainingPeriod = ''; plan.scheduledTime = ''; plan.endTime = '';
     if (!specialTimes[plan.weekday]?.length) specialTimes[plan.weekday] = [{ scheduledTime: '', endTime: '' }];
@@ -231,15 +274,22 @@ async function publishBatch() {
   finally { busy.value = ''; }
 }
 watch([form, plans, single, batch, specialTimes, audienceKind, task], () => { revision++; preview.value = null; previewDirty.value=false; rosterSelections.value={}; }, { deep: true, flush: 'sync' });
-watch(() => form.sessionDate, (date) => { single.weekday = weekdayForDate(date); });
+watch(() => form.sessionDate, applySingleDefault, { flush: 'sync' });
 watch(() => form.sessionType, (type) => {
   batch.value = type === 'TRAINING' && !props.initialDate;
-  if (props.initialDate) {
-    if (type === 'TRAINING' && form.taskTime) { single.scheduledTime = form.taskTime; single.endTime = form.taskEndTime || suggestedEndTime(form.taskTime); }
+  if (type === 'TRAINING') applySingleDefault();
+  if (busy.value !== 'loading' && props.initialTime && props.initialDate === form.sessionDate) {
+    if (type === 'TRAINING' && form.taskTime) changeStart(single, form.taskTime, true);
     else if (type === 'TASK' && single.scheduledTime) { form.taskTime = single.scheduledTime; form.taskEndTime = single.endTime; }
   }
   if (type === 'TASK') {
     audienceKind.value = 'ALL'; form.targetGroupId = ''; form.targetSquadronId = '';
+    if (form.targetMemberCategory && defaults.value) {
+      if (form.location === trainingScheduleFor(defaults.value, form.targetMemberCategory).location) form.location = defaults.value.location;
+      form.targetMemberCategory = null;
+      form.weekdays = [...defaults.value.weekdays];
+      plans.value = defaultWeekdayPlans(defaults.value);
+    }
     if (form.name === '日常训练') form.name = taskSizeLabels[task.size];
     if (!props.initialDate) useRecommendedTaskDate();
     void loadTaskCandidates();
@@ -249,11 +299,12 @@ async function loadDefaults() {
   const currentContextRevision = ++contextRevision;
   busy.value = 'loading'; error.value = '';
   try {
-    const context = await api<{ semester: Semester | null; defaults: TrainingDefaults | null; squadrons: Squadron[]; groups: typeof groups.value; taskRewards: typeof taskRewards.value }>('/attendance/scheduling-context');
+    const context = await api<{ semester: Semester | null; defaults: TrainingDefaults | null; squadrons: Squadron[]; groups: typeof groups.value; taskRewards: typeof taskRewards.value; taskExceptions?: Record<TaskSize, number> }>('/attendance/scheduling-context');
     if (disposed || currentContextRevision !== contextRevision) return;
     if (!context.semester || !context.defaults) throw new Error('当前没有开放排期的进行中学期');
     semester.value = context.semester; defaults.value = context.defaults; squadrons.value = context.squadrons; groups.value = context.groups ?? [];
     taskRewards.value = context.taskRewards ?? defaultTaskRewards();
+    taskExceptions.value = context.taskExceptions;
     today.value = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
     const range = currentWeekRange(today.value, context.semester);
     Object.assign(form, range, { sessionDate: range.startDate, location: context.defaults.location, weekdays: [...context.defaults.weekdays] });
@@ -274,7 +325,7 @@ async function loadDefaults() {
       form.sessionDate = props.initialDate;
       if (props.initialTime) {
         if (form.sessionType === 'TASK') form.taskTime = props.initialTime;
-        else { single.scheduledTime = props.initialTime; single.endTime = suggestedEndTime(props.initialTime); }
+        else changeStart(single, props.initialTime, true);
       }
     }
   } catch (reason) {
@@ -288,7 +339,7 @@ onBeforeUnmount(() => { disposed = true; contextRevision++; taskCandidatesRevisi
 
 <template>
     <form ref="formElement" class="panel training-publish-form" aria-labelledby="training-publish-heading" data-tutorial="training-publish" @submit.prevent="submit">
-      <div class="modal-heading"><div><p class="eyebrow">{{ isTaskPublication ? '任务发布' : '训练发布' }}</p><h3 id="training-publish-heading">{{ isTaskPublication ? '安排出队任务' : '安排训练场次' }}</h3><p class="modal-subtitle"><template v-if="semester">{{ semester.name }} · </template>{{ isTaskPublication ? '安排任务、勾选人员，核对后发布' : '按训练类型确定时间与请假扣分' }}</p></div></div>
+      <div :class="props.lockSessionType ? 'visually-hidden' : 'modal-heading'"><div><h3 id="training-publish-heading">{{ isTaskPublication ? '安排出队任务' : '安排训练场次' }}</h3><p v-if="semester" class="modal-subtitle">{{ semester.name }}</p></div></div>
       <p v-if="error" class="alert error" role="alert">{{ error }}</p>
       <div v-if="busy === 'loading'" class="loading-panel compact">{{ isTaskPublication ? '正在读取任务发布信息…' : '正在读取训练默认信息…' }}</div>
       <button v-else-if="!defaults || !semester" class="secondary-button" type="button" @click="loadDefaults">重新加载发布信息</button>
@@ -300,40 +351,53 @@ onBeforeUnmount(() => { disposed = true; contextRevision++; taskCandidatesRevisi
         </div>
         <template v-if="form.sessionType === 'TASK'">
           <section class="task-publish-section" aria-labelledby="task-kind-heading">
-            <div class="task-section-heading"><span class="task-step" aria-hidden="true">01</span><div><h4 id="task-kind-heading">任务类型</h4><p>日期为默认推荐，可以按实际安排手动修改。</p></div></div>
+            <div class="task-section-heading"><div><h4 id="task-kind-heading">任务类型</h4></div></div>
             <div class="task-kind-options" role="group" aria-label="任务类型">
-              <label v-for="size in (['LARGE', 'SMALL'] as const)" :key="size" :class="{ selected: task.size === size }"><input type="radio" name="task-size" :checked="task.size === size" @change="chooseTaskSize(size)" /><span><strong>{{ taskSizeLabels[size] }}</strong><small>{{ size === 'LARGE' ? '默认下一个周一' : '默认下一个周二至周五' }}</small></span><b>+{{ taskRewards[size] }} 分</b></label>
+              <label v-for="size in (['LARGE', 'SMALL'] as const)" :key="size" :class="{ selected: task.size === size }"><input type="radio" name="task-size" :checked="task.size === size" @change="chooseTaskSize(size)" /><span><strong>{{ taskSizeLabels[size] }}</strong><small>{{ size === 'LARGE' ? '默认下一个周一' : '默认下一个周二至周五' }}</small></span><b>{{ signedScore(taskRewards[size]) }} 分</b></label>
             </div>
-            <p class="task-rule-note">正常出任务 +{{ taskRewards[task.size] }} 分；迟到、早退或缺勤不加分，扣 {{ taskRewards[task.size] }} 分。发布后保留本场分值，封账时正式入账。</p>
+            <p class="task-rule-note">迟到、早退或缺勤 {{ signedScore(taskExceptions?.[task.size] ?? -taskRewards[task.size]) }} 分。场次封账时入账，分值随本学期制度调整。</p>
           </section>
           <section class="task-publish-section" aria-labelledby="task-schedule-heading">
-            <div class="task-section-heading"><span class="task-step" aria-hidden="true">02</span><div><h4 id="task-schedule-heading">时间与任务说明</h4><p>填写集合安排，补充本次任务的要求。</p></div></div>
+            <div class="task-section-heading"><div><h4 id="task-schedule-heading">时间与任务说明</h4></div></div>
             <div class="task-schedule-grid"><label class="field-label"><span>任务日期 · {{ weekdayLabel(weekdayForDate(form.sessionDate)) }}</span><ChineseDateInput v-model="form.sessionDate" type="date" :min="semester.startsOn" :max="semester.endsOn" required /></label><label class="field-label"><span>任务开始 / 集合时间</span><input v-model="form.taskTime" type="time" required /></label><label class="field-label"><span>任务结束时间（选填）</span><input v-model="form.taskEndTime" type="time" :min="form.taskTime" /></label></div>
             <div class="task-date-suggestions" aria-label="推荐任务日期"><span>快捷日期</span><button v-for="date in taskDates" :key="date" type="button" class="secondary-button" :class="{ selected: form.sessionDate === date }" @click="form.sessionDate = date">{{ formatChineseMonthDay(date) }} · {{ weekdayLabel(weekdayForDate(date)) }}</button></div>
             <p v-if="!taskDates.length" class="form-note">当前学期内没有之后可推荐的日期，请手动选择学期范围内的任务日期。</p>
             <label class="field-label task-notes"><span>任务说明（选填）</span><textarea v-model="task.notes" rows="3" maxlength="1000" placeholder="例如：任务内容、着装要求、需携带的物资和其他注意事项" /></label>
           </section>
           <section class="task-publish-section task-roster-section" aria-labelledby="task-roster-heading">
-            <div class="task-section-heading"><span class="task-step" aria-hidden="true">03</span><div><h4 id="task-roster-heading">勾选出任务人员</h4><p>每次发布都需选择人员；只有勾选的队员进入本场任务考勤名单。</p></div><button class="secondary-button" type="button" :disabled="taskCandidatesLoading" @click="loadTaskCandidates">刷新人员</button></div>
+            <div class="task-section-heading"><div><h4 id="task-roster-heading">出任务名单</h4></div><button class="secondary-button" type="button" :disabled="taskCandidatesLoading" @click="loadTaskCandidates">刷新人员</button></div>
             <p v-if="taskCandidatesError" class="alert error" role="alert">{{ taskCandidatesError }}</p><p v-if="taskCandidatesLoading" class="form-note" role="status">正在读取可选队员…</p>
             <TrainingMemberPicker v-else :members="taskCandidates" v-model="task.participantIds" :disabled="Boolean(busy)" />
             <p v-if="!taskCandidatesLoading && !taskCandidates.length" class="form-note">暂无符合条件的队员，可重试刷新人员或检查当前学期的队员状态。</p>
           </section>
         </template>
         <section v-if="form.sessionType === 'TRAINING'" class="training-audience-field" aria-labelledby="training-audience-heading">
-          <div class="training-audience-heading"><div><h4 id="training-audience-heading">发布对象</h4><p>先选择参训范围，再选择具体中队或备赛小组。</p></div><button class="secondary-button training-group-manager" type="button" @click="showGroupManager = true"><IconUsersGroup :size="17" aria-hidden="true" />管理 / 新建备赛小组</button></div>
+          <div class="training-audience-heading"><div><h4 id="training-audience-heading">发布对象</h4></div><button class="secondary-button training-group-manager" type="button" @click="showGroupManager = true"><IconUsersGroup :size="17" aria-hidden="true" />管理备赛小组</button></div>
           <div class="audience-kind-options" role="group" aria-label="发布对象分类">
-            <label :class="{ selected: audienceKind === 'ALL' }"><input type="radio" name="training-audience-kind" :checked="audienceKind === 'ALL'" @change="selectAudienceKind('ALL')" /><span><strong>全队</strong><small>面向全队统一发布</small></span></label>
-            <label :class="{ selected: audienceKind === 'SQUADRON' }"><input type="radio" name="training-audience-kind" :checked="audienceKind === 'SQUADRON'" @change="selectAudienceKind('SQUADRON')" /><span><strong>按中队</strong><small>仅选定中队参加</small></span></label>
-            <label :class="{ selected: audienceKind === 'GROUP' }"><input type="radio" name="training-audience-kind" :checked="audienceKind === 'GROUP'" @change="selectAudienceKind('GROUP')" /><span><strong>备赛小组</strong><small>跨中队选人 · 特殊训练</small></span></label>
+            <label :class="{ selected: audienceKind === 'ALL' }"><input type="radio" name="training-audience-kind" :checked="audienceKind === 'ALL'" @change="selectAudienceKind('ALL')" /><span><strong>全队</strong></span></label>
+            <label :class="{ selected: audienceKind === 'SQUADRON' }"><input type="radio" name="training-audience-kind" :checked="audienceKind === 'SQUADRON'" @change="selectAudienceKind('SQUADRON')" /><span><strong>按中队</strong></span></label>
+            <label :class="{ selected: audienceKind === 'GROUP' }"><input type="radio" name="training-audience-kind" :checked="audienceKind === 'GROUP'" @change="selectAudienceKind('GROUP')" /><span><strong>备赛小组</strong></span></label>
           </div>
-          <div class="audience-selection">
-            <div v-if="audienceKind === 'ALL'"><h5>全队训练</h5><p>全队符合参训条件的队员进入本场考勤名单，并可提交本场请假。</p></div>
-            <template v-else-if="audienceKind === 'SQUADRON'"><label class="field-label"><span>选择参训中队</span><select v-model="audienceValue" required><option value="" disabled>请选择中队</option><option v-for="squadron in squadrons" :key="squadron.id" :value="squadron.id">{{ squadron.name }}</option></select></label><p>仅选定中队的队员进入本场考勤名单，并可提交本场请假。</p></template>
-            <template v-else><label class="field-label"><span>选择备赛小组 · 仅发布特殊训练</span><select v-model="audienceValue" required><option value="" disabled>请选择备赛小组</option><option v-for="group in groups" :key="group.id" :value="`group:${group.id}`">{{ group.name }}（{{ group.memberCount }} 人）</option></select></label><p v-if="!groups.length">暂无使用中的备赛小组，可点击上方“管理 / 新建备赛小组”创建。</p><p>发布前预览参训名单；发布后保存当场名单，后续调整小组成员不会改动已有场次。</p><p v-if="!defaults.enabledPeriods.includes('SPECIAL')" class="training-audience-alert" role="alert">特殊训练尚未启用，请由管理员在“系统设置 → 训练默认信息”启用。</p></template>
+          <div v-if="audienceKind !== 'ALL'" class="audience-selection">
+            <template v-if="audienceKind === 'SQUADRON'"><label class="field-label"><span>选择参训中队</span><select v-model="audienceValue" required><option value="" disabled>请选择中队</option><option v-for="squadron in squadrons" :key="squadron.id" :value="squadron.id">{{ squadron.name }}</option></select></label></template>
+            <template v-else-if="audienceKind === 'GROUP'"><label class="field-label"><span>选择备赛小组 · 仅发布特殊训练</span><select v-model="audienceValue" required><option value="" disabled>请选择备赛小组</option><option v-for="group in groups" :key="group.id" :value="`group:${group.id}`">{{ group.name }}（{{ group.memberCount }} 人）</option></select></label><p v-if="!groups.length">暂无使用中的备赛小组。</p><p v-if="!defaults.enabledPeriods.includes('SPECIAL')" class="training-audience-alert" role="alert">特殊训练尚未启用，请由管理员在“系统设置 → 训练默认信息设置”启用。</p></template>
+          </div>
+          <div class="training-member-category">
+            <h5>参训身份</h5>
+            <div class="audience-kind-options" role="group" aria-label="参训身份">
+              <label :class="{ selected: form.targetMemberCategory === null }"><input type="radio" name="training-member-category" :checked="form.targetMemberCategory === null" @change="selectMemberCategory(null)" /><span>全部身份</span></label>
+              <label v-for="category in trainingMemberCategories" :key="category" :class="{ selected: form.targetMemberCategory === category }">
+                <input type="radio" name="training-member-category" :checked="form.targetMemberCategory === category" @change="selectMemberCategory(category)" />
+                <span>{{ trainingMemberCategoryLabels[category] }}</span>
+              </label>
+            </div>
+            <p>切换身份会同步更新训练日、训练类型、时间和地点。</p>
           </div>
         </section>
-        <label v-if="form.sessionType === 'TRAINING'" class="training-batch-toggle"><input v-model="batch" type="checkbox" /><span><strong>批量新建训练</strong><small>按日期范围与星期安排，取消勾选可发布单日训练</small></span></label>
+        <div v-if="form.sessionType === 'TRAINING'" class="section-tabs training-plan-mode" role="group" aria-label="排期方式">
+          <button type="button" :aria-pressed="!batch" @click="batch = false">单日训练</button>
+          <button type="button" :aria-pressed="batch" @click="batch = true">批量排期</button>
+        </div>
         <div v-if="batch" class="training-date-range">
           <label class="field-label"><span>起始日期</span><ChineseDateInput v-model="form.startDate" type="date" :min="semester.startsOn" :max="semester.endsOn" required /></label><span class="date-divider" aria-hidden="true">—</span>
           <label class="field-label"><span>截止日期</span><ChineseDateInput v-model="form.endDate" type="date" :min="form.startDate" :max="semester.endsOn" required /></label>
@@ -341,27 +405,33 @@ onBeforeUnmount(() => { disposed = true; contextRevision++; taskCandidatesRevisi
         <label v-else-if="form.sessionType === 'TRAINING'" class="field-label"><span>训练日期 · {{ weekdayLabel(weekdayForDate(form.sessionDate)) }}</span><ChineseDateInput v-model="form.sessionDate" type="date" :min="semester.startsOn" :max="semester.endsOn" required /></label>
         <template v-if="form.sessionType === 'TRAINING'">
           <template v-if="batch"><h4 class="training-step-title">选择每周训练日</h4><WeekdayBar v-model="form.weekdays" :disabled="Boolean(busy)" /></template>
-          <p class="training-hint">{{ form.targetGroupId ? '为备赛小组安排特殊训练，可在每个训练日添加多个时段。' : '小训练和大训练每天二选一；批量排期可同时安排多场特殊训练。' }}开始时间同时作为集合时间；结束时间须在同一天内，初填的一小时时段可按实际调整。红叉表示管理员尚未启用。</p>
+          <p class="training-hint">开始时间为集合时间，训练须在当天结束。</p>
           <TransitionGroup name="training-reveal" tag="div" class="training-day-plans">
             <section v-for="plan in displayedPlans" :key="batch ? plan.weekday : 'single'" class="training-day-plan">
               <h4>{{ batch ? weekdayLabel(plan.weekday) : `${formatChineseDate(form.sessionDate)} · ${weekdayLabel(plan.weekday)}` }}</h4>
               <div class="training-kind-options" role="group" :aria-label="`${weekdayLabel(plan.weekday)}训练类型`">
                 <label v-for="period in trainingPeriods.filter((period) => (!form.targetGroupId || period === 'SPECIAL') && (!batch || period !== 'SPECIAL'))" :key="period" :class="{ selected: plan.trainingPeriod === period, unavailable: !defaults.enabledPeriods.includes(period) }">
-                  <span v-if="!defaults.enabledPeriods.includes(period)" class="training-disabled-mark" aria-hidden="true">✕</span>
                   <input type="radio" :name="`training-kind-${batch ? plan.weekday : 'single'}`" :checked="plan.trainingPeriod === period" :value="period" :disabled="!defaults.enabledPeriods.includes(period)" @change="choose(plan, period)" />
-                  <span>{{ trainingPeriodLabels[period] }}</span><span v-if="!defaults.enabledPeriods.includes(period)" class="visually-hidden">（未启用）</span>
+                  <span>{{ trainingPeriodLabels[period] }}</span><span v-if="!defaults.enabledPeriods.includes(period)" class="training-disabled-mark">未启用</span>
                 </label>
                 <label v-if="batch && !form.targetGroupId" :class="{ selected: !plan.trainingPeriod }"><input type="radio" :name="`training-kind-${plan.weekday}`" :checked="!plan.trainingPeriod" @change="plan.trainingPeriod = ''; plan.scheduledTime = ''" /><span>不安排日常训练</span></label>
                 <label v-if="batch" :class="{ selected: specialTimes[plan.weekday]?.length, unavailable: !defaults.enabledPeriods.includes('SPECIAL') }">
-                  <span v-if="!defaults.enabledPeriods.includes('SPECIAL')" class="training-disabled-mark" aria-hidden="true">✕</span>
                   <input type="checkbox" :checked="Boolean(specialTimes[plan.weekday]?.length)" :disabled="!defaults.enabledPeriods.includes('SPECIAL')" @change="toggleSpecial(plan.weekday)" />
-                  <span>特殊训练</span><span v-if="!defaults.enabledPeriods.includes('SPECIAL')" class="visually-hidden">（未启用）</span>
+                  <span>特殊训练</span><span v-if="!defaults.enabledPeriods.includes('SPECIAL')" class="training-disabled-mark">未启用</span>
                 </label>
               </div>
-              <Transition name="training-reveal"><div v-if="plan.trainingPeriod" class="training-time-range"><label class="field-label training-time"><span>{{ weekdayLabel(plan.weekday) }}开始时间</span><input v-model="plan.scheduledTime" type="time" required @change="fillEnd(plan)" /></label><label class="field-label training-time"><span>{{ weekdayLabel(plan.weekday) }}结束时间</span><input v-model="plan.endTime" type="time" :min="plan.scheduledTime" required /></label></div></Transition>
+              <Transition name="training-reveal"><div v-if="plan.trainingPeriod" class="training-time-range">
+                <label class="field-label training-time"><span>{{ weekdayLabel(plan.weekday) }}开始时间</span>
+                  <input :value="plan.scheduledTime" type="time" required @input="changeStart(plan, ($event.target as HTMLInputElement).value)" />
+                </label>
+                <label class="field-label training-time"><span>{{ weekdayLabel(plan.weekday) }}结束时间</span>
+                  <input v-model="plan.endTime" type="time" :min="plan.scheduledTime" required />
+                </label>
+              </div></Transition>
+              <p v-if="plan.trainingPeriod && plan.scheduledTime && !plan.endTime" class="training-hint" role="status">请填写当天的结束时间。</p>
               <template v-if="batch && specialTimes[plan.weekday]?.length">
                 <div v-for="(_, index) in specialTimes[plan.weekday]" :key="index" class="special-training-time">
-                  <div class="training-time-range"><label class="field-label training-time"><span>特殊训练 {{ index + 1 }} 开始</span><input v-model="specialTimes[plan.weekday][index]!.scheduledTime" type="time" required @change="fillEnd(specialTimes[plan.weekday][index]!)" /></label><label class="field-label training-time"><span>特殊训练 {{ index + 1 }} 结束</span><input v-model="specialTimes[plan.weekday][index]!.endTime" type="time" :min="specialTimes[plan.weekday][index]!.scheduledTime" required /></label></div>
+                  <div class="training-time-range"><label class="field-label training-time"><span>特殊训练 {{ index + 1 }} 开始</span><input :value="specialTimes[plan.weekday][index]!.scheduledTime" type="time" required @input="changeStart(specialTimes[plan.weekday][index]!, ($event.target as HTMLInputElement).value)" /></label><label class="field-label training-time"><span>特殊训练 {{ index + 1 }} 结束</span><input v-model="specialTimes[plan.weekday][index]!.endTime" type="time" :min="specialTimes[plan.weekday][index]!.scheduledTime" required /></label></div>
                   <button type="button" class="text-button" :aria-label="`移除${weekdayLabel(plan.weekday)}特殊训练 ${index + 1}`" @click="specialTimes[plan.weekday].splice(index, 1)">移除</button>
                 </div>
                 <button type="button" class="text-button" @click="specialTimes[plan.weekday].push({ scheduledTime: '', endTime: '' })">＋ 添加一场特殊训练</button>
@@ -372,9 +442,14 @@ onBeforeUnmount(() => { disposed = true; contextRevision++; taskCandidatesRevisi
           </TransitionGroup>
           <p v-if="batch && !activePlans.length" class="training-hint">至少选择一个训练日。</p>
         </template>
-        <div v-if="batch" class="form-note">同一对象当天的小训练与大训练仍二选一。预览按每场集合时间分配人员：任务优先，其次备赛小组训练，再次普通训练；每场可单独核对勾选。</div>
+        <div v-if="batch" class="form-note">同一对象每天可选一次常规训练。时间冲突时依次优先安排任务、备赛小组训练、普通训练。</div>
         <section v-if="preview" class="batch-session-preview" :aria-label="form.sessionType === 'TASK' ? '任务发布预览' : '训练排期预览'">
-          <template v-if="form.sessionType === 'TASK'"><div class="batch-preview-summary"><strong>{{ taskSizeLabels[task.size] }} · {{ form.name }} · {{ preview.members?.length || 0 }} 人</strong><span>{{ preview.createCount ? '可以发布' : '请处理冲突' }}</span></div><p class="form-note">{{ form.location }} · 正常出任务 +{{ preview.taskRule?.points }} 分，异常 −{{ preview.taskRule?.points }} 分</p><p class="form-note"><strong>出任务人员：</strong>{{ preview.members?.map((item) => item.displayName).join('、') }}</p><p v-if="task.notes.trim()" class="task-preview-notes">{{ task.notes }}</p></template>
+          <template v-if="form.sessionType === 'TASK'">
+            <div class="batch-preview-summary"><strong>{{ taskSizeLabels[task.size] }} · {{ form.name }} · {{ preview.members?.length || 0 }} 人</strong><span>{{ preview.createCount ? '可以发布' : '请处理冲突' }}</span></div>
+            <p v-if="preview.taskRule" class="form-note">{{ form.location }} · 正常出任务 {{ signedScore(preview.taskRule.points) }} 分，异常 {{ signedScore(preview.taskRule.exceptionPoints ?? -preview.taskRule.points) }} 分</p>
+            <p class="form-note"><strong>出任务人员：</strong>{{ preview.members?.map((item) => item.displayName).join('、') }}</p>
+            <p v-if="task.notes.trim()" class="task-preview-notes">{{ task.notes }}</p>
+          </template>
           <div v-else class="batch-preview-summary"><strong>将向{{ preview.groupName || squadrons.find((item) => item.id === form.targetSquadronId)?.name || '全队' }}发布 {{ preview.createCount }} 场</strong><span>跳过 {{ preview.skippedCount }} 场</span></div>
           <p v-if="form.targetGroupId && preview.members" class="form-note"><strong>参训 {{ preview.members.length }} 人：</strong>{{ preview.members.map((item) => item.displayName).join('、') }}</p>
           <div class="batch-preview-list"><div v-for="item in preview.items" :key="`${item.sessionDate}-${item.trainingPeriod}-${item.scheduledTime}`" class="batch-preview-row" :class="{ conflict: item.conflict }"><div><strong>{{ formatChineseDate(item.sessionDate) }} · {{ weekdayLabel(item.dayOfWeek) }}</strong><small>{{ item.trainingPeriod === 'TASK' ? taskSizeLabels[task.size] : trainingPeriodLabels[item.trainingPeriod] }} · {{ item.scheduledTime || '时间待定' }}{{ item.endTime ? `–${item.endTime}` : '' }}</small></div><span>{{ item.conflict ? item.existingNames.length ? `已有：${item.existingNames.join('、')}` : item.roster?.messages.join('；') || '请调整名单或时间' : '可以发布' }}</span></div></div>
@@ -383,7 +458,7 @@ onBeforeUnmount(() => { disposed = true; contextRevision++; taskCandidatesRevisi
         </section>
         <div class="modal-actions">
           <button class="secondary-button" type="button" @click="cancel">{{ props.cancelLabel || '返回考勤统计' }}</button>
-          <button class="primary-button" type="submit" :disabled="preview !== null && !previewDirty && !preview.createCount" aria-live="polite">{{ busy === 'preview' ? '正在预览…' : busy === 'create' ? '正在发布…' : previewDirty ? '重新核对名单与排期' : form.sessionType === 'TASK' ? preview ? '确认发布任务' : '预览任务' : requiresPreview ? preview ? `确认发布 ${preview.createCount} 场` : '预览排期' : '发布场次' }}</button>
+          <button class="primary-button" :class="{ 'featured-action': preview && !previewDirty }" type="submit" :disabled="preview !== null && !previewDirty && !preview.createCount" aria-live="polite">{{ busy === 'preview' ? '正在预览…' : busy === 'create' ? '正在发布…' : previewDirty ? '重新核对名单与排期' : form.sessionType === 'TASK' ? preview ? '确认发布任务' : '预览任务' : requiresPreview ? preview ? `确认发布 ${preview.createCount} 场` : '预览排期' : '发布场次' }}</button>
         </div>
       </fieldset>
     </form>
@@ -394,21 +469,20 @@ onBeforeUnmount(() => { disposed = true; contextRevision++; taskCandidatesRevisi
 .training-fields { min-width:0;border:0;padding:0;margin:0; }
 .training-basics { display:grid;grid-template-columns:1fr 1fr 180px;gap:18px; }
 .training-basics-locked { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.task-publish-section { padding:20px; margin-bottom:18px; border:1px solid var(--line); border-radius:10px; min-width:0; }
-.task-section-heading { display:flex; gap:12px; align-items:flex-start; margin-bottom:16px; }
-.task-step { display:grid; place-items:center; width:30px; height:30px; flex-shrink:0; background:var(--navy-100); color:var(--navy-900); border-radius:8px; font-size:12px; font-weight:700; }
-.task-section-heading > div { flex:1; min-width:0; }.task-section-heading h4 { margin:0 0 5px; font-size:15px; }.task-section-heading p { margin:0; color:var(--muted); font-size:12px; line-height:1.7; }
+.task-publish-section { padding-block: 18px; border-top: 1px solid var(--line); min-width: 0; }
+.task-section-heading { display:flex; gap:12px; align-items:center; margin-bottom:16px; }
+.task-section-heading > div { flex:1; min-width:0; }.task-section-heading h4 { margin:0; font-size:16px; }
 .task-section-heading > button { min-height:36px; padding:0 12px; flex-shrink:0; font-size:12px; }
 .task-kind-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }.task-kind-options label { display:flex; gap:12px; align-items:center; padding:18px; border:1px solid var(--line); border-radius:9px; cursor:pointer; }.task-kind-options label.selected { border-color:var(--navy-900); background:var(--navy-100); }.task-kind-options input { width:17px; height:17px; margin:0; flex-shrink:0; }.task-kind-options span { flex:1; }.task-kind-options strong { display:block; font-size:16px; }.task-kind-options small { display:block; margin-top:6px; font-size:12px; color:var(--muted); }.task-kind-options b { color:var(--navy-900); font-size:17px; white-space:nowrap; }
-.task-rule-note { margin:14px 0 0; padding:12px 14px; background:var(--paper); color:var(--muted); border-radius:8px; font-size:12px; line-height:1.8; }
-.task-schedule-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }.task-schedule-grid > * { min-width:0; }.task-date-suggestions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 18px; }.task-date-suggestions > span { color:var(--muted); font-size:12px; }.task-date-suggestions button { min-height:34px; padding:0 12px; font-size:12px; }.task-date-suggestions button.selected { border-color:var(--navy-900); background:var(--navy-100); }.task-notes { margin-bottom:0; }.task-notes textarea { width:100%; resize:vertical; }.task-preview-notes { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--muted); font-size:13px; }
-.training-audience-field { margin:12px 0 24px; padding:20px; border:1px solid var(--line); border-radius:10px; }
+.task-rule-note { margin:10px 0 0; color:var(--muted); font-size:13px; line-height:1.6; }
+.task-schedule-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }.task-schedule-grid > * { min-width:0; }.task-date-suggestions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 18px; }.task-date-suggestions > span { color:var(--muted); font-size:12px; }.task-date-suggestions button { min-height:34px; padding:0 12px; font-size:12px; }.task-date-suggestions button.selected { border-color:var(--navy-900); background:var(--navy-100); }.task-notes { margin-bottom:0; }.task-notes textarea { width:100%; resize:vertical; }.task-preview-notes { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--muted); font-size:13px; }
+.training-audience-field { margin:0 0 12px; padding:16px 0; border-block:1px solid var(--line); }
 .training-audience-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:16px; }
-.training-audience-heading h4 { margin:0 0 5px; font-size:15px; }
-.training-audience-heading p, .audience-selection p { margin:0; color:var(--muted); font-size:12px; line-height:1.8; }
+.training-audience-heading h4 { margin:0; font-size:15px; }
+.audience-selection p { margin:0; color:var(--muted); font-size:12px; line-height:1.8; }
 .training-group-manager { min-height:38px; padding:0 13px; font-size:12px; gap:7px; }
 .audience-kind-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
-.audience-kind-options label { display:flex; align-items:center; gap:12px; border:1px solid var(--line); border-radius:8px; padding:15px; cursor:pointer; }
+.audience-kind-options label { display:flex; align-items:center; gap:12px; border:1px solid var(--line); border-radius:8px; min-height:var(--control-height); padding:10px 12px; cursor:pointer; }
 .audience-kind-options label.selected { color:var(--navy-900); border-color:var(--navy-900); background:var(--navy-100); }
 .audience-kind-options input { margin:0; width:16px; height:16px; flex-shrink:0; }
 .audience-kind-options strong { display:block; font-size:14px; }
@@ -418,17 +492,18 @@ onBeforeUnmount(() => { disposed = true; contextRevision++; taskCandidatesRevisi
 .audience-selection .field-label { max-width:480px; margin-bottom:8px; }
 .audience-selection p + p { margin-top:6px; }
 .audience-selection p.training-audience-alert { color:var(--red-700); }
+.training-member-category { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.training-member-category h5 { margin: 0 0 12px; font-size: 15px; }
+.training-member-category p { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .training-basics > *, .training-date-range > * { min-width:0; }
-.training-batch-toggle { display:flex;align-items:center;gap:12px;margin:2px 0 22px;padding:16px;background:var(--paper);border:1px solid var(--line);border-radius:9px;cursor:pointer; }
-.training-batch-toggle input { width:20px;height:20px;flex-shrink:0; }
-.training-batch-toggle strong,.training-batch-toggle small { display:block; }.training-batch-toggle small { margin-top:5px;color:var(--muted);font-size:12px; }
+.training-plan-mode { margin-block: 16px; }
 .training-date-range { display:grid;grid-template-columns:1fr 24px 1fr;align-items:center;gap:12px; }.date-divider{text-align:center;}
 .training-step-title { margin:2px 0 10px;font-size:15px; }.training-hint { color:var(--muted);font-size:12px;line-height:1.8;margin:10px 0 16px; }
-.training-day-plans { display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px;margin:16px 0 22px; }
+.training-day-plans { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px, 100%),1fr));gap:14px;margin:16px 0 22px; }
 .training-day-plan { min-width:0;padding:18px;background:var(--paper);border:1px solid var(--line);border-radius:10px; }.training-day-plan h4 { margin:0 0 16px; }
 .training-kind-options { display:flex;flex-wrap:wrap;gap:8px; }.training-kind-options label { display:flex;align-items:center;gap:6px;min-height:42px;padding:6px 9px;border:1px solid var(--line);border-radius:7px;font-size:13px;cursor:pointer; }
 .training-kind-options label.selected { border-color:var(--navy-900);color:var(--navy-900);background:var(--navy-100);font-weight:600; }
-.training-kind-options input { margin:0; }.training-kind-options label.unavailable { color:var(--muted);background:rgba(128,128,128,.07);cursor:not-allowed; }.training-disabled-mark { color:#b42332;font-weight:700; }
+.training-kind-options input { margin:0; }.training-kind-options label.unavailable { color:var(--muted);background:rgba(128,128,128,.07);cursor:not-allowed; }.training-disabled-mark { color:var(--red-700);font-weight:500;font-size:12px; }
 .training-kind-options .unavailable input { position:absolute;opacity:0;pointer-events:none; }
 .special-training-time { display:flex;gap:8px;align-items:flex-end; }.special-training-time > .training-time-range { flex:1;min-width:0; }.special-training-time > button { margin-bottom:8px; }
 .training-time-range { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0; }
@@ -445,9 +520,14 @@ onBeforeUnmount(() => { disposed = true; contextRevision++; taskCandidatesRevisi
 .training-reveal-enter-active,.training-reveal-leave-active { transition:opacity .2s,transform .2s; }.training-reveal-enter-from,.training-reveal-leave-to { opacity:0;transform:translateY(-8px); }
 @media(prefers-reduced-motion:reduce) { .training-reveal-enter-active,.training-reveal-leave-active { transition:none; } }
 @media(max-width:680px) {
-  .task-publish-section { padding:14px; }.task-kind-options,.task-schedule-grid { grid-template-columns:minmax(0,1fr); gap:10px; }.task-kind-options label { padding:14px; }.task-section-heading { flex-wrap:wrap; }.task-section-heading > button { margin-left:42px; min-height:40px; }.task-date-suggestions button { min-height:40px; }.task-notes textarea { font-size:16px; min-width:0; }
-  .training-audience-field { padding:14px; }.training-audience-heading { align-items:flex-start; flex-direction:column; gap:10px; }
-  .audience-kind-options { grid-template-columns:minmax(0,1fr); gap:8px; }.audience-kind-options label { min-height:58px; padding:10px 12px; }
+  .task-publish-section { padding-block:16px; }.task-kind-options,.task-schedule-grid { grid-template-columns:minmax(0,1fr); gap:10px; }.task-kind-options label { padding:14px; }.task-section-heading { flex-wrap:wrap; }.task-section-heading > button { min-height:44px; }.task-date-suggestions button { min-height:40px; }.task-notes textarea { font-size:16px; min-width:0; }
+  .training-audience-field { padding:14px 0; }.training-audience-heading { gap:8px; margin-bottom: 12px; }
+  .audience-kind-options { gap: 6px; }
+  .audience-kind-options label { position: relative; justify-content: center; min-height: 44px; padding: 8px 3px; font-size:13px; }
+  .audience-kind-options input { position: absolute; opacity: 0; width:100%; height:100%; cursor:pointer; }
+  .audience-kind-options label:focus-within { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+  .audience-kind-options label.selected { font-weight: 600; }
+  .audience-kind-options strong { font-size: 13px; font-weight: inherit; }
   .training-group-manager { min-height:44px; font-size:13px; }
   .training-publish-form { padding:18px 14px; }
   .training-basics { grid-template-columns:minmax(0,1fr);gap:0; }.training-day-plans { grid-template-columns:minmax(0,1fr); }.training-day-plan { padding:14px; }
@@ -455,7 +535,7 @@ onBeforeUnmount(() => { disposed = true; contextRevision++; taskCandidatesRevisi
   .training-publish-form .field-label :deep(input),.training-publish-form .field-label select { min-width:0;width:100%;min-height:44px;font-size:16px; }
   .modal-actions { flex-wrap:wrap;gap:8px; }.modal-actions button { min-height:44px;padding:0 12px;font-size:13px; }
 }
-@media(max-width:380px) {
+@media(max-width:440px) {
   .training-date-range { grid-template-columns:minmax(0,1fr);gap:0; }
   .date-divider { display:none; }
 }

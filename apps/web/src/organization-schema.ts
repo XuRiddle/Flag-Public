@@ -7,11 +7,13 @@ export interface OrganizationDepartment {
   id: string; parentId: string | null; code: string; name: string; description: string;
   sortOrder: number; isActive: boolean; isBuiltin: boolean; legacyDutyGroup: string | null;
   activeMemberCount: number; activePositionCount: number; childCount: number;
+  openMembershipCount?: number;
 }
 export interface OrganizationPosition {
   code: string; departmentId: string; name: string; description: string;
   sortOrder: number; isActive: boolean; isBuiltin: boolean; grants: OrganizationGrant[];
   activeMemberCount: number;
+  openAppointmentCount?: number;
 }
 export interface OrganizationCapabilityOption {
   code: string; name: string; description: string; group?: string;

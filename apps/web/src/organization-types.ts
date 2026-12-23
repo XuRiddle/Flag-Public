@@ -33,6 +33,7 @@ export interface OrganizationMember {
   squadronCode: string | null;
   squadronName: string | null;
   positionCodes: PositionCode[];
+  currentPositionCodes?: string[];
 }
 export interface OrganizationData {
   semester: { id: string; name: string; status: string } | null;
@@ -49,7 +50,7 @@ export function organizationSummary(data: OrganizationData | null) {
   const members = data?.members ?? [];
   return {
     activeSquadronCount: data?.squadrons.filter((item) => item.status === 'ACTIVE').length ?? 0,
-    memberCount: members.length, appointedCount: members.filter((item) => item.positionCodes.length).length,
+    memberCount: members.length, appointedCount: members.filter((item) => (item.currentPositionCodes ?? item.positionCodes).length).length,
     unassignedSquadronCount: members.filter((item) => !item.squadronId).length,
     unassignedGroupCount: members.filter((item) => !item.primaryDepartmentId && !item.dutyGroup).length,
   };

@@ -75,7 +75,7 @@ onBeforeUnmount(() => { generation++; previewRequest++; });
 <template>
   <div v-if="open" class="modal-backdrop asset-policy-backdrop" @click.self="close" @keydown.esc.prevent="close">
     <section class="modal-card wide borrow-policy-modal" role="dialog" aria-modal="true" aria-label="批量设置借用状态">
-      <div class="modal-heading"><div><p class="eyebrow">物资借用</p><h3>批量暂停／恢复借用</h3><p class="modal-subtitle">选择多个类别或规格，预览影响后统一保存。</p></div><button type="button" aria-label="关闭批量借用设置" :disabled="saving" @click="close">×</button></div>
+      <div class="modal-heading"><div><h3>批量暂停／恢复借用</h3><p class="modal-subtitle">选择多个类别或规格，预览影响后统一保存。</p></div><button type="button" aria-label="关闭批量借用设置" :disabled="saving" @click="close">×</button></div>
       <div v-if="error" class="alert error" role="alert">{{ error }}<button v-if="!loaded && !loading" type="button" @click="load">重新加载</button></div>
       <div v-if="loading" class="loading-panel compact">正在读取借用规则…</div>
       <template v-else-if="loaded">

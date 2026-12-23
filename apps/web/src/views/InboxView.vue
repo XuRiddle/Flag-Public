@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import ChineseDateInput from '../components/ChineseDateInput.vue';
 import { formatChineseDateTime } from '../date-display';
 import { displayAccountText } from '../account-display';
@@ -184,42 +185,37 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="page-heading-row inbox-heading">
-    <div>
-      <p class="eyebrow">统一消息</p>
-      <h2>消息与待办中心</h2>
-      <p>请假、借用、分队和仓库事项统一汇总；业务状态变化会自动同步。</p>
-    </div>
+  <PageHeading eyebrow="个人事务" title="消息待办">
     <div class="inbox-heading-actions">
       <button class="secondary-button" type="button" @click="openHistory">办理历史</button>
       <button class="secondary-button mark-all-read-button" :class="{ processing: markAllPending }" type="button" :disabled="busy || (counts.unread === 0 && !markAllPending)" @click="toggleMarkAllRead">{{ markAllPending ? `撤销（${markAllSeconds()}秒）` : '全部标为已读' }}</button>
     </div>
-  </section>
+  </PageHeading>
 
   <div v-if="error" class="alert error">{{ error }}<button type="button" @click="error = ''">×</button></div>
 
   <section class="inbox-summary-grid snowman-row">
-    <article class="inbox-summary-card urgent snowman-perch"><ModuleSnowman :variant="snowmen.urgent" /><span>紧急事项</span><strong>{{ counts.urgent }}</strong><small>逾期提醒</small></article>
-    <article class="inbox-summary-card action snowman-perch"><ModuleSnowman :variant="snowmen.action" /><span>待办事项</span><strong>{{ counts.action }}</strong><small>需要你操作</small></article>
-    <article class="inbox-summary-card"><span>未读消息</span><strong>{{ counts.unread }}</strong><small>尚未阅读</small></article>
-    <article class="inbox-summary-card"><span>事项总数</span><strong>{{ counts.total }}</strong><small>当前可见事项</small></article>
+    <article class="inbox-summary-card urgent snowman-perch"><ModuleSnowman :variant="snowmen.urgent" /><span>紧急事项</span><strong>{{ counts.urgent }}</strong></article>
+    <article class="inbox-summary-card action snowman-perch"><ModuleSnowman :variant="snowmen.action" /><span>待办事项</span><strong>{{ counts.action }}</strong></article>
+    <article class="inbox-summary-card"><span>未读消息</span><strong>{{ counts.unread }}</strong></article>
+    <article class="inbox-summary-card"><span>事项总数</span><strong>{{ counts.total }}</strong></article>
   </section>
 
   <section class="panel inbox-panel">
     <form class="inbox-toolbar" @submit.prevent="load()">
-      <div class="inbox-filter-tabs">
-        <button v-for="tab in filterTabs" :key="tab.value" type="button" :class="{ active: filters.filter === tab.value }" @click="filters.filter = tab.value; load()">{{ tab.label }}</button>
+      <div class="inbox-filter-tabs" role="group" aria-label="消息状态">
+        <button v-for="tab in filterTabs" :key="tab.value" type="button" :class="{ active: filters.filter === tab.value }" :aria-pressed="filters.filter === tab.value" @click="filters.filter = tab.value; load()">{{ tab.label }}</button>
       </div>
-      <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="filters.search" placeholder="搜索人员、事项或说明" /></label>
-      <select v-model="filters.type" @change="load()">
+      <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="filters.search" aria-label="搜索消息" placeholder="搜索人员、事项或说明" /></label>
+      <select v-model="filters.type" aria-label="业务类别" @change="load()">
         <option value="">全部业务</option>
         <option v-for="(label, value) in typeLabels" :key="value" :value="value">{{ label }}</option>
       </select>
-      <button class="primary-button compact" type="submit">筛选</button>
+      <button class="primary-button" type="submit">筛选</button>
     </form>
 
     <div v-if="loading" class="loading-panel compact">正在汇总当前业务事项…</div>
-    <EmptyState v-else-if="!items.length" title="当前没有匹配的消息" description="新的审批、归还或分队事项会自动出现在这里。" />
+    <EmptyState v-else-if="!items.length" title="暂无匹配的消息" />
     <div v-else class="inbox-list">
       <article v-for="item in items" :key="item.key" class="inbox-row" :class="[`priority-${item.priority.toLowerCase()}`, { unread: !item.isRead }]">
         <button class="inbox-read-dot" type="button" :title="item.isRead ? '已读' : '标记为已读'" :disabled="item.isRead || busy" @click="markRead(item)"><span></span></button>
@@ -237,7 +233,7 @@ onBeforeUnmount(() => {
   <div v-if="showHistory" class="modal-backdrop" @click.self="showHistory = false">
     <section class="modal-card wide inbox-history-modal">
       <div class="modal-heading">
-        <div><p class="eyebrow">办理历史</p><h3>已经归档的办理信息</h3><p class="modal-subtitle">每周一自动归档上一周及更早已经办结的事项；未办结任务不会进入这里。</p></div>
+        <div><h3>办理历史</h3><p class="modal-subtitle">每周一自动归档上一周及更早已经办结的事项；未办结任务不会进入这里。</p></div>
         <button type="button" @click="showHistory = false">×</button>
       </div>
       <form class="inbox-history-filter" @submit.prevent="loadHistory">

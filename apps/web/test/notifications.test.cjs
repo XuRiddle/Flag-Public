@@ -14,6 +14,10 @@ function loadTs(filename, cache = new Map()) {
   return exports;
 }
 const output = loadTs(path.resolve(__dirname, '../src/notifications.ts'));
+test('定时发送按北京时间转换，并拒绝无效的日历值', () => {
+  assert.equal(output.shanghaiMailSchedule('2026-12-13T07:30'), '2026-12-12T23:30:00.000Z');
+  for (const value of ['', '2026-02-30T07:30', '2026-12-13T24:00', '2026-12-13T07:30Z']) assert.equal(output.shanghaiMailSchedule(value), null);
+});
 test('通知发送编号在 HTTP 环境也可使用，符合随机 UUID v4 格式且不重复', () => {
   const ids = Array.from({ length: 100 }, () => output.notificationRequestId());
   for (const id of ids) assert.match(id, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
@@ -83,13 +87,13 @@ function page(respond, query = {}) {
   const route = vue.reactive({ query, fullPath: '/notifications' });
   const script = readFileSync(path.resolve(__dirname, '../src/views/NotificationsView.vue'), 'utf8')
     .match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*;\r?$/gm, '');
-  const code = ts.transpileModule(`${script}\n globalThis.state={form,preview,items,detail,context,error,notice,busy,composer,historyOpen,openHistory,closeHistory,historyKeydown,reminders,route,buildPreview,send,sendPending,sendProgress,sendSeconds,loadList,openDetail,startComposer,availableReminders,reminderGroups,selectedReminder,deliveryRecipients,skippedRecipients,previewEmail,previewPanel,editorCopy,applyTemplate,addImages,imageError,selectedImages,submitSend};`, {
+  const code = ts.transpileModule(`${script}\n globalThis.state={form,preview,items,detail,context,error,notice,busy,composer,historyOpen,openHistory,closeHistory,historyKeydown,reminders,route,buildPreview,send,sendPending,sendProgress,sendSeconds,loadList,openDetail,startComposer,availableReminders,reminderGroups,selectedReminder,deliveryRecipients,skippedRecipients,previewEmail,previewPanel,editorCopy,applyTemplate,addImages,imageError,selectedImages,submitSend,cancelScheduled};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   const sandbox = vm.createContext({ ...output, computed: vue.computed, nextTick: vue.nextTick, reactive: vue.reactive, ref: vue.ref, watch: vue.watch,
     onMounted: (fn) => { hooks.mounted = fn; }, onBeforeUnmount: (fn) => { hooks.unmount = fn; },
     useRoute: () => route, useRouter: () => ({ replace: async (location) => { navigations.push(location); } }), Error, ApiError, Date, Set, crypto, FormData, URL,
-    window: { dispatchEvent() {}, addEventListener: (event, fn) => { hooks[event] = fn; }, removeEventListener: (event) => { delete hooks[event]; } }, CustomEvent: class {},
+    window: { confirm: () => true, dispatchEvent() {}, addEventListener: (event, fn) => { hooks[event] = fn; }, removeEventListener: (event) => { delete hooks[event]; } }, CustomEvent: class {},
     setTimeout, clearTimeout, setInterval: (fn, ms) => { if (ms === 30000) { hooks.timerCreated = true; hooks.poll = fn; return undefined; } return setInterval(fn, ms); }, clearInterval,
     api: async (endpoint, options) => {
       const body = options?.body;
@@ -266,6 +270,51 @@ test('点击整个倒计时按钮撤销，保留预览，再次确认重新完�
   assert.equal(state.sendPending.value, false); assert.equal(state.sendProgress.value, 0); assert.ok(state.preview.value); assert.match(state.notice.value, /已撤销/);
   t.mock.timers.tick(200); state.send(); t.mock.timers.tick(2999); assert.equal(sentRequests(state).length, 0);
   state.send(); t.mock.timers.tick(6000); assert.equal(sentRequests(state).length, 0);
+});
+
+test('定时预约将确认的北京时间传给服务器，改时间会作废旧预览和倒计时', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-12-12T12:00:00+08:00') });
+  const state = page((endpoint, options) => endpoint === '/notifications/preview'
+    ? { ...previewResponse, scheduledAt: JSON.parse(options.body).scheduledAt }
+    : { id: 'scheduled', message: '定时邮件已预约' });
+  await readyPreview(state);
+  state.form.sendMode = 'SCHEDULED';
+  await state.buildPreview();
+  assert.match(state.error.value, /计划发送时间/);
+  state.form.scheduledLocal = '2026-12-13T07:30';
+  await state.buildPreview();
+  assert.equal(state.preview.value.scheduledAt, '2026-12-12T23:30:00.000Z');
+  state.send();
+  t.mock.timers.tick(2999);
+  state.form.scheduledLocal = '2026-12-13T08:30';
+  assert.equal(state.preview.value, null);
+  t.mock.timers.tick(3000);
+  assert.equal(sentRequests(state).length, 0);
+  await state.buildPreview();
+  state.send();
+  t.mock.timers.tick(3000);
+  await flushSend();
+  assert.equal(sentRequests(state).length, 1);
+  assert.equal(sentRequests(state)[0].body.scheduledAt, '2026-12-13T00:30:00.000Z');
+  assert.match(state.notice.value, /已预约/);
+});
+
+test('从发送记录取消预约后刷新详情及列表', async () => {
+  let cancelledAt = null;
+  const state = page((endpoint) => {
+    if (endpoint === '/notifications/scheduled/cancel') {
+      cancelledAt = '2026-12-12T13:00:00+08:00';
+      return { message: '定时邮件预约已取消' };
+    }
+    if (endpoint === '/notifications/scheduled') return { id: 'scheduled', canCancel: !cancelledAt, cancelledAt, recipients: [] };
+    return { items: [{ id: 'scheduled', cancelledAt }], hasMore: false };
+  }, { id: 'scheduled' });
+  state.historyOpen.value = true;
+  await state.openDetail('scheduled');
+  await state.cancelScheduled();
+  assert.ok(state.calls.some(({ endpoint }) => endpoint === '/notifications/scheduled/cancel'));
+  assert.equal(state.detail.value.canCancel, false);
+  assert.equal(state.items.value[0].cancelledAt, cancelledAt);
 });
 
 for (const field of ['title', 'body', 'recipientIds', 'reminder']) test(`修改 ${field} 立即撤销倒计时并使旧预览失效`, async (t) => {

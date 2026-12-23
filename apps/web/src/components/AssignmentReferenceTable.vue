@@ -67,24 +67,21 @@ watch([() => props.sessions, month], () => setPage(0));
   <EmptyState v-if="!summaryView && !sessions.length" :title="trainingView ? '暂无逐场训练记录' : '暂无逐场任务记录'"
     :description="trainingView ? '已登记考勤的训练会在这里显示。可以调整训练类别或切换学期。' : '有保存名单或已登记考勤的任务会在这里显示。可以调整任务类型或切换学期。'" />
   <template v-else>
-    <div v-if="!summaryView" class="matrix-tools">
-      <p class="matrix-instructions">横向滚动查看场次，最新场次在左。<span><b>—</b> 无记录</span></p>
-      <div class="matrix-navigation">
-        <label class="matrix-month"><span>月份</span>
-          <select v-model="month">
-            <option value="">全部月份</option>
-            <option v-for="value in months" :key="value" :value="value">{{ monthLabel(value) }}</option>
-          </select>
-        </label>
-        <div class="matrix-pages" role="group" aria-label="按时间翻看场次">
-          <button v-if="pageCount > 1" type="button" class="secondary-button" aria-label="查看更新场次" title="查看更新场次"
-            :disabled="page === 0" @click="setPage(page - 1)"><IconChevronLeft :size="18" aria-hidden="true" /></button>
-          <span class="matrix-page-count" role="status">
-            <template v-if="pageCount > 1">{{ pageStart + 1 }}–{{ pageEnd }} / </template>{{ filteredSessions.length }} 场
-          </span>
-          <button v-if="pageCount > 1" type="button" class="secondary-button" aria-label="查看更早场次" title="查看更早场次"
-            :disabled="page === pageCount - 1" @click="setPage(page + 1)"><IconChevronRight :size="18" aria-hidden="true" /></button>
-        </div>
+    <div v-if="!summaryView" class="matrix-navigation">
+      <label class="matrix-month"><span>月份</span>
+        <select v-model="month">
+          <option value="">全部月份</option>
+          <option v-for="value in months" :key="value" :value="value">{{ monthLabel(value) }}</option>
+        </select>
+      </label>
+      <div class="matrix-pages" role="group" aria-label="按时间翻看场次">
+        <button v-if="pageCount > 1" type="button" class="secondary-button" aria-label="查看更新场次" title="查看更新场次"
+          :disabled="page === 0" @click="setPage(page - 1)"><IconChevronLeft :size="18" aria-hidden="true" /></button>
+        <span class="matrix-page-count" role="status">
+          <template v-if="pageCount > 1">{{ pageStart + 1 }}–{{ pageEnd }} / </template>{{ filteredSessions.length }} 场
+        </span>
+        <button v-if="pageCount > 1" type="button" class="secondary-button" aria-label="查看更早场次" title="查看更早场次"
+          :disabled="page === pageCount - 1" @click="setPage(page + 1)"><IconChevronRight :size="18" aria-hidden="true" /></button>
       </div>
     </div>
 
@@ -168,51 +165,41 @@ watch([() => props.sessions, month], () => setPage(0));
 </template>
 
 <style scoped>
-.matrix-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  padding: 11px 0;
-}
-.matrix-instructions { display: flex; flex-wrap: wrap; gap: 5px 14px; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
-.matrix-instructions b { color: var(--ink); font-weight: 600; }
 .matrix-navigation, .matrix-month, .matrix-pages { display: flex; align-items: center; gap: 8px; }
-.matrix-navigation { flex-wrap: wrap; gap: 8px 14px; }
-.matrix-month { color: var(--muted); font-size: 12px; }
+.matrix-navigation { flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; margin-bottom: 12px; }
+.matrix-month { color: var(--muted); font-size: 13px; }
 .matrix-month select {
   max-width: 100%;
-  min-height: 36px;
-  padding: 5px 8px;
+  min-height: var(--control-compact-height);
+  padding: 5px 10px;
   border: 1px solid var(--control-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   color: var(--ink);
   background: var(--surface);
   font: inherit;
 }
 .matrix-month select:focus-visible, .matrix-viewport:focus-visible { outline: 2px solid var(--focus-ring, var(--action-accent)); outline-offset: 2px; }
-.matrix-pages button { width: 36px; min-height: 36px; padding: 0; }
-.matrix-page-count { min-width: 54px; color: var(--muted); font-size: 12px; text-align: center; white-space: nowrap; }
+.matrix-pages button.secondary-button { width: var(--control-compact-height); min-height: var(--control-compact-height); padding: 0; }
+.matrix-page-count { min-width: 54px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; }
 
 .matrix-viewport {
   max-width: 100%;
   max-height: clamp(190px, 59vh, 660px);
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--control-radius);
 }
 .assignment-table {
   --member-width: 172px;
   --count-width: 114px;
-  --session-width: 130px;
+  --session-width: 136px;
   width: max-content;
   min-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
   color: var(--ink);
   background: var(--surface);
-  font-size: 13px;
+  font-size: var(--control-font-size);
   font-variant-numeric: tabular-nums;
 }
 .assignment-table :is(th, td) { border-bottom: 1px solid var(--line); border-inline-end: 1px solid var(--line); padding: 9px 12px; }
@@ -223,7 +210,7 @@ watch([() => props.sessions, month], () => setPage(0));
   z-index: 2;
   inset-block-start: 0;
   background: var(--surface-raised, var(--action-tint));
-  font-size: 12px;
+  font-size: var(--text-action);
   font-weight: 600;
   text-align: start;
 }
@@ -243,12 +230,12 @@ watch([() => props.sessions, month], () => setPage(0));
 }
 .assignment-table thead .matrix-person { z-index: 3; }
 .matrix-person strong { display: block; overflow-wrap: anywhere; font-size: 14px; }
-.assignment-table small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.4; }
+.assignment-table small { display: block; margin-top: 4px; color: var(--muted); font-size: var(--text-caption); font-weight: 400; line-height: 1.5; }
 .matrix-person small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .matrix-person .matrix-mini-count { display: none; }
 .assignment-table .matrix-count { min-width: var(--count-width); text-align: center; white-space: nowrap; }
 .matrix-session { width: var(--session-width); min-width: var(--session-width); max-width: var(--session-width); }
-.matrix-session-date { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; color: var(--muted); font-size: 11px; }
+.matrix-session-date { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; color: var(--accent-text); font-size: var(--text-caption); }
 .matrix-session-date span { color: var(--info-copy, #275f89); }
 .matrix-session strong { display: -webkit-box; margin-top: 4px; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.4; }
 .matrix-summary-heading { min-width: 150px; }
@@ -264,16 +251,19 @@ watch([() => props.sessions, month], () => setPage(0));
 .matrix-blank { color: var(--muted); }
 
 @media (max-width: 600px) {
-  .matrix-tools { align-items: start; }
   .matrix-navigation { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; width: 100%; }
   .matrix-month { min-width: 0; }
   .matrix-month > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .matrix-month select, .matrix-pages button { min-height: 44px; }
-  .matrix-pages button { width: 44px; }
-  .assignment-table { --member-width: 104px; --session-width: 94px; }
+  .matrix-month select, .matrix-pages button.secondary-button { min-height: 44px; }
+  .matrix-pages button.secondary-button { width: 44px; }
+  .assignment-table { --member-width: 108px; --session-width: 102px; }
   .assignment-table :is(th, td) { padding-inline: 8px; }
   .assignment-table .matrix-count { display: none; }
   .matrix-person .matrix-mini-count { display: block; color: var(--ink); }
   .matrix-month select { width: 100%; font-size: 16px; }
+}
+@media (max-width: 380px) {
+  .matrix-navigation { grid-template-columns: minmax(0, 1fr); }
+  .matrix-pages { justify-content: space-between; }
 }
 </style>

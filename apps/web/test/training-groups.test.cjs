@@ -101,6 +101,121 @@ test('选择筛选结果保留其他已选人员，不重复添加，不新增�
   props.disabled = true; state.selectVisible(true); assert.equal(props.modelValue.length, 0);
 });
 
+test('调整任务人员只对可管理整场的开放大小任务显示，编辑期间暂停后台刷新', () => {
+  const state = setup('views/AttendanceView.vue', 'selected,canAdjustRoster,showRoster,loading,canRefreshSessions', {
+    useRoute: () => ({ meta: { attendanceType: 'TASK' }, query: {} }),
+  });
+  const task = { sessionType:'TASK', taskSize:'SMALL', status:'OPEN', semesterStatus:'ACTIVE', recordedCount:1, canManageEntireAudience:true };
+  state.selected.value = task;
+  assert.equal(state.canAdjustRoster.value,true);
+  state.loading.value = false;
+  assert.equal(state.canRefreshSessions(),true);
+  state.showRoster.value = true;
+  assert.equal(state.canRefreshSessions(),false);
+  for (const override of [{taskSize:null},{sessionType:'TRAINING'},{canManageEntireAudience:false},
+    {status:'CLOSED'},{status:'CANCELLED'},{finalizedAt:'2026-12-20'},{semesterStatus:'CLOSED'}]) {
+    state.selected.value = {...task,...override};
+    assert.equal(state.canAdjustRoster.value,false);
+  }
+});
+
+test('训练考勤只允许整场管理人员调整仍开放的本场名单，不限全队、中队或备赛小组', () => {
+  const state = setup('views/AttendanceView.vue','selected,canAdjustRoster,staleDraft,sealPending', {
+    useRoute: () => ({ meta:{attendanceType:'TRAINING'},query:{} }),
+  });
+  const training = { sessionType:'TRAINING', status:'OPEN', semesterStatus:'ACTIVE', recordedCount:1, leaveCount:1, canManageEntireAudience:true };
+  for (const scope of [{},{targetSquadronId:'sq'},{targetGroupId:'group',trainingPeriod:'SPECIAL'},{status:'PLANNED',semesterStatus:'REVIEW'}]) {
+    state.selected.value = {...training,...scope};
+    assert.equal(state.canAdjustRoster.value,true);
+  }
+  for (const override of [{status:'CANCELLED'},{status:'CLOSED'},{finalizedAt:'2026-12-01'},{semesterStatus:'CLOSED'},
+    {canManageEntireAudience:false},{sessionType:'TASK',taskSize:'LARGE'}]) {
+    state.selected.value = {...training,...override};
+    assert.equal(state.canAdjustRoster.value,false);
+  }
+  state.selected.value=training;
+  state.staleDraft.value=true;
+  assert.equal(state.canAdjustRoster.value,false);
+  state.staleDraft.value=false;
+  state.sealPending.value=true;
+  assert.equal(state.canAdjustRoster.value,false);
+});
+
+test('旧训练名单提交原始版本，先预览后确认，每次只传入所选场次', async () => {
+  const calls=[],events=[];
+  const state=setup('components/SessionRosterDialog.vue','load,changeSelection,submit,preview,selected', {
+    defineProps:()=>({sessionId:'training-1',sessionType:'TRAINING'}),
+    defineEmits:()=> (...args)=>events.push(args),
+    api:async (path,options)=>{
+      calls.push([path,options?.method??'GET',options && JSON.parse(options.body)]);
+      if(!options)return {name:'旧训练',revision:5,rosterRevision:'opened',participantIds:['one','two'],members};
+      return options.method==='POST'?{impactRevision:'checked'}:{message:'训练名单已更新'};
+    },
+  });
+  await state.load();
+  assert.deepEqual([...state.selected.value],['one','two']);
+  state.changeSelection(['two']);
+  await state.submit();
+  assert.equal(events.length,0);
+  await state.submit();
+  const body={expectedRevision:5,expectedRosterRevision:'opened',participantIds:['two']};
+  const path='/attendance/sessions/training-1/training-roster';
+  assert.deepEqual(calls,[[path,'GET',undefined],[path+'-preview','POST',body],[path,'PATCH',{...body,impactRevision:'checked'}]]);
+  assert.deepEqual(events,[['saved','训练名单已更新']]);
+});
+
+test('调整任务人员要求变动预览，改选或保存失败使旧预览失效，成功只提交最新名单', async () => {
+  const calls = [], events = [];
+  let failSave = true;
+  const state = setup('components/SessionRosterDialog.vue','load,changeSelection,preview,selected,submit,addedCount,removedCount,error', {
+    defineProps: () => ({sessionId:'demo-task',sessionType:'TASK'}),
+    defineEmits: () => (...args) => events.push(args),
+    api: async (endpoint,options) => {
+      if (!options) return { name:'任务', revision:4, participantIds:['one'], members };
+      calls.push([endpoint,options.method,JSON.parse(options.body)]);
+      if (options.method==='POST') return {impactRevision:'preview-'+calls.length};
+      if (failSave) throw new Error('请重新预览');
+      return { message:'保存成功' };
+    },
+  });
+  await state.load();
+  await state.submit();
+  state.changeSelection([]);
+  await state.submit();
+  assert.equal(calls.length,0);
+  state.changeSelection(['one','two']);
+  await state.submit();
+  assert.equal(state.preview.value.impactRevision,'preview-1');
+  state.changeSelection(['two']);
+  assert.equal(state.preview.value,null);
+  assert.equal(state.addedCount.value,1);
+  assert.equal(state.removedCount.value,1);
+  await state.submit();
+  assert.deepEqual(calls.at(-1),['/attendance/sessions/demo-task/task-roster-preview','POST',{expectedRevision:4,participantIds:['two']}]);
+  await state.submit();
+  assert.equal(state.preview.value,null);
+  assert.equal(state.error.value,'请重新预览');
+  assert.equal(events.length,0);
+  failSave=false;
+  await state.submit();
+  await state.submit();
+  assert.deepEqual(calls.at(-1),['/attendance/sessions/demo-task/task-roster','PATCH',{expectedRevision:4,participantIds:['two'],impactRevision:'preview-4'}]);
+  assert.deepEqual(events,[['saved','保存成功']]);
+});
+
+test('只看已选及批量移除都保留有记录的锁定队员', () => {
+  const emitted=[];
+  const state=setup('components/TrainingMemberPicker.vue','selectVisible,toggle,visible',{
+    defineProps:()=>({members:[{...members[0],selectionDisabled:true},members[1],members[2]],modelValue:['one','two'],selectedOnly:true}),
+    defineEmits:()=> (_event,ids)=>emitted.push([...ids]),
+  });
+  assert.deepEqual(state.visible.value.map(m=>m.id).sort(),['one','two']);
+  state.toggle('one',false);
+  assert.equal(emitted.length,0);
+  state.selectVisible(false);
+  assert.deepEqual(emitted,[['one']]);
+});
+
 test('改变单场参训名单清除旧预览，名单变化可独立于小组发布对象保存', () => {
   const state = setup('views/AttendanceView.vue', 'selected,members,editForm,editParticipantIds,audiencePreview,audienceChanged,editMembers,audienceBody');
   state.selected.value = { sessionType: 'TRAINING', targetGroupId: 'group-a', targetSquadronId: null, participantIds: ['one','two'] };
@@ -135,14 +250,14 @@ test('历史开放训练可使用小组最新名单，清除旧预览后预览�
 });
 
 test('全队筛选排除备赛场次，小组筛选同时应用于普通列表与封账历史', () => {
-  const state = setup('views/AttendanceView.vue', 'sessions,historySessions,filters,filteredSessions,filteredHistorySessions,clearFilters');
+  const state = setup('views/AttendanceView.vue', 'sessions,historySessions,filters,filteredSessions,filteredArchiveSessions,clearFilters');
   const row = (id, groupId) => ({ id, sessionDate: '2026-10-15', scheduledAt: null, targetSquadronId: null, targetGroupId: groupId, trainingPeriod: 'SPECIAL' });
   state.sessions.value = [row('all', null), row('group', 'group-a')]; state.historySessions.value = [row('history', 'group-a')];
   state.filters.squadronId = '__all_team__';
   assert.deepEqual(Array.from(state.filteredSessions.value, (item) => item.id), ['all']);
   state.clearFilters(); state.filters.groupId = 'group-a';
   assert.deepEqual(Array.from(state.filteredSessions.value, (item) => item.id), ['group']);
-  assert.deepEqual(Array.from(state.filteredHistorySessions.value, (item) => item.id), ['history']);
+  assert.deepEqual(Array.from(state.filteredArchiveSessions.value, (item) => item.id), ['history']);
   state.clearFilters(); assert.equal(state.filters.groupId, '');
 });
 
@@ -480,7 +595,10 @@ test('任务先预览再发布，名单变化清除预览，发布携带名单�
 test('考勤页小组入口直达统一页面，原浮窗组件与挂载代码保留但不渲染', () => {
   const source = readFileSync(path.join(__dirname, '../src/views/AttendanceView.vue'), 'utf8');
   const template = source.match(/<template>([\s\S]*?)<\/template>\s*<style/)[1].replace(/<!--[\s\S]*?-->/g, '');
-  assert.match(template, /<RouterLink[^>]*to="\/training-groups"[^>]*>备赛小组管理<\/RouterLink>/);
+  const groupLink = template.match(/<RouterLink\b[^>]*to="\/training-groups"[^>]*>([\s\S]*?)<\/RouterLink>/);
+  assert.ok(groupLink);
+  assert.match(groupLink[0], /class="[^"]*\bsecondary-button\b/);
+  assert.equal(groupLink[1].replace(/<[^>]+>/g, '').trim(), '备赛小组管理');
   assert.doesNotMatch(template, /<TrainingGroupsDialog/);
   assert.match(source, /<!--[\s\S]*?<TrainingGroupsDialog/);
   assert.ok(readFileSync(path.join(__dirname, '../src/components/TrainingGroupsDialog.vue'), 'utf8').includes('TrainingGroupsPanel'));

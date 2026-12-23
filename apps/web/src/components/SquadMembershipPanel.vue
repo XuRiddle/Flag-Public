@@ -410,7 +410,7 @@ onUnmounted(() => {
   <template v-else-if="context">
     <section v-if="context.canReadManaged || context.canConfigure" class="panel membership-workbench">
       <div class="panel-heading">
-        <div><p class="eyebrow">成员配置</p><h3>分队成员配置</h3><p>直接拉人立即入队，相关待处理申请自动结束；人员调整与退队、移出均保留记录。</p></div>
+        <div><h3>分队成员配置</h3><p>添加后立即入队，相关待处理申请自动结束。</p></div>
         <span class="status-pill pending">{{ context.managedSquads.reduce((sum, squad) => sum + squad.joinRequests.length + squad.exitRequests.length, 0) }} 项待办</span>
       </div>
 
@@ -475,7 +475,7 @@ onUnmounted(() => {
       </section>
 
       <section v-if="context.myInvitations.length && !context.myMembership" class="panel reserve-request-panel">
-        <div class="panel-heading"><div><p class="eyebrow">历史邀请</p><h3>之前收到的入队邀请</h3><p>之前发送的邀请仍可处理；新的队长配置直接生效，无需本人确认。</p></div></div>
+        <div class="panel-heading"><div><h3>之前收到的入队邀请</h3></div></div>
         <div v-for="invite in context.myInvitations" :key="invite.id" class="workflow-row" :class="{ 'pending-removal': timedActions[timedKey('invite-reject', invite.id)] }" :style="timedStyle(timedKey('invite-reject', invite.id))">
           <span class="avatar small">邀</span><div class="workflow-main"><strong>{{ invite.squadName }}</strong><small>{{ invite.traineeSquadronName }} · {{ invite.invitedByName }}邀请 · {{ formatDate(invite.createdAt) }}</small><p v-if="invite.note">{{ invite.note }}</p></div>
           <div class="workflow-actions"><button class="primary-button compact" type="button" @click="reviewJoin(invite.id, 'ACCEPT')">确认加入</button><button v-if="!timedActions[timedKey('invite-reject', invite.id)]" class="danger-button compact" type="button" @click="scheduleAction(timedKey('invite-reject', invite.id), () => reviewJoin(invite.id, 'REJECT'))">拒绝</button><button v-else class="secondary-button compact undo-button" type="button" @click="undoAction(timedKey('invite-reject', invite.id))">撤销拒绝（{{ timedActions[timedKey('invite-reject', invite.id)].remaining }}）</button></div>
@@ -483,7 +483,7 @@ onUnmounted(() => {
       </section>
 
       <section v-if="!context.myMembership" class="panel squad-directory-join">
-        <div class="panel-heading"><div><p class="eyebrow">加入分队</p><h3>申请加入分队</h3><p>可主动申请；队长直接配置后立即入队，所有待处理入队申请自动结束。同一学期只保留一个有效分队。</p></div><span v-if="pendingApplications.length" class="status-pill pending">{{ pendingApplications.length }} 项申请待处理</span></div>
+        <div class="panel-heading"><div><h3>申请加入分队</h3><p>每学期只能加入一个分队。</p></div><span v-if="pendingApplications.length" class="status-pill pending">{{ pendingApplications.length }} 项申请待处理</span></div>
         <EmptyState v-if="!context.availableSquads.length" title="暂时没有可申请的分队" description="管理员建立与你所在中队对应的分队后，会显示在这里。" />
         <div v-else class="join-squad-grid">
           <article v-for="squad in context.availableSquads" :key="squad.id"><span class="squad-cohort-mark">{{ squad.traineeSquadronCode }}</span><h4>{{ squad.name }}</h4><p>{{ squad.traineeSquadronName }}</p><small>分队长：{{ squad.captains.map((item) => item.displayName).join('、') || '待设置' }}</small><button class="primary-button compact" type="button" :disabled="squad.hasPendingApplication" @click="openApplication(squad)">{{ squad.hasPendingApplication ? '申请待处理' : '申请加入' }}</button></article>
@@ -491,7 +491,7 @@ onUnmounted(() => {
       </section>
 
       <section v-if="context.myApplications.length" class="panel application-history-panel">
-        <div class="panel-heading"><div><p class="eyebrow">我的申请</p><h3>我的入队申请</h3></div></div>
+        <div class="panel-heading"><div><h3>我的入队申请</h3></div></div>
         <div v-for="application in context.myApplications" :key="application.id" class="application-history-row"><div><strong>{{ application.squadName }}</strong><small>{{ application.traineeSquadronName }} · {{ formatDate(application.createdAt) }}</small></div><span class="status-pill" :class="statusClass(application.status)">{{ statusLabel(application.status) }}</span><button v-if="application.status === 'PENDING'" class="text-button" type="button" @click="cancelJoin(application.id)">撤回申请</button></div>
       </section>
     </template>
@@ -499,7 +499,7 @@ onUnmounted(() => {
 
   <div v-if="assignmentSquad" class="modal-backdrop" @click.self="closeAssignment">
     <section ref="assignmentDialog" class="modal-card wide invite-reserve-modal" role="dialog" aria-modal="true" aria-labelledby="squad-assignment-title" tabindex="-1" @keydown="assignmentKeydown">
-      <div class="modal-heading"><div><p class="eyebrow">直接配置队员</p><h3 id="squad-assignment-title">添加预备役到 {{ assignmentSquad.name }}</h3><p class="modal-subtitle">中队匹配的预备役可直接加入，无需邀请或确认；已有分队的队员将调整到本分队，相关待处理申请自动结束。</p></div><button type="button" :disabled="saving" aria-label="关闭成员配置" @click="closeAssignment">×</button></div>
+      <div class="modal-heading"><div><h3 id="squad-assignment-title">添加预备役到 {{ assignmentSquad.name }}</h3><p class="modal-subtitle">中队匹配的预备役可直接加入，无需邀请或确认；已有分队的队员将调整到本分队，相关待处理申请自动结束。</p></div><button type="button" :disabled="saving" aria-label="关闭成员配置" @click="closeAssignment">×</button></div>
       <p v-if="notice" class="alert success" role="status">{{ notice }}</p><p v-if="error" class="alert error" role="alert">{{ error }}</p>
       <form class="candidate-search-row" @submit.prevent="searchCandidates"><input v-model="assignmentSearch" aria-label="搜索预备役队员" placeholder="输入姓名或学号搜索" :disabled="saving" /><button class="secondary-button" type="submit" :disabled="saving">搜索</button></form>
       <label class="field-label"><span>配置说明（选填）</span><input v-model="assignmentNote" maxlength="300" placeholder="例如：本次分队人员安排" :disabled="saving" /></label>
@@ -512,10 +512,10 @@ onUnmounted(() => {
   </div>
 
   <div v-if="applicationSquad" class="modal-backdrop" @click.self="applicationSquad = null">
-    <form class="modal-card" @submit.prevent="submitApplication"><div class="modal-heading"><div><p class="eyebrow">入队申请</p><h3>申请加入 {{ applicationSquad.name }}</h3></div><button type="button" @click="applicationSquad = null">×</button></div><label class="field-label"><span>申请说明（选填）</span><textarea v-model="applicationNote" maxlength="300" placeholder="可以简要说明申请原因"></textarea></label><div class="form-note">分队长同意后立即入队；若你先加入其他分队，本申请会自动取消。</div><div class="modal-actions"><button class="secondary-button" type="button" @click="applicationSquad = null">取消</button><button class="primary-button" type="submit" :disabled="saving">提交申请</button></div></form>
+    <form class="modal-card" @submit.prevent="submitApplication"><div class="modal-heading"><div><h3>申请加入 {{ applicationSquad.name }}</h3></div><button type="button" @click="applicationSquad = null">×</button></div><label class="field-label"><span>申请说明（选填）</span><textarea v-model="applicationNote" maxlength="300" placeholder="可以简要说明申请原因"></textarea></label><div class="form-note">分队长同意后立即入队；若你先加入其他分队，本申请会自动取消。</div><div class="modal-actions"><button class="secondary-button" type="button" @click="applicationSquad = null">取消</button><button class="primary-button" type="submit" :disabled="saving">提交申请</button></div></form>
   </div>
 
   <div v-if="exitFormOpen" class="modal-backdrop" @click.self="exitFormOpen = false">
-    <form class="modal-card" @submit.prevent="submitExit"><div class="modal-heading"><div><p class="eyebrow">退队申请</p><h3>申请退出当前分队</h3></div><button type="button" @click="exitFormOpen = false">×</button></div><label class="field-label"><span>退队原因</span><textarea v-model="exitReason" minlength="2" maxlength="300" required placeholder="请填写退队原因"></textarea></label><div class="form-note">提交后由本分队任一分队长处理；审批通过前你的分队归属仍然有效。</div><div class="modal-actions"><button class="secondary-button" type="button" @click="exitFormOpen = false">取消</button><button class="primary-button" type="submit" :disabled="saving">提交退队申请</button></div></form>
+    <form class="modal-card" @submit.prevent="submitExit"><div class="modal-heading"><div><h3>申请退出当前分队</h3></div><button type="button" @click="exitFormOpen = false">×</button></div><label class="field-label"><span>退队原因</span><textarea v-model="exitReason" minlength="2" maxlength="300" required placeholder="请填写退队原因"></textarea></label><div class="form-note">提交后由本分队任一分队长处理；审批通过前你的分队归属仍然有效。</div><div class="modal-actions"><button class="secondary-button" type="button" @click="exitFormOpen = false">取消</button><button class="primary-button" type="submit" :disabled="saving">提交退队申请</button></div></form>
   </div>
 </template>

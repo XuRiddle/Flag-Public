@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import { formatChineseDate, formatChineseDateTime } from '../date-display';
 import { onMounted, reactive, ref } from 'vue';
 import { IconSearch } from '@tabler/icons-vue';
@@ -31,12 +32,14 @@ const actionLabels: Record<string, string> = {
   'leave.create': '提交请假', 'leave.review': '审批请假', 'leave.cancel': '撤销请假',
   'member.create': '新建队员', 'member.batch_import': '导入队员', 'member.update': '修改队员',
   'member.password_reset': '重置队员密码',
-  'attendance.batch_save': '保存考勤', 'attendance.session.auto_close': '自动保存并关闭训练场次',
-  'attendance.session.auto_finalize': '自动封账训练场次', 'attendance.session.create': '新建训练场次',
+  'attendance.batch_save': '保存考勤', 'attendance.session.auto_close': '自动保存并关闭考勤场次',
+  'attendance.session.auto_finalize': '自动封账考勤场次', 'attendance.session.create': '新建训练场次',
   'attendance.automation.update': '调整考勤自动处理时间',
   'attendance.sessions.batch_create': '批量创建训练场次',
   'training.group.create': '创建备赛小组', 'training.group.update': '调整备赛小组',
   'attendance.session.update': '修改训练场次', 'attendance.session.cancel': '取消考勤场次',
+  'attendance.task.roster.update': '调整任务人员',
+  'attendance.training.roster.update': '调整训练人员',
   'attendance.session.delete': '彻底抹除考勤场次',
   'score_event.create': '新增计分',
   'asset.loan.create': '登记借出', 'asset.loan.return': '登记归还',
@@ -63,13 +66,17 @@ const actionLabels: Record<string, string> = {
   'semester.create': '创建学期', 'semester.activate': '启用学期',
   'semester.review_start': '进入结算复核', 'semester.review_cancel': '退出结算复核',
   'semester.close': '完成学期封账',
+  'semester.recalculate': '生成学期重算版本',
+  'developer.monitor.update': '修改服务检查设置',
+  'scoring.policy.update': '修改志愿时长制度',
   'semester.transition.apply': '执行换届初始化',
   'approval_relations.batch_save': '批量设置审批关系',
   'report.leaves.export': '导出请假记录', 'report.semester.export': '导出学期综合工作簿',
+  'report.volunteer_hours.export': '导出志愿时长表',
   'business.snapshot.export': '导出业务数据快照',
 };
 const moduleLabels: Record<string, string> = {
-  notification: '通知与催办',
+  notification: '通知与催办', developer: '开发者', scoring: '计分制度',
   registration: '队员注册',
   auth: '账号安全', member: '队员账号', approval_relations: '旧版审批关系',
   organization: '队伍建设', leave: '请假', attendance: '考勤', training: '备赛小组', score_event: '计分',
@@ -136,15 +143,13 @@ onMounted(() => load());
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div><p class="eyebrow">操作审计</p><h2>操作日志</h2><p>按业务模块查询操作人、时间、对象和详情。</p></div>
-  </section>
+  <PageHeading eyebrow="系统审计" title="操作日志" />
   <div v-if="error" class="alert error">{{ error }}<button @click="error = ''">×</button></div>
   <section class="panel audit-panel">
     <form class="audit-toolbar" @submit.prevent="load(true)">
-      <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="filters.search" placeholder="搜索操作人、账号、对象或摘要" /></label>
-      <select v-model="filters.module"><option value="">全部模块</option><option v-for="(label, value) in moduleLabels" :key="value" :value="value">{{ label }}</option></select>
-      <select v-model="filters.action"><option value="">全部操作</option><option v-for="(label, value) in actionLabels" :key="value" :value="value">{{ label }}</option></select>
+      <label class="search-box"><span><IconSearch :size="17" :stroke-width="1.7" aria-hidden="true" /></span><input v-model="filters.search" aria-label="搜索操作日志" placeholder="搜索操作人、账号、对象或摘要" /></label>
+      <select v-model="filters.module" aria-label="业务模块"><option value="">全部模块</option><option v-for="(label, value) in moduleLabels" :key="value" :value="value">{{ label }}</option></select>
+      <select v-model="filters.action" aria-label="操作类型"><option value="">全部操作</option><option v-for="(label, value) in actionLabels" :key="value" :value="value">{{ label }}</option></select>
       <button class="primary-button" type="submit">筛选</button>
       <span class="muted">共 {{ total }} 条</span>
     </form>

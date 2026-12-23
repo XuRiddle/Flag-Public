@@ -144,7 +144,7 @@ watch(() => props.open, (open) => {
   <div v-if="open" class="modal-backdrop" @click.self="emit('close')">
     <form class="modal-card wide uniform-request-modal" @submit.prevent="submit">
       <div class="modal-heading">
-        <div><p class="eyebrow">物资借用申请</p><h3>申请借用物资</h3><p class="modal-subtitle">按需选择物资和规格；普通申请限礼服，有效特殊授权可申请其他可借物资。不需要的类别保持“本次不借”。</p></div>
+        <div><h3>申请借用物资</h3><p class="modal-subtitle">普通申请限礼服，获得特殊授权后可申请其他物资。</p></div>
         <button type="button" @click="emit('close')">×</button>
       </div>
       <div v-if="error" class="alert error">{{ error }}<button v-if="!categories.length" type="button" @click="prepare">重新加载</button><button type="button" @click="error = ''">×</button></div>

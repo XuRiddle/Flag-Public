@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import { computed, defineAsyncComponent } from 'vue';
 import { useRoute } from 'vue-router';
 import { IconAward, IconCalendarCheck, IconFlag, IconUsers } from '@tabler/icons-vue';
@@ -24,6 +25,7 @@ const showSquadScope = computed(() => activeTab.value !== 'attendance' && scoreW
 </script>
 
 <template>
+  <PageHeading eyebrow="出勤与积分" title="志愿计分" :subtitle="showSquadScope ? '仅限本学期所带分队' : undefined" />
   <nav v-if="tabs.length" class="section-tabs" aria-label="志愿计分栏目" :style="{ '--mobile-tab-columns': Math.min(2, tabs.length) }">
     <RouterLink v-for="tab in tabs" :key="tab" :to="{ name: 'scoring', query: tab === 'details' ? {} : { tab } }"
       custom v-slot="{ href, navigate }">
@@ -33,13 +35,8 @@ const showSquadScope = computed(() => activeTab.value !== 'attendance' && scoreW
       </a>
     </RouterLink>
   </nav>
-  <p v-if="showSquadScope" class="scoring-scope-note">仅显示当前学期所带分队的成员。</p>
   <PersonalAttendanceView v-if="activeTab === 'attendance'" />
   <ScoringView v-else-if="activeTab === 'details'" />
   <ParticipationStatisticsView v-else-if="activeTab === 'participation'" />
   <TaskAssignmentReferenceView v-else-if="activeTab === 'task-assignment'" />
 </template>
-
-<style scoped>
-.scoring-scope-note { margin: -8px 0 16px; color: var(--muted); font-size: 13px; }
-</style>

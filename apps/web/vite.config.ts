@@ -34,6 +34,23 @@ function miniArtworkManifest(): Plugin {
 
 export default defineConfig({
   plugins: [vue(), miniArtworkManifest()],
+  css: {
+    postcss: {
+      plugins: [{
+        postcssPlugin: 'flag-ui-font-size',
+        Once(root) {
+          // Component styles also use fixed sizes. Only scale explicit text sizes;
+          // inherited text and the shared typography variables already scale.
+          root.walkDecls('font-size', declaration => {
+            const size = declaration.value;
+            if (/^(?:[\d.]+(?:px|rem)|clamp\(.+\))$/.test(size)) {
+              declaration.value = `calc(${size} * var(--font-scale, 1))`;
+            }
+          });
+        },
+      }],
+    },
+  },
   server: {
     port: 5173,
     proxy: {

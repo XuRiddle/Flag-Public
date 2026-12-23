@@ -39,9 +39,9 @@ const label = computed(() => props.type === 'datetime-local'
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink);
-  font-size: var(--date-display-font-size, 13px);
+  font-size: var(--date-display-font-size, var(--control-font-size));
 }
 .chinese-date-display.placeholder, .chinese-date-input input:disabled + .chinese-date-display { color: var(--muted); }
 .chinese-date-input:focus-within .chinese-date-display { visibility: hidden; }
-@media (max-width: 680px) { .chinese-date-display { font-size: var(--date-display-font-size, 16px); } }
+@media (max-width: 680px) { .chinese-date-display { font-size: var(--date-display-font-size, calc(16px * var(--font-scale))); } }
 </style>

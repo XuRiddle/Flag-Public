@@ -1,73 +1,248 @@
 <script setup lang="ts">
-import { onActivated, ref } from 'vue';
-import { api, isObserver } from '../api';
-import WeekdayBar from './WeekdayBar.vue';
-import { trainingPeriodLabels, trainingPeriods, type TrainingDefaults } from '../training-planner';
-interface TrainingConfig {
-  semester: { id: string; name: string; status: string }; version: string; defaults: TrainingDefaults;
-  penalties: { WEEKDAY_LEAVE: { reserve: number; other: number }; WEEKEND_LEAVE: { reserve: number; other: number } };
+import { computed, ref } from 'vue';
+import { isObserver } from '../api';
+import { useScoreEditor } from '../score-settings';
+import ScoreInput from './ScoreInput.vue';
+import { defaultTrainingPeriod, suggestedEndTime, trainingDurationMinutes, trainingMemberCategories, trainingMemberCategoryLabels, trainingPeriodLabels, trainingPeriods, weekdayOptions,
+  type TrainingMemberCategory } from '../training-planner';
+const { sections, semester, busy, error, load, feedback, save: saveSection, dirty } = useScoreEditor();
+const config = computed(() => sections.value && semester.value && ({
+  semester: semester.value, defaults: sections.value.schedule, leave: sections.value.leave,
+}));
+const notice = computed(() => !dirty('schedule') && !dirty('leave') && feedback.value.schedule?.notice);
+const selectedCategory = ref<TrainingMemberCategory | null>(null);
+const selectedSchedule = computed(() => {
+  const defaults = config.value?.defaults;
+  return (selectedCategory.value && defaults?.byMemberCategory?.[selectedCategory.value]) || defaults;
+});
+const hasIndependentSchedule = computed(() => Boolean(selectedCategory.value && config.value?.defaults.byMemberCategory?.[selectedCategory.value]));
+const sessionLengths = [
+  { period: 'WEEKDAY', start: 'smallTime', duration: 'smallDurationMinutes' },
+  { period: 'WEEKEND', start: 'largeTime', duration: 'largeDurationMinutes' },
+] as const;
+const timeFields = computed(() => {
+  const schedule = selectedSchedule.value;
+  if (!schedule) return [];
+  return sessionLengths.map(field => {
+    const minutes = trainingDurationMinutes(schedule, field.period);
+    return { ...field, minutes, label: trainingPeriodLabels[field.period], end: suggestedEndTime(schedule[field.start], minutes) };
+  });
+});
+const weeklySchedule = computed(() => {
+  const schedule = selectedSchedule.value;
+  if (!schedule) return [];
+  return weekdayOptions.map(day => {
+    const period = schedule.weekdays.includes(day.value) ? defaultTrainingPeriod(schedule, day.value) : '';
+    const time = period === 'WEEKEND' ? schedule.largeTime : period === 'WEEKDAY' ? schedule.smallTime : '';
+    return { ...day, period, time };
+  });
+});
+function setIndependentSchedule(enabled: boolean) {
+  if (!config.value || !selectedCategory.value) return;
+  const defaults = config.value.defaults;
+  const profiles = defaults.byMemberCategory ?? (defaults.byMemberCategory = {});
+  if (enabled) {
+    const { smallTime, largeTime, location, weekdays } = defaults;
+    profiles[selectedCategory.value] ??= {
+      smallTime, largeTime, location, weekdays: [...weekdays],
+      smallDurationMinutes: trainingDurationMinutes(defaults, 'WEEKDAY'),
+      largeDurationMinutes: trainingDurationMinutes(defaults, 'WEEKEND'),
+      largeWeekdays: weekdays.filter(day => defaultTrainingPeriod(defaults, day) === 'WEEKEND'),
+    };
+  } else delete profiles[selectedCategory.value];
 }
-const config = ref<TrainingConfig | null>(null);
-const busy = ref(false);
-const error = ref('');
-const notice = ref('');
-let savedConfig = '';
-async function load() {
-  if (busy.value) return;
-  busy.value = true; error.value = ''; notice.value = '';
-  try {
-    config.value = await api<TrainingConfig>('/scoring/training-config');
-    savedConfig = JSON.stringify(config.value);
-  }
-  catch (reason) { error.value = reason instanceof Error ? reason.message : '训练默认信息读取失败'; }
-  finally { busy.value = false; }
+function setDayPeriod(weekday: number, period: string) {
+  const schedule = selectedSchedule.value;
+  if (!schedule || (selectedCategory.value && !hasIndependentSchedule.value)) return;
+  // Compute both arrays from the same view, including schedules saved before per-day choices existed.
+  const days = weeklySchedule.value.map(day => day.value === weekday ? { ...day, period } : day);
+  schedule.weekdays = days.filter(day => day.period).map(day => day.value);
+  schedule.largeWeekdays = days.filter(day => day.period === 'WEEKEND').map(day => day.value);
 }
 async function save() {
   if (!config.value || busy.value || isObserver.value) return;
-  busy.value = true; error.value = ''; notice.value = '';
-  try {
-    const result = await api<{ version: string; message: string }>(`/scoring/training-config/${config.value.semester.id}`, {
-      method: 'PATCH', body: JSON.stringify({ expectedVersion: config.value.version, defaults: config.value.defaults, penalties: config.value.penalties }),
-    });
-    config.value.version = result.version;
-    savedConfig = JSON.stringify(config.value);
-    notice.value = '训练默认信息已保存。下次发布使用新设置，已发布场次的类型、时间和请假扣分保持原规则。';
-  } catch (reason) { error.value = reason instanceof Error ? reason.message : '训练默认信息保存失败'; }
-  finally { busy.value = false; }
+  const defaults = config.value.defaults;
+  for (const category of [null, ...trainingMemberCategories]) {
+    const schedule = category ? defaults.byMemberCategory?.[category] : defaults;
+    if (!schedule) continue;
+    const label = category ? trainingMemberCategoryLabels[category] : '全队共用安排';
+    if (!schedule.weekdays.length) {
+      selectedCategory.value = category;
+      error.value = `请为${label}选择至少一个默认训练日。`;
+      return;
+    }
+    for (const field of sessionLengths) {
+      const duration = trainingDurationMinutes(schedule, field.period);
+      if (!suggestedEndTime(schedule[field.start], duration)) {
+        selectedCategory.value = category;
+        error.value = `${label}的${trainingPeriodLabels[field.period]}时长须为正整数分钟，结束时间须在当天。`;
+        return;
+      }
+    }
+  }
+  await saveSection('schedule');
 }
-onActivated(() => {
-  if (!config.value || JSON.stringify(config.value) === savedConfig) void load();
-});
 </script>
 <template>
   <section id="training-defaults" class="panel training-defaults-panel">
-    <div class="panel-heading"><div><p class="eyebrow">训练默认信息</p><h3>训练发布与请假扣分设置</h3><p class="muted">{{ config?.semester.name }} · 管理员可修改，观察者只读</p></div><button class="text-button" type="button" :disabled="busy" @click="load">重新读取</button></div>
+    <div class="panel-heading">
+      <div>
+        <h3 id="default-schedule-heading">默认训练安排</h3>
+        <p v-if="config" class="muted">{{ config.semester.name }}<template v-if="config.semester.status === 'CLOSED'"> · 已封账</template><template v-else-if="isObserver"> · 只读</template></p>
+      </div>
+      <button class="text-button" type="button" :disabled="busy" @click="load">重新读取</button>
+    </div>
     <p v-if="busy && !config" class="muted" role="status">正在读取训练默认信息…</p>
-    <p v-if="error" class="alert error" role="alert">{{ error }}</p><p v-if="notice" class="alert success" role="status">{{ notice }}</p>
-    <form v-if="config" @submit.prevent="save">
-      <fieldset class="training-defaults-fields" :disabled="isObserver || busy || config.semester.status === 'CLOSED'">
-        <div class="defaults-time-grid"><label class="field-label"><span>小训练默认集合时间</span><input v-model="config.defaults.smallTime" type="time" required /></label><label class="field-label"><span>大训练默认集合时间</span><input v-model="config.defaults.largeTime" type="time" required /></label><label class="field-label"><span>默认集合地点</span><input v-model="config.defaults.location" maxlength="120" required /></label></div>
-        <h4>默认训练星期</h4><WeekdayBar v-model="config.defaults.weekdays" :disabled="isObserver || busy || config.semester.status === 'CLOSED'" label="默认训练星期" />
-        <h4>启用类型与请假扣分</h4><p class="training-settings-note">开启并保存后才允许发布该类训练，所有发布账号均受此限制。填写扣除的正数，0 表示不扣分；特殊训练的集合时间由发布者填写。</p>
-        <div class="training-penalty-rows">
-          <div v-for="period in trainingPeriods" :key="period" class="training-penalty-row">
-            <label class="training-enabled setting-toggle"><span class="setting-toggle-copy">{{ trainingPeriodLabels[period] }}<small>{{ config.defaults.enabledPeriods.includes(period) ? '允许发布' : '未启用' }}</small></span><input v-model="config.defaults.enabledPeriods" class="setting-toggle-input" type="checkbox" role="switch" :aria-label="`${trainingPeriodLabels[period]}允许发布`" :value="period" /><span class="setting-toggle-track" aria-hidden="true"></span></label>
-            <template v-for="identity in (['reserve', 'other'] as const)" :key="identity">
-              <label class="field-label"><span>{{ identity === 'reserve' ? '预备役' : '其他队员' }}请假扣分</span><input v-if="period === 'SPECIAL'" v-model.number="config.defaults.specialLeavePenalty[identity]" :aria-label="`${trainingPeriodLabels[period]}${identity === 'reserve' ? '预备役' : '其他队员'}请假扣分`" type="number" inputmode="decimal" min="0" max="1000" step="0.01" required /><input v-else v-model.number="config.penalties[period === 'WEEKDAY' ? 'WEEKDAY_LEAVE' : 'WEEKEND_LEAVE'][identity]" :aria-label="`${trainingPeriodLabels[period]}${identity === 'reserve' ? '预备役' : '其他队员'}请假扣分`" type="number" inputmode="decimal" min="0" max="1000" step="0.01" required /></label>
+    <p v-if="error || feedback.schedule?.error" class="alert error" role="alert">{{ error || feedback.schedule?.error }}</p><p v-if="notice" class="alert success" role="status">{{ notice }}</p>
+    <form v-if="config" @submit.prevent="save" @input="feedback.schedule = undefined; error = ''">
+      <section class="default-schedule" aria-labelledby="default-schedule-heading">
+        <div class="schedule-audience">
+          <div class="section-tabs section-tabs-three-columns" role="group" aria-label="默认训练对象">
+            <button type="button" :aria-pressed="selectedCategory === null" @click="selectedCategory = null">全队共用</button>
+            <button v-for="category in trainingMemberCategories" :key="category" type="button" :aria-pressed="selectedCategory === category"
+              @click="selectedCategory = category">{{ trainingMemberCategoryLabels[category] }}</button>
+          </div>
+          <label v-if="selectedCategory" class="setting-toggle independent-choice">
+            <span class="setting-toggle-copy">{{ trainingMemberCategoryLabels[selectedCategory] }}独立安排</span>
+            <input class="setting-toggle-input" type="checkbox" role="switch" :checked="hasIndependentSchedule"
+              :disabled="isObserver || busy || config.semester.status === 'CLOSED'"
+              @change="setIndependentSchedule(($event.target as HTMLInputElement).checked)" />
+            <span class="setting-toggle-track" aria-hidden="true"></span>
+          </label>
+        </div>
+        <fieldset v-if="selectedSchedule" class="training-defaults-fields"
+          :disabled="isObserver || busy || config.semester.status === 'CLOSED' || (selectedCategory !== null && !hasIndependentSchedule)">
+          <div class="defaults-time-grid">
+            <template v-for="field in timeFields" :key="field.period">
+              <label class="field-label">
+                <span>{{ field.label }}集合时间</span>
+                <input v-model="selectedSchedule[field.start]" type="time" required />
+              </label>
+              <label class="field-label">
+                <span>{{ field.label }}时长（分钟）</span>
+                <input :value="field.minutes" :aria-label="field.label + '时长（分钟）'" type="number" min="1" max="1439" step="1" required
+                  inputmode="numeric" @input="selectedSchedule[field.duration] = ($event.target as HTMLInputElement).valueAsNumber" />
+                <small class="end-preview" :class="{ invalid: !field.end }" aria-live="polite">
+                  {{ field.end ? `预计 ${field.end} 结束` : '请确保在当天结束' }}
+                </small>
+              </label>
             </template>
+            <label class="field-label"><span>集合地点</span><input v-model="selectedSchedule.location" maxlength="120" required /></label>
+          </div>
+          <div class="schedule-days" id="weekly-schedule-title">每周训练安排</div>
+          <div class="weekly-schedule" role="group" aria-labelledby="weekly-schedule-title">
+            <label v-for="day in weeklySchedule" :key="day.value" class="weekday" :data-period="day.period">
+              <span class="weekday-label">{{ day.label }}</span>
+              <span class="weekday-time" aria-hidden="true">{{ day.time }}</span>
+              <select :aria-label="day.label + '默认训练类型'" :value="day.period"
+                @change="setDayPeriod(day.value, ($event.target as HTMLSelectElement).value)">
+                <option value="">不训练</option>
+                <option value="WEEKDAY">小训练</option>
+                <option value="WEEKEND">大训练</option>
+              </select>
+            </label>
+          </div>
+        </fieldset>
+      </section>
+      <fieldset class="training-defaults-fields penalty-settings" :disabled="isObserver || busy || config.semester.status === 'CLOSED'">
+        <h4>发布权限与请假分值</h4>
+        <div class="training-penalty-rows">
+          <div class="training-penalty-head" aria-hidden="true"><span>允许发布</span><span>预备役分值</span><span>其他身份分值</span></div>
+          <div v-for="period in trainingPeriods" :key="period" class="training-penalty-row">
+            <label class="training-enabled setting-toggle">
+              <span class="setting-toggle-copy">{{ trainingPeriodLabels[period] }}<small class="mobile-penalty-label">允许发布</small></span>
+              <input v-model="config.defaults.enabledPeriods" class="setting-toggle-input" type="checkbox" role="switch" :aria-label="`${trainingPeriodLabels[period]}允许发布`" :value="period" />
+              <span class="setting-toggle-track" aria-hidden="true"></span>
+            </label>
+            <div v-for="identity in (['reserve', 'other'] as const)" :key="identity" class="field-label">
+              <span>{{ identity === 'reserve' ? '预备役' : '其他身份' }}分值</span>
+              <ScoreInput v-model="config.leave[period + '_LEAVE'][identity]"
+                :label="trainingPeriodLabels[period] + '请假' + (identity === 'reserve' ? '预备役' : '其他身份') + '分值'" />
+            </div>
+          </div>
+          <div class="training-penalty-row">
+            <strong class="training-enabled">病假</strong>
+            <div v-for="identity in (['reserve', 'other'] as const)" :key="identity" class="field-label">
+              <span>{{ identity === 'reserve' ? '预备役' : '其他身份' }}分值</span>
+              <ScoreInput v-model="config.leave.SICK_LEAVE[identity]" :label="'病假' + (identity === 'reserve' ? '预备役' : '其他身份') + '分值'" />
+            </div>
           </div>
         </div>
-        <p class="form-note">病假继续采用志愿时长设置中的病假规则。这里的默认星期只用于批量表单预选；每场训练仍由发布者决定类型。新学期继承这些设置，已发布场次和已有计分不回改。停用类型不影响已发布场次的正常请假。</p>
-        <button v-if="!isObserver" class="primary-button" type="submit" :disabled="busy || !config.defaults.weekdays.length">{{ busy ? '保存中…' : '保存训练默认信息' }}</button>
+        <p class="training-settings-note">正数加分，负数减分，0 不计分。修改请假分值会同步更新本学期已封账和未封账的请假计分。调整时间只影响新排期。</p>
+        <button v-if="!isObserver" class="primary-button" type="submit" :disabled="busy">{{ busy ? '保存中…' : '保存训练默认信息' }}</button>
+        <span v-if="dirty('schedule') || dirty('leave')" class="unsaved">未保存</span>
       </fieldset>
     </form>
   </section>
 </template>
 <style scoped>
-.training-defaults-panel { margin-bottom:24px;scroll-margin-top:24px; }.panel-heading p { margin:8px 0 0;font-size:13px; }
-.training-defaults-fields { min-width:0;margin:0;padding:0;border:0; }.defaults-time-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px; }
-h4 { margin:22px 0 12px;font-size:16px; }.training-settings-note { color:var(--muted);font-size:13px;line-height:1.8; }
-.training-penalty-row { display:grid;grid-template-columns:minmax(150px,1fr) 1fr 1fr;align-items:center;gap:18px;padding:18px 0;border-bottom:1px solid var(--line); }
-.training-penalty-row .field-label { min-width:0;margin:0; }.training-enabled { display:flex; }.form-note { margin:18px 0; }
-@media(max-width:680px) { .defaults-time-grid { grid-template-columns:minmax(0,1fr);gap:0; }.training-penalty-row { grid-template-columns:repeat(2,minmax(0,1fr));gap:12px; }.training-enabled { grid-column:1/-1;min-height:40px; } input:not([type='checkbox']) { min-width:0;max-width:100%;font-size:16px;min-height:44px; } }
+.panel-heading p { margin: 6px 0 0; font-size: 13px; }
+.training-defaults-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.schedule-audience { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; margin-bottom: 16px; }
+.schedule-audience .section-tabs { margin: 0; }
+.schedule-audience button { justify-content: center; }
+.independent-choice { font-size: 14px; }
+.defaults-time-grid, .training-penalty-row, .training-penalty-head {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 16px;
+}
+.default-schedule { container-type: inline-size; }
+.defaults-time-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: start; }
+.defaults-time-grid .field-label { min-width: 0; }
+.defaults-time-grid .end-preview { color: var(--navy-900); font-variant-numeric: tabular-nums; }
+.defaults-time-grid .end-preview.invalid { color: var(--red-700); }
+@container (max-width: 800px) {
+  .defaults-time-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .defaults-time-grid .field-label { margin: 0; }
+  .defaults-time-grid .field-label:last-child { grid-column: 1 / -1; }
+}
+.schedule-days { margin-bottom: 12px; font-size: var(--text-body); font-weight: 600; color: var(--ink); }
+.weekly-schedule { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
+.weekday {
+  --day-ink: var(--muted);
+  --day-bg: var(--surface);
+  --day-border: var(--control-border);
+  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; min-width: 0;
+  font-size: var(--text-small); font-weight: 600;
+}
+.weekday[data-period="WEEKDAY"] { --day-ink: var(--navy-900); --day-bg: var(--navy-100); }
+.weekday[data-period="WEEKEND"] { --day-ink: var(--red-700); --day-bg: var(--red-100); }
+.weekday:not([data-period=""]) { --day-border: color-mix(in srgb, var(--day-ink) 42%, var(--day-bg)); }
+.weekday-label { color: var(--ink); }
+.weekday-time { color: var(--day-ink); font-variant-numeric: tabular-nums; }
+.training-defaults-panel .weekly-schedule .weekday[data-period] select {
+  grid-column: 1 / -1; width: 100%; min-width: 0; min-height: var(--control-height); padding: 6px 8px;
+  background-color: var(--day-bg); color: var(--day-ink); border: 1px solid var(--day-border);
+  border-radius: var(--control-radius); font-size: var(--control-font-size); font-weight: inherit; cursor: pointer;
+}
+.weekday select option { background: var(--surface); color: var(--ink); }
+.weekday select:disabled { cursor: default; }
+.weekday select:focus-visible { outline: 2px solid var(--day-ink); outline-offset: 2px; }
+@container (max-width: 670px) {
+  .weekly-schedule { grid-template-columns: 1fr; gap: 8px; }
+  .weekday { grid-template-columns: auto 1fr minmax(110px, 50%); column-gap: 12px; }
+  .training-defaults-panel .weekly-schedule .weekday[data-period] select { grid-column: auto; min-height: 42px; }
+}
+.penalty-settings { margin-top: 16px; padding-top: 20px; border-top: 1px solid var(--line); }
+.penalty-settings h4 { margin: 0 0 16px; font-size: 16px; }
+.training-penalty-head { padding: 10px 12px; border-radius: var(--control-radius); color: var(--muted); background: var(--surface-raised, var(--navy-100)); font-size: 13px; font-weight: 600; }
+.training-penalty-row { padding: 12px; border-bottom: 1px solid var(--line); }
+.training-penalty-row .field-label { min-width: 0; margin: 0; }
+.training-enabled { display: flex; font-size: 14px; font-weight: 600; }
+.unsaved { margin-left: 12px; font-weight: 600; color: var(--red-700); }
+.training-settings-note { margin: 12px 0 20px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+@media (min-width: 681px) {
+  .training-penalty-row .field-label > span, .training-penalty-row .mobile-penalty-label { display: none; }
+}
+@media (max-width: 680px) {
+  .training-penalty-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .independent-choice { width: 100%; }
+  .training-penalty-head { display: none; }
+  .training-penalty-row { padding-inline: 0; }
+  .training-enabled { grid-column: 1 / -1; }
+  .training-enabled .mobile-penalty-label { display: inline; margin-left: 8px; }
+  input:not([type='checkbox']) { min-width: 0; max-width: 100%; font-size: 16px; min-height: 44px; }
+}
 </style>

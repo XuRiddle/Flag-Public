@@ -27,7 +27,7 @@ const catalog: Record<TutorialModuleCode, Omit<TutorialStep, 'moduleCode'>[]> = 
   BASICS: [
     { route: '/', selector: '[data-tutorial="dashboard-overview"]', title: '这是你的主页', description: '队员在这里查看本学期出勤、请假和未归还物资，主席团可查看计分与时长，参观者可浏览队伍建设总览及训练、组织、物资和学期回顾。' },
     { route: '/', selector: '[data-tutorial="nav-inbox"]', title: '先看消息与待办', description: '需要你审批、归还或确认的事项会统一出现在这里；红色数字表示尚未阅读的消息。' },
-    { route: '/', selector: '[data-tutorial="tutorial-restart"]', title: '按需打开新手教程', description: '新账号登录后不会自动开始教程。需要学习或复习时，点击电脑左下角或手机页面顶部的“新手教程”，按当前岗位权限查看指引。' },
+    { route: '/manual', selector: '[data-tutorial="tutorial-restart"]', title: '按需打开新手教程', description: '需要复习时，打开“系统 → 用户手册”，点击页面顶部的“新手教程”即可从头查看当前岗位的操作指引。' },
   ],
   SELF_SERVICE: [
     { route: '/account', selector: '[data-tutorial="personal-measurements"]', title: '完善你的基础信息', description: '身份与住宿、身体尺寸、服装与鞋码全部选填。宿舍写明门牌号，政治面貌选择选项，民族按本人信息填写；身体尺寸使用厘米，体重使用千克，最多一位小数，袖长不分左右。衣服尺码同时显示身高与字母参考，鞋码使用欧码。基础信息可本人保存，选中书院后自动保存，两者均无需审批。' },
@@ -45,16 +45,17 @@ const catalog: Record<TutorialModuleCode, Omit<TutorialStep, 'moduleCode'>[]> = 
   ],
   LEAVE_APPROVAL: [
     { route: '/', selector: '[data-tutorial="nav-leaves"]', title: '处理权限范围内的请假', description: '备赛训练的请假与销假仅由主席团级别账号审批。常规训练的预备役已入分队交由分队长，未入分队仅由刀手审批；正式役沿用刀手审批。申请人不能自批，暂缺审批人的预备役申请会在配置后自动进入待办。' },
-    { route: '/', selector: '[data-tutorial="nav-batch"]', title: '重复审批可以批量办理', description: '批量工作台支持统一批准或驳回，并逐条执行权限、扣分和审计校验。' },
+    { route: '/', selector: '[data-tutorial="nav-batch"]', title: '重复审批可以批量办理', description: '批量工作台支持统一批准或驳回，并逐条执行权限、计分和审计校验。' },
   ],
   TRAINING_MANAGEMENT: [
     { route: '/', selector: '[data-tutorial="nav-calendar"]', title: '在日程中心发布训练和任务', description: '日程中心有“新建训练”和“新建任务”两个入口。发布后的出勤分别从“训练考勤”和“任务考勤”核对。' },
     { route: '/', selector: '[data-tutorial="nav-team-management"]', title: '从队伍管理进入备赛小组', description: '在“备赛小组”可以搜索、按状态筛选、调整成员及归档恢复。归档后可封存或删除，按钮提供 3 秒撤销时间。封存后只读，删除小组时保留已发布训练历史。' },
-    { route: '/training-groups', selector: '[data-tutorial="training-group-overview"]', title: '查看小组与成员，再发布训练', description: '使用中小组的队员人数会去重。支持跨中队、跨组别选人，队员可加入多个小组。卡片的“发布特殊训练”会打开日程中心的新建窗口并预选该小组。小组调整用于新场次，已有未开始场次仍在训练考勤中先预览再调整。' },
-    { route: '/calendar', selector: '[data-tutorial="calendar-new-publication"]', title: '按类型填写和预览', description: '“新建训练”默认批量，也可选择单日。“新建任务”单独设置任务类型和人员。点击时间格可先选训练或任务，再带入该时段。确认发布前，请预览名单和冲突。' },
-    { route: '/task-attendance', selector: '.session-layout', title: '完整登记任务名单后封账', description: '默认大任务正常出任务 +3 分、小任务 +1 分；迟到、早退、缺勤等异常分别扣 3 分或 1 分，不分身份或岗位。保存考勤只形成待入账加减分，全部出任务人员完成登记后才能封账并正式入账。任务由管理人员关闭和封账，不参加训练自动处理；取消未封账任务会清除待入账分值。' },
-    { route: '/training-attendance', selector: '[data-tutorial="training-history"]', title: '核对训练场次与封账历史', description: '考勤详情显示自动关闭和封账的到期时间。管理员可在「系统设置 → 考勤自动处理」调整等待时长。待审批请假或销假会暂缓封账。手动封账有 3 秒整按钮撤销，封账后可在这里筛选历史。' },
-    { route: '/', selector: '[data-tutorial="nav-scoring"]', title: '考勤与纪律登记', description: '按本人岗位权限登记职责范围内的扣分。场次考勤封账后正式入账，分数与时长结果由主席团查看。' },
+    { route: '/training-groups', selector: '[data-tutorial="training-group-overview"]', title: '查看小组与成员，再发布训练', description: '使用中小组的队员人数会去重。支持跨中队、跨组别选人，队员可加入多个小组。卡片的“发布特殊训练”会打开日程中心的新建窗口并预选该小组。修改小组不影响已发布的场次。' },
+    { route: '/calendar', selector: '[data-tutorial="calendar-new-publication"]', title: '按类型填写和预览', description: '“新建训练”默认批量，也可选择单日。系统按参训身份和训练类型带入时长，点击日历时间格后从所选时间起算。核对当天的结束时间、名单和排期冲突后再发布。“新建任务”单独设置任务类型和人员。' },
+    { route: '/task-attendance', selector: '.session-layout', title: '核对任务名单和封账时间', description: '任务关闭前可点“调整人员”，预览增减名单后确认保存。已有考勤或关联请假的队员须保留。在“系统设置 → 考勤自动处理”设置任务时限。自动关闭时，按最新名单将未登记者补为正常出任务。封账后考勤锁定，学期结算前修改分值会重算分数。' },
+    { route: '/training-attendance', selector: '.session-layout', title: '调整本场训练人员', description: '选择一场仍开放的训练，点“调整人员”增减队员。核对“预览变动”中的增减名单和转入请假后再保存。已有考勤或关联请假的队员须保留。批量发布的训练可逐场调整。' },
+    { route: '/training-attendance', selector: '[data-tutorial="training-history"]', title: '核对训练场次与封账历史', description: '打开“显示已关闭场次”可复核待封账训练。详情中可核对计划关闭和封账时间。管理员保存新时限会立即检查已有训练，待审批请假或销假会暂缓封账。手动封账可在 3 秒内撤销，封账后点“封账历史”查询。' },
+    { route: '/', selector: '[data-tutorial="nav-scoring"]', title: '登记职责范围内计分', description: '在“我的考勤”登记职责范围内的事项。预设分值由制度确定，“其他”只接受负数并要求填写原因。场次考勤在封账时正式入账。' },
   ],
   UNIFORM_REVIEW: [
     { route: '/', selector: '[data-tutorial="nav-asset-borrow"]', title: '在物资借用审批申请', description: '后勤组全员可审批礼服及特殊授权内提交的其他物资申请，批准不等于已领取。申请资格在审批时重新核验；归还申请移至独立的物资归还页面，实际入库由组长办理。' },
@@ -92,17 +93,17 @@ const catalog: Record<TutorialModuleCode, Omit<TutorialStep, 'moduleCode'>[]> = 
     { route: '/', selector: '[data-tutorial="nav-team-management"]', title: '再建立训练分队', description: '在“队伍管理 → 分队管理”建立训练分队。分队隶属于目标预备役中队，可设置多名并列分队长。系统管理员可以查看全部分队。' },
   ],
   REPORT_EXPORT: [
-    { route: '/', selector: '[data-tutorial="nav-reports"]', title: '按学期统计与导出', description: '期末可导出请假、考勤、计分、志愿时长和物资等 Excel 工作簿，历史学期数据保持不变。' },
-    { route: '/reports', selector: '[data-tutorial="report-export"]', title: '导出前先选择学期', description: '综合工作簿适合期末归档；仅请假记录适合快速统计。导出动作本身也会留痕。' },
+    { route: '/', selector: '[data-tutorial="nav-reports"]', title: '按学期与结算版本导出', description: '选择已结算学期后，可切换原始结算和历次版本，按版本导出志愿时长或全队综合表。有全队导出和计分管理权限的管理员可在最新结果中预览重算，核对差异后输入“确认重算”生成新版本，保留原始结果和流水。' },
+    { route: '/reports', selector: '[data-tutorial="report-export"]', title: '导出前先选择学期', description: '报送时长时，在“志愿时长”中选择书院，核对人数和小时数后单独导出。未结算时只显示预计时长。综合表和请假记录始终导出全队。' },
     { route: '/', selector: '[data-tutorial="nav-settings"]', title: '定期进行业务备份', description: '系统设置可导出不含密码摘要的业务快照。完整数据库备份应保存在受保护的位置。' },
   ],
   SEMESTER_MANAGEMENT: [
-    { route: '/', selector: '[data-tutorial="nav-transition"]', title: '换届使用专用安全向导', description: '晋升、退队、降职、组别和岗位分配会先生成预览，再原子写入待启用的新学期。' },
-    { route: '/settings/volunteer-policy', selector: '[data-tutorial="task-scoring-settings"]', title: '调整大小任务分值', description: '主席团系统管理员可在“志愿时长设置 → 大任务与小任务计分”分别设置加分，默认大任务 3 分、小任务 1 分；异常扣同样分值。保存后用于新发布任务，已发布任务保留原分值，已封账流水不改写。' },
+    { route: '/', selector: '[data-tutorial="nav-transition"]', title: '换届使用专用安全向导', description: '核对人员去向、主部门和学期职务后，先创建待启用学期。在“学期档案”处理待审请销假和未封账场次，核对时长、完成旧学期封账后再启用。' },
+    { route: '/settings/volunteer-policy', selector: '[data-tutorial="task-scoring-settings"]', title: '分别保存计分设置', description: '八个分类各自保存。正数加分，负数减分，0 不计分。修改分值并保存会更新进行中或结算复核中学期的相关记录，包括已封账场次。手填调整和已撤销记录保持原样。请假分值与“训练默认信息设置”同步。' },
     { route: '/', selector: '[data-tutorial="nav-settings"]', title: '结算与封账在系统设置中完成', description: '先进入结算复核，确认结果后封账；封账后的学期只读，防止历史数据被误改。' },
   ],
   AUDIT_REVIEW: [
-    { route: '/', selector: '[data-tutorial="nav-developer"]', title: '查看平台运行信息', description: '侧栏的开发者栏目提供开发者中心，可查看服务状态、数据库迁移和当前学期概况。' },
+    { route: '/', selector: '[data-tutorial="nav-developer"]', title: '查看平台运行信息', description: '在“开发者中心 → 服务概览”点“立即检查”查看接口耗时和运行状态。“解锁调整”仅可修改自动检查频率、超时和慢响应阈值。预览差异并勾选确认后保存。' },
     { route: '/', selector: '[data-tutorial="nav-audit"]', title: '关键操作均可审计', description: '可以按模块、操作人和对象查询安全、请假、队员、物资及换届操作。' },
   ],
 };

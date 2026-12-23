@@ -40,15 +40,16 @@ export async function settleSession(client: PoolClient, id: string, actorId: str
   const records = await client.query<{
     id: string; user_id: string; status: AttendanceStatus; score_points: string; policy_version: string;
     semester_id: string; session_date: string; session_type: 'TRAINING' | 'TASK'; name: string;
-    task_size: TaskSize | null;
-  }>(`SELECT ar.*, ts.semester_id, ts.session_date, ts.session_type, ts.name, ts.task_size
+    task_size: TaskSize | null; training_period:string;
+  }>(`SELECT ar.*, ts.semester_id, ts.session_date, ts.session_type, ts.name, ts.task_size, ts.training_period
     FROM attendance_records ar JOIN training_sessions ts ON ts.id = ar.session_id
     WHERE ts.id = $1 AND ar.score_points <> 0 AND ar.score_event_id IS NULL
       AND ${outsideDeparturePeriodSql('ts', 'ar.user_id')}
     ORDER BY ar.id FOR UPDATE OF ar`, [id]);
   for (const record of records.rows) {
-    if (Number(record.score_points) < 0) await assertNoManualIncident(client, record.semester_id, record.user_id, record.session_date, record.session_type);
-    const eventType = record.task_size && record.status === 'PRESENT' ? `TASK_${record.task_size}_PRESENT` : record.status;
+    if (record.status !== 'PRESENT') await assertNoManualIncident(client, record.semester_id, record.user_id, record.session_date, record.session_type);
+    const eventType = record.status !== 'PRESENT' ? record.status : record.task_size ? `TASK_${record.task_size}_PRESENT`
+      : record.training_period === 'SPECIAL' ? 'SPECIAL_TRAINING_PRESENT' : record.status;
     const statusLabel = record.task_size && record.status === 'PRESENT' ? `${taskSizeLabels[record.task_size]}正常出任务` : attendanceLabels[record.status];
     const event = await client.query<{ id: string }>(`INSERT INTO score_events(
       user_id, semester_id, source_type, source_id, event_type, points,

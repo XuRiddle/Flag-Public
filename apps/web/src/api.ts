@@ -1,7 +1,7 @@
 import { computed, reactive } from 'vue';
 import { formatChineseDatesInMessage } from './date-display';
 import { createColorModeController, type ResolvedColorMode, type SolarAppearance } from './color-mode';
-import type { UiColorMode, UiTheme, User } from './types';
+import type { UiColorMode, UiFontSize, UiTheme, User } from './types';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api';
 const tokenKey = 'flag-guard-token';
@@ -39,6 +39,18 @@ export function isUiColorMode(value: unknown): value is UiColorMode {
   return value === 'light' || value === 'dark' || value === 'auto' || value === 'system';
 }
 
+export const fontSizeOptions = [
+  { value: 'small', label: '小' },
+  { value: 'smaller', label: '较小' },
+  { value: 'default', label: '默认' },
+  { value: 'larger', label: '较大' },
+  { value: 'large', label: '大' },
+] as const;
+
+function resolveFontSize(value: unknown): UiFontSize {
+  return fontSizeOptions.find(option => option.value === value)?.value ?? 'default';
+}
+
 function storedUser(): User | null {
   try {
     const value = readStoredValue(userKey);
@@ -58,6 +70,7 @@ export const session = reactive<{ user: User | null }>({ user: initialUser });
 const storedMode = readStoredValue(colorModeKey);
 export const appearance = reactive({
   theme: isUiTheme(initialUser?.uiTheme) ? initialUser.uiTheme : storedTheme(),
+  fontSize: resolveFontSize(initialUser?.uiFontSize),
   colorModePreference: isUiColorMode(initialUser?.uiColorMode) ? initialUser.uiColorMode : isUiColorMode(storedMode) ? storedMode : 'light' as UiColorMode,
   colorMode: 'light' as ResolvedColorMode,
   solarAppearance: null as SolarAppearance | null,
@@ -94,12 +107,19 @@ export function applyUiColorMode(mode: UiColorMode) {
   colorModeController.setMode(mode);
 }
 export const requestUiColorModeLocation = colorModeController.requestLocation;
+function applyUiFontSize(size: UiFontSize) {
+  appearance.fontSize = size;
+  document.documentElement.dataset.fontSize = size;
+}
+
 function applyUserAppearance(user: User) {
   applyUiTheme(isUiTheme(user.uiTheme) ? user.uiTheme : DEFAULT_UI_THEME);
   applyUiColorMode(isUiColorMode(user.uiColorMode) ? user.uiColorMode : 'light');
+  applyUiFontSize(resolveFontSize(user.uiFontSize));
 }
 applyUiTheme();
 applyUiColorMode(appearance.colorModePreference);
+applyUiFontSize(appearance.fontSize);
 
 export function hasCapability(capability: string) {
   return session.user?.capabilities?.includes(capability) ?? false;
@@ -169,7 +189,8 @@ export async function refreshSession() {
   if (authToken() !== requestToken) return session.user;
   const keepAppearance = appearance.saving || revision !== appearanceRevision;
   session.user = keepAppearance && session.user?.id === result.user.id
-    ? { ...result.user, uiTheme: session.user.uiTheme, uiColorMode: session.user.uiColorMode } : result.user;
+    ? { ...result.user, uiTheme: session.user.uiTheme, uiColorMode: session.user.uiColorMode, uiFontSize: session.user.uiFontSize }
+    : result.user;
   writeStoredValue(userKey, JSON.stringify(session.user));
   if (!keepAppearance) applyUserAppearance(session.user);
   return session.user;
@@ -179,29 +200,35 @@ export async function updateUiThemePreference(uiTheme: UiTheme) {
   return updateAppearancePreference({ uiTheme });
 }
 
-export async function updateAppearancePreference(change: { uiTheme?: UiTheme; uiColorMode?: UiColorMode }) {
+export async function updateAppearancePreference(change: Pick<User, 'uiTheme' | 'uiColorMode' | 'uiFontSize'>) {
   if (appearance.saving) throw new Error('外观正在保存，请稍后再试');
-  const previous = { theme: currentUiTheme(), colorMode: currentUiColorMode() };
+  const previous = { theme: currentUiTheme(), colorMode: currentUiColorMode(), fontSize: appearance.fontSize };
   const userId = session.user?.id;
   appearanceRevision++;
   appearance.saving = true;
   try {
-    applyUiTheme(change.uiTheme ?? previous.theme);
-    applyUiColorMode(change.uiColorMode ?? previous.colorMode);
+    if (change.uiTheme) applyUiTheme(change.uiTheme);
+    if (change.uiColorMode) applyUiColorMode(change.uiColorMode);
+    if (change.uiFontSize) applyUiFontSize(change.uiFontSize);
     // Before login, only remember this browser's appearance; the account wins after login.
-    if (!userId) return { message: '本机外观已更新', uiTheme: currentUiTheme(), uiColorMode: currentUiColorMode() };
-    const result = await api<{ message: string; uiTheme: UiTheme; uiColorMode: UiColorMode }>('/auth/preferences', {
+    if (!userId) return { message: '本机外观已更新', uiTheme: currentUiTheme(), uiColorMode: currentUiColorMode(), uiFontSize: appearance.fontSize };
+    const result = await api<{ message: string; uiTheme: UiTheme; uiColorMode: UiColorMode; uiFontSize?: UiFontSize }>('/auth/preferences', {
       method: 'PATCH', body: JSON.stringify(change),
     });
     if (session.user?.id === userId) {
-      session.user = { ...session.user, uiTheme: result.uiTheme, uiColorMode: result.uiColorMode };
+      session.user = {
+        ...session.user, uiTheme: result.uiTheme, uiColorMode: result.uiColorMode,
+        uiFontSize: resolveFontSize(result.uiFontSize ?? appearance.fontSize),
+      };
       writeStoredValue(userKey, JSON.stringify(session.user));
       applyUserAppearance(session.user);
     }
     return result;
   } catch (reason) {
     if (session.user?.id === userId || !session.user) {
-      applyUiTheme(previous.theme); applyUiColorMode(previous.colorMode);
+      applyUiTheme(previous.theme);
+      applyUiColorMode(previous.colorMode);
+      applyUiFontSize(previous.fontSize);
     }
     throw reason;
   } finally { appearance.saving = false; }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { api, markPasswordChanged, session } from '../api';
@@ -36,9 +37,7 @@ async function save() {
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div><p class="eyebrow">账号安全</p><h2>{{ forced ? '首次登录，请设置新密码' : '修改登录密码' }}</h2><p>密码只保存为不可逆摘要，管理员和其他队员都无法查看原密码。</p></div>
-  </section>
+  <PageHeading eyebrow="账号安全" :title="forced ? '首次登录，请设置新密码' : '修改登录密码'" />
   <section class="panel password-panel">
     <div v-if="forced" class="security-notice"><span>安全</span><div><strong>当前账号仍在使用初始密码</strong><p>完成修改后才能继续进入其他功能。</p></div></div>
     <form class="password-form" @submit.prevent="save">

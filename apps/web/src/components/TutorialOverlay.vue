@@ -61,6 +61,8 @@ async function loadContext() {
 }
 
 async function startManual() {
+  // The highlighted replay button also advances the current tutorial when clicked.
+  if (active.value) return;
   try {
     await refreshSession();
     context.value = await api<TutorialContext>('/tutorial/context');

@@ -4,6 +4,19 @@ import { ScoringConfigService } from './scoring-config.service';
 import { calculateVolunteer, type VolunteerPolicy } from './volunteer-policy';
 import type { MemberType } from './types';
 import { outsideDeparturePeriodSql } from './member-departure';
+import { readEdition, type Edition } from './result-versions';
+
+// Previews and workbooks use the identifier at settlement, even if it was blank.
+export async function reportStudentNumbers(
+  runner: Pick<DatabaseService, 'query'>, semesterId: string, settled: boolean, userIds: string[],
+) {
+  const numbers = await runner.query<{ id: string; student_no: string | null }>(
+    settled ? 'SELECT user_id AS id, student_no FROM semester_final_results WHERE semester_id=$1 AND user_id=ANY($2::uuid[])'
+      : 'SELECT id, student_no FROM users WHERE id=ANY($1::uuid[])',
+    settled ? [semesterId, userIds] : [userIds],
+  );
+  return new Map(numbers.rows.map(row => [row.id, row.student_no]));
+}
 
 export interface ScoreSummary {
   id: string; username: string; displayName: string; memberType: MemberType;
@@ -18,10 +31,19 @@ export interface ScoreSummary {
 export class ScoringSummaryService {
   constructor(private readonly db: DatabaseService, private readonly policies: ScoringConfigService) {}
 
-  async get(semesterId: string, runner: Pick<DatabaseService, 'query'> = this.db, memberIds: string[] | null = null) {
+  async get(semesterId: string, runner: Pick<DatabaseService, 'query'> = this.db, memberIds: string[] | null = null, revisionId?: string) {
     const policy = await this.policies.get(semesterId, runner);
+    let version = policy.version;
     let members: ScoreSummary[];
+    let edition: Edition | undefined;
     if (policy.semester.status === 'CLOSED') {
+      edition = await readEdition(runner,semesterId,revisionId);
+      const selected = edition.revisionId;
+      version = edition.revisions.find(r => r.id === selected)?.policyVersion ?? version;
+      const extraEvents = new Map<string,number>();
+      for (const change of edition.adjustments) {
+        if (!change.eventId) extraEvents.set(change.userId, (extraEvents.get(change.userId) ?? 0) + 1);
+      }
       const saved = await runner.query<ScoreSummary & { policySnapshot: VolunteerPolicy | null }>(`SELECT user_id AS id,username,display_name AS "displayName",member_type AS "memberType",
         grade_label AS "gradeLabel",org_unit AS "orgUnit",college,is_active AS "isActive",TRUE AS "semesterActive",
         addition::float8,deduction::float8,final_score::float8 AS score,base_score::float8 AS "baseScore",
@@ -31,6 +53,9 @@ export class ScoringSummaryService {
         FROM semester_final_results f WHERE semester_id=$1 AND ($2::uuid[] IS NULL OR user_id=ANY($2::uuid[]))
         ORDER BY grade_label DESC NULLS LAST,org_unit,username`, [semesterId, memberIds]);
       members = saved.rows.map(({ policySnapshot, ...row }) => {
+        const revised = edition?.results?.[row.id];
+        if (revised) return { ...row, ...revised, policyVersion: version, eventCount: row.eventCount + (extraEvents.get(row.id) ?? 0),
+          pendingDeduction: 0, pendingAddition: 0 };
         const calculated = calculateVolunteer(policySnapshot ?? policy.config, row.memberType, row.college, row.addition + row.deduction);
         return { ...calculated, ...row, pendingDeduction: 0, pendingAddition: 0 };
       });
@@ -60,6 +85,6 @@ export class ScoringSummaryService {
       members = members.map((member) => ({ ...member, pendingDeduction: byUser.get(member.id)?.deduction ?? 0,
         pendingAddition: byUser.get(member.id)?.addition ?? 0 }));
     }
-    return { ...policy, members };
+    return { ...policy, version, members, config: edition?.config ?? policy.config, edition };
   }
 }

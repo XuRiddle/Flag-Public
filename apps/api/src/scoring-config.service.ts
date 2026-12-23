@@ -4,24 +4,23 @@ import type { PoolClient } from 'pg';
 import { DatabaseService } from './database.service';
 import { CURRENT_POLICY_VERSION } from './scoring-policy';
 import { defaultVolunteerPolicy, validateVolunteerPolicy, type VolunteerPolicy } from './volunteer-policy';
-import { defaultTrainingInfo } from './training-policy';
-import { defaultTaskRewards } from './task-policy';
-import { awardSpecialTrainingAttendance } from './special-training-reward';
+import { retainTrainingPeriods, TRAINING_MEMBER_CATEGORIES, validateTrainingDefaults } from './training-policy';
+import { mergeScoreSections } from './score-settings';
+import { revalueCurrent } from './score-recalculation';
 
 @Injectable()
 export class ScoringConfigService {
   constructor(private readonly db: DatabaseService) {}
 
   async get(semesterId: string, runner: Pick<DatabaseService, 'query'> = this.db) {
-    const semester = (await runner.query(`SELECT id,name,status,closed_at AS "closedAt",base_volunteer_hours::float8 AS "baseHours",
+    const semester = (await runner.query<{id:string;name:string;status:string;closedAt:Date|null;baseHours:number;startsOn:string;endsOn:string}>(
+      `SELECT id,name,status,closed_at AS "closedAt",base_volunteer_hours::float8 AS "baseHours",
       TO_CHAR(starts_on,'YYYY-MM-DD') AS "startsOn",TO_CHAR(ends_on,'YYYY-MM-DD') AS "endsOn"
       FROM semesters WHERE id=$1`, [semesterId])).rows[0];
     if (!semester) throw new NotFoundException('学期不存在');
     const saved = (await runner.query<{ version: string; config: VolunteerPolicy }>(
       'SELECT version,config FROM semester_scoring_policies WHERE semester_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1', [semesterId])).rows[0];
-    const config = saved ? { ...saved.config, trainingDefaults: saved.config.trainingDefaults ?? defaultTrainingInfo(),
-      taskRewards: saved.config.taskRewards ?? defaultTaskRewards(),
-      specialTrainingReward: saved.config.specialTrainingReward ?? null } : defaultVolunteerPolicy(semester.baseHours);
+    const config = { ...defaultVolunteerPolicy(semester.baseHours), ...saved?.config };
     return { semester, version: saved?.version ?? CURRENT_POLICY_VERSION, config };
   }
 
@@ -36,35 +35,72 @@ export class ScoringConfigService {
     if (previous.version !== expectedVersion) throw new ConflictException('配置已更新，请重新读取后保存');
     if (!penalties || typeof penalties !== 'object' || Array.isArray(penalties)
       || Object.keys(penalties).length !== 2 || !Object.hasOwn(penalties, 'WEEKDAY_LEAVE') || !Object.hasOwn(penalties, 'WEEKEND_LEAVE')) throw new BadRequestException('请填写小训练和大训练的请假扣分');
+    // This legacy endpoint accepts deduction amounts, not the signed editor format.
+    const oldSpecial = previous.config.trainingDefaults.specialLeavePenalty;
+    try { validateTrainingDefaults(defaults, oldSpecial.reserve < 0 || oldSpecial.other < 0); }
+    catch (error) { throw new BadRequestException((error as Error).message); }
     return this.save(semesterId, actorId, expectedVersion, {
       ...previous.config, trainingDefaults: defaults,
       penalties: { ...previous.config.penalties, ...penalties },
     });
   }
 
-  async save(semesterId: string, actorId: string, expectedVersion: string, value: unknown) {
+  save(semesterId: string, actorId: string, expectedVersion: string, value: unknown) {
+    return this.persist(semesterId, actorId, expectedVersion, { value });
+  }
+
+  saveSections(semesterId: string, actorId: string, expectedVersion: string, sections: Record<string, unknown>) {
+    return this.persist(semesterId, actorId, expectedVersion, { sections });
+  }
+
+  private async persist(semesterId: string, actorId: string, expectedVersion: string,
+    { value, sections }: { value: unknown; sections?: never } | { value?: never; sections: Record<string, unknown> }) {
     return this.db.transaction(async (client) => {
-      const semester = (await client.query('SELECT status FROM semesters WHERE id=$1 FOR UPDATE', [semesterId])).rows[0];
+      const semester = (await client.query('SELECT status,is_active FROM semesters WHERE id=$1 FOR UPDATE', [semesterId])).rows[0];
       if (!semester) throw new NotFoundException('学期不存在');
+      if (sections && !semester.is_active) throw new ConflictException('当前学期已切换，请重新读取设置');
       if (semester.status === 'CLOSED') throw new BadRequestException('已封账学期的配置已锁定');
       const previous = await this.get(semesterId, client);
       if (previous.version !== expectedVersion) throw new ConflictException('配置已被其他主席团成员修改，请刷新后再保存');
       let config: VolunteerPolicy;
-      const candidate = value && typeof value === 'object' && !Array.isArray(value)
-        ? { trainingDefaults: previous.config.trainingDefaults, taskRewards: previous.config.taskRewards,
-          specialTrainingReward: previous.config.specialTrainingReward, ...value } : value;
-      try { config = validateVolunteerPolicy(candidate); } catch (error) { throw new BadRequestException((error as Error).message); }
+      let candidate = value;
+      if (sections) {
+        try { candidate = mergeScoreSections(previous.config, sections); }
+        catch (error) { throw new BadRequestException((error as Error).message); }
+      } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const { trainingDefaults: incomingDefaults = previous.config.trainingDefaults, ...rest } = value as Record<string, unknown>;
+        const existingProfiles = previous.config.trainingDefaults.byMemberCategory;
+        // Older settings clients can still save the shared schedule after independent profiles are configured.
+        const trainingDefaults = existingProfiles && incomingDefaults && typeof incomingDefaults === 'object'
+          && !Array.isArray(incomingDefaults) && !Object.hasOwn(incomingDefaults, 'byMemberCategory')
+          ? { ...incomingDefaults, byMemberCategory: existingProfiles } : incomingDefaults;
+        const { taskRewards, taskExceptions, normalTrainingScores, specialTrainingReward, manualScores, achievementFactors } = previous.config;
+        candidate = { taskRewards, ...(taskExceptions ? { taskExceptions } : {}), normalTrainingScores, specialTrainingReward,
+          manualScores, achievementFactors, ...rest, trainingDefaults };
+      }
+      try {
+        config = validateVolunteerPolicy(candidate);
+        // Older clients may omit period choices and durations when editing another setting.
+        retainTrainingPeriods(config.trainingDefaults, previous.config.trainingDefaults);
+        for (const category of TRAINING_MEMBER_CATEGORIES) {
+          const schedule = config.trainingDefaults.byMemberCategory?.[category];
+          if (schedule) retainTrainingPeriods(schedule, previous.config.trainingDefaults.byMemberCategory?.[category]);
+        }
+      } catch (error) { throw new BadRequestException((error as Error).message); }
       const version = await this.insert(client, semesterId, config, actorId);
       await client.query('UPDATE semesters SET base_volunteer_hours=$2 WHERE id=$1', [semesterId, config.fullHours]);
-      const awardedSpecialAttendances = await awardSpecialTrainingAttendance(client, {
-        semesterId, actorId, points: config.specialTrainingReward, version,
-      });
+      const recalculation = ['ACTIVE', 'REVIEW'].includes(semester.status)
+        ? await revalueCurrent(client, semesterId, actorId, version, previous.config, config)
+        : { changedRecords: 0, skippedRecords: 0, awardedSpecialAttendances: 0 };
       await client.query(`INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details)
         VALUES ($1,'scoring.policy.update','semester',$2,$3::jsonb)`, [actorId, semesterId, JSON.stringify({
-          previousVersion: previous.version, version, config, awardedSpecialAttendances,
+          previousVersion: previous.version, version, config, ...recalculation, sections: sections && Object.keys(sections),
         })]);
-      return { version, message: awardedSpecialAttendances
-        ? `配置已生效，已为 ${awardedSpecialAttendances} 条特殊训练正常出勤补记加分` : '志愿时长配置已生效' };
+      let message = '设置已保存';
+      if (recalculation.changedRecords) message += `，本学期已更新 ${recalculation.changedRecords} 条计分记录`;
+      if (recalculation.awardedSpecialAttendances) message += `，其中特殊训练补记${config.specialTrainingReward! > 0 ? '加分' : '减分'} ${recalculation.awardedSpecialAttendances} 条`;
+      if (recalculation.skippedRecords) message += `。${recalculation.skippedRecords} 条历史依据不完整，保留原分值`;
+      return { version, ...recalculation, message };
     });
   }
 

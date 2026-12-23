@@ -1,3 +1,5 @@
+import type { TrainingMemberCategory } from './training-planner';
+
 export type AttendanceSessionType = 'TRAINING' | 'TASK';
 
 interface SessionKind { sessionType?: AttendanceSessionType; trainingPeriod?: string }
@@ -6,8 +8,12 @@ export function attendanceSessionType(session: SessionKind): AttendanceSessionTy
   return session.sessionType ?? (session.trainingPeriod === 'TASK' ? 'TASK' : 'TRAINING');
 }
 
-export function attendanceAudienceLabel(session: SessionKind & { targetGroupName?: string | null; targetSquadronName?: string | null }) {
-  return attendanceSessionType(session) === 'TASK' ? '出任务名单' : session.targetGroupName || session.targetSquadronName || '全队';
+export function attendanceAudienceLabel(session: SessionKind & {
+  targetGroupName?: string | null; targetSquadronName?: string | null; targetMemberCategory?: TrainingMemberCategory | null;
+}) {
+  if (attendanceSessionType(session) === 'TASK') return '出任务名单';
+  const category = session.targetMemberCategory === 'RESERVE' ? '预备役' : session.targetMemberCategory === 'FORMAL' ? '正式役' : '';
+  return [session.targetGroupName || session.targetSquadronName, category].filter(Boolean).join(' · ') || '全队';
 }
 
 export function attendanceRouteName(type: AttendanceSessionType) {

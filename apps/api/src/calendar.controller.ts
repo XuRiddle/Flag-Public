@@ -28,7 +28,7 @@ export class CalendarController {
       ts.training_period AS "trainingPeriod",ts.task_size AS "taskSize",ts.task_notes AS "taskNotes",
       ts.location,ts.status,ts.finalized_at AS "finalizedAt",ts.semester_id AS "semesterId",
       s.name AS "semesterName",s.is_active AS "isCurrentSemester",ts.target_squadron_id AS "targetSquadronId",
-      sq.name AS "targetSquadronName",ts.target_group_id AS "targetGroupId",ts.target_group_name AS "targetGroupName",
+      sq.name AS "targetSquadronName",ts.target_group_id AS "targetGroupId",ts.target_group_name AS "targetGroupName",ts.target_member_category AS "targetMemberCategory",
       creator.display_name AS "createdByName"
       FROM training_sessions ts JOIN semesters s ON s.id=ts.semester_id
       LEFT JOIN squadrons sq ON sq.id=ts.target_squadron_id LEFT JOIN users creator ON creator.id=ts.created_by

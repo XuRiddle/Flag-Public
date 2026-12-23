@@ -5,14 +5,17 @@ const actionLabels: Record<string, string> = {
   'organization.position.update': '调整职务与权限',
   'organization.appointments.update': '调整部门归属与任职',
   'developer.seasonal_effects.update': '调整全站季节特效',
-  'developer.christmas_decor.update': '调整全站圣诞装饰',
+  'developer.christmas_decor.update': '调整全站节日装饰',
+  'developer.monitor.update': '修改服务检查设置',
   'developer.login_appearance.update': '调整全站登录页外观',
   'notification.send': '发布队务通知或催办',
   'notification.retry': '重试失败的通知邮件',
+  'notification.schedule': '预约发送邮件',
+  'notification.schedule.cancel': '取消邮件预约',
   'notification.image_settings.update': '调整邮件图片限制',
   'attendance.session.finalize': '封账训练场次',
-  'attendance.session.auto_close': '自动保存并关闭训练场次',
-  'attendance.session.auto_finalize': '自动封账训练场次',
+  'attendance.session.auto_close': '自动保存并关闭考勤场次',
+  'attendance.session.auto_finalize': '自动封账考勤场次',
   'attendance.automation.update': '调整考勤自动处理时间',
   'profile.contacts.update': '修改本人联系方式',
   'profile.personal_info.update': '修改本人尺码与个人资料',
@@ -69,6 +72,8 @@ const actionLabels: Record<string, string> = {
   'training.group.seal': '封存备赛小组',
   'training.group.delete': '删除备赛小组',
   'attendance.session.update': '修改训练场次',
+  'attendance.training.roster.update': '调整训练人员',
+  'attendance.task.roster.update': '调整任务人员',
   'attendance.session.cancel': '取消考勤场次',
   'attendance.session.delete': '彻底抹除考勤场次',
   'score_event.create': '新增计分',
@@ -106,9 +111,11 @@ const actionLabels: Record<string, string> = {
   'semester.review_start': '进入结算复核',
   'semester.review_cancel': '退出结算复核',
   'semester.close': '完成学期封账',
+  'semester.recalculate': '生成学期重算版本',
   'semester.transition.apply': '执行换届初始化',
   'report.leaves.export': '导出请假记录',
   'report.semester.export': '导出学期综合工作簿',
+  'report.volunteer_hours.export': '导出志愿时长表',
   'report.members.export': '导出人员信息与尺码',
   'business.snapshot.export': '导出业务数据快照',
 };
@@ -117,7 +124,7 @@ const entityLabels: Record<string, string> = {
   organization_department: '部门',
   organization_position: '职务',
   seasonal_effect_settings: '全站季节特效',
-  christmas_decor_settings: '全站圣诞装饰',
+  christmas_decor_settings: '全站节日装饰',
   login_appearance_settings: '全站登录页外观',
   team_notification: '队务通知',
   notification_image_settings: '邮件图片设置',
@@ -135,6 +142,8 @@ const entityLabels: Record<string, string> = {
   leave_request: '请假申请',
   leave_history: '已封账请假历史',
   training_session: '训练或任务场次',
+  attendance_automation_settings: '考勤自动处理设置',
+  developer_monitor_settings: '服务检查设置',
   score_event: '计分记录',
   asset_category: '物资类别',
   asset_category_proposal: '物资类别申请',
@@ -203,6 +212,8 @@ const detailKeyLabels: Record<string, string> = {
   noteId: '待办编号',
   content: '内容',
   automatic: '自动完成',
+  defaultedCount: '自动补登记人数',
+  closedAt: '关闭时间',
   automaticallyApproved: '是否自动批准',
   triggeredBy: '触发动作',
   approverIds: '审批人快照',
@@ -220,6 +231,8 @@ const detailKeyLabels: Record<string, string> = {
   lockedUntil: '锁定截止时间',
   invalidatedExistingSessions: '旧会话已失效',
   finalizedCount: '封账人数',
+  revisionId: '版本编号', edition: '结算版本', changedMembers: '变动人数',
+  changedRecords: '变动记录数', skippedRecords: '保留原值的记录数', oldHours: '原总时长', newHours: '新总时长',
   semesterId: '学期编号',
   semesterName: '学期名称',
   sourceSemesterId: '来源学期编号',
@@ -268,6 +281,11 @@ export function auditModule(action: string) {
 
 function detailValue(key: string, value: unknown): string {
   if (sensitiveKeyPattern.test(key)) return '[已隐藏]';
+  if ((key === 'before' || key === 'after') && value && typeof value === 'object' && 'intervalSeconds' in value
+    && 'slowMs' in value && 'timeoutMs' in value) {
+    return `${value.intervalSeconds ? '每 ' + value.intervalSeconds + ' 秒' : '手动检查'}，慢响应 ${value.slowMs} 毫秒，超时 ${value.timeoutMs} 毫秒`;
+  }
+  if (key === 'sessionType' && (value === 'TRAINING' || value === 'TASK')) return value === 'TASK' ? '任务' : '训练';
   if (value === null || value === undefined || value === '') return '无';
   if (typeof value === 'boolean') return value ? '是' : '否';
   if (typeof value === 'string') return valueLabels[value] ?? value;

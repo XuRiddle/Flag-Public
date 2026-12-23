@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import ChineseDateInput from '../components/ChineseDateInput.vue';
 import { formatChineseDateTime } from '../date-display';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
@@ -7,12 +8,12 @@ import { IconBell, IconCalendarCheck, IconChecks, IconEye, IconMail, IconPhoto, 
 import { api, apiBlob, ApiError } from '../api';
 import EmptyState from '../components/EmptyState.vue';
 import MailTemplatePicker from '../components/MailTemplatePicker.vue';
-import { emailReasonLabels, emailStatusLabels, notificationRequestId, notificationSourceLabels, notificationSourceLink, reminderOptionLabels, reminderStage, reminderSummaryFields, type NotificationImageLimits, type Reminder, type SessionReminderSummary } from '../notifications';
+import { emailReasonLabels, emailStatusLabels, notificationRequestId, notificationSourceLabels, notificationSourceLink, reminderOptionLabels, reminderStage, reminderSummaryFields, shanghaiMailSchedule, type NotificationImageLimits, type Reminder, type SessionReminderSummary } from '../notifications';
 
 interface Member { id: string; displayName: string; email: string | null; hasEmail: boolean; squadIds: string[]; squadronIds: string[]; groupIds: string[] }
 interface Context { canCompose: boolean; canNotifySessions: boolean; mailEnabled: boolean; from?: string; dailyLimit?: number; imageLimits?: NotificationImageLimits; members: Member[]; groups: { id: string; name: string; kind: string }[]; semester: { id: string; name: string } | null }
 type MailKind = 'NOTICE' | 'SESSION' | 'REMINDER';
-interface Draft { recipientIds?: string[]; title?: string; body?: string; dueAt?: string; sourceType?: string; sourceId?: string; customTitle?: string; supplement?: string }
+interface Draft { recipientIds?: string[]; title?: string; body?: string; dueAt?: string; scheduledAt?: string; sourceType?: string; sourceId?: string; customTitle?: string; supplement?: string }
 interface SubmitDraft extends Draft { requestId: string; previewHash: string }
 interface MailImage { filename: string; url: string }
 interface DraftImage extends MailImage { file: File }
@@ -20,11 +21,13 @@ interface SentImage { position: number; filename: string }
 interface Preview {
   previewHash: string; title: string; body: string; total: number; emailCount: number;
   recipients: Pick<Member, 'id' | 'displayName' | 'email' | 'hasEmail'>[]; coolingUntil: string | null; dueAt: string | null;
+  scheduledAt?: string | null;
   sessionSummary?: SessionReminderSummary;
   emailPreview?: { subject: string; text: string; fromName: string; fromAddress: string; recipientName: string; personalizedLinks: boolean };
 }
-interface Notification { id: string; title: string; senderName: string; createdAt: string; total: number; submitted: number; failed: number; queued: number; uncertain: number }
-interface Detail { id: string; title: string; body: string; senderName: string; createdAt: string; dueAt: string | null; sourceType: string | null; sourceId: string | null; isSender: boolean; images?: SentImage[]; recipients: { id: string; displayName: string; email: string | null; emailStatus: string; emailReason: string | null; attempts: number }[] }
+interface MailSchedule { scheduledAt?: string | null; cancelledAt?: string | null }
+interface Notification extends MailSchedule { id: string; title: string; senderName: string; createdAt: string; total: number; submitted: number; failed: number; queued: number; uncertain: number }
+interface Detail extends MailSchedule { id: string; title: string; body: string; senderName: string; createdAt: string; dueAt: string | null; sourceType: string | null; sourceId: string | null; isSender: boolean; canCancel?: boolean; images?: SentImage[]; recipients: { id: string; displayName: string; email: string | null; emailStatus: string; emailReason: string | null; attempts: number }[] }
 const imageTypes = ['image/jpeg', 'image/png', 'image/gif'];
 const maxImages = 4;
 const bytesPerMiB = 1024 * 1024;
@@ -62,7 +65,7 @@ const previewEmail = computed(() => ({
 const sendPending = ref(false);
 const sendProgress = ref(0);
 const sendSeconds = computed(() => Math.max(1, Math.ceil(3 * (1 - sendProgress.value))));
-const form = reactive({ kind: 'NOTICE' as MailKind, reminder: '', title: '', body: '', dueAt: '', recipientIds: [] as string[], search: '', group: '' });
+const form = reactive({ kind: 'NOTICE' as MailKind, reminder: '', title: '', body: '', dueAt: '', sendMode: 'NOW', scheduledLocal: '', recipientIds: [] as string[], search: '', group: '' });
 const linkedCopy = reactive({ SESSION: { title: '', body: '' }, REMINDER: { title: '', body: '' } });
 const editorCopy = computed(() => form.kind === 'NOTICE' ? form : linkedCopy[form.kind]);
 const imageInput = ref<HTMLInputElement | null>(null);
@@ -102,7 +105,7 @@ function cancelSend() {
   sendPending.value = false; sendProgress.value = 0;
 }
 function changed() { cancelSend(); preview.value = null; submittedDraft = null; requestId = ''; }
-watch(() => [form.kind, form.reminder, editorCopy.value.title, editorCopy.value.body, form.dueAt, selectedImages.value, ...form.recipientIds], changed, { flush: 'sync' });
+watch(() => [form.kind, form.reminder, editorCopy.value.title, editorCopy.value.body, form.dueAt, form.sendMode, form.scheduledLocal, selectedImages.value, ...form.recipientIds], changed, { flush: 'sync' });
 watch(() => route.fullPath, cancelSend, { flush: 'sync' });
 watch(composer, (open) => { if (!open) cancelSend(); }, { flush: 'sync' });
 
@@ -279,7 +282,12 @@ async function buildPreview() {
     if (form.kind !== 'NOTICE' && !source) throw new Error(form.kind === 'SESSION' ? '请选择需要提醒的训练或任务场次' : '请选择需要催办的事项');
     const title = editorCopy.value.title.trim();
     const body = editorCopy.value.body.trim();
+    const scheduledAt = form.sendMode === 'SCHEDULED' ? shanghaiMailSchedule(form.scheduledLocal) : null;
+    if (form.sendMode === 'SCHEDULED' && (!scheduledAt || new Date(scheduledAt).getTime() <= Date.now())) {
+      throw new Error('请选择晚于当前时间的计划发送时间（北京时间）');
+    }
     const draft: Draft = {
+      ...(scheduledAt ? { scheduledAt } : {}),
       ...(form.kind !== 'SESSION' && form.dueAt ? { dueAt: new Date(form.dueAt).toISOString() } : {}),
       ...(source && form.kind !== 'NOTICE'
         ? { sourceType: source.sourceType, sourceId: source.id, ...(title ? { customTitle: title } : {}), ...(body ? { supplement: body } : {}) }
@@ -299,7 +307,7 @@ async function buildPreview() {
   finally { busy.value = false; }
 }
 function send() {
-  if (sendPending.value) { cancelSend(); notice.value = '已撤销，本次邮件尚未提交'; return; }
+  if (sendPending.value) { cancelSend(); notice.value = preview.value?.scheduledAt ? '已撤销，本次预约尚未提交' : '已撤销，本次邮件尚未提交'; return; }
   if (disposed || busy.value || !preview.value || !submittedDraft || preview.value.coolingUntil) return;
   if (!context.value?.mailEnabled) { error.value = '邮件服务尚未启用，请联系管理员完成邮箱配置'; return; }
   const revision = ++sendRevision;
@@ -327,7 +335,7 @@ async function submitSend() {
       error.value = reason.message;
       await refreshImageLimits();
     } else {
-      error.value = `${message(reason, '提交失败')}。如遇网络中断，可保留当前预览再次提交，系统会核对是否已经发送。`;
+      error.value = `${message(reason, '提交失败')}。如遇网络中断，可保留当前预览再次提交，系统会核对是否已有发送记录。`;
     }
   }
   finally { busy.value = false; }
@@ -341,6 +349,20 @@ async function retry() {
     notice.value = result.message; if (route.query.id === id) await openDetail(id); await loadList();
   } catch (reason) { error.value = message(reason, '重试失败'); }
   finally { busy.value = false; }
+}
+async function cancelScheduled() {
+  if (!detail.value?.canCancel || busy.value || !window.confirm('确定取消这批定时邮件吗？')) return;
+  const id = detail.value.id;
+  busy.value = true; error.value = ''; notice.value = '';
+  try {
+    const result = await api<{ message: string }>(`/notifications/${id}/cancel`, { method: 'POST' });
+    notice.value = result.message;
+  } catch (reason) { error.value = message(reason, '预约取消失败'); }
+  finally {
+    if (route.query.id === id) await openDetail(id);
+    if (historyOpen.value) await loadList();
+    busy.value = false;
+  }
 }
 watch(() => route.query.id, (id) => {
   if (typeof id === 'string') { openHistory(); void openDetail(id); }
@@ -376,27 +398,24 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="page-heading-row">
-    <div><p class="eyebrow">邮件沟通</p><h2>通知与催办</h2><p>向队员发送邮件通知或事项催办，并查看逐人的投递记录。</p></div>
+  <PageHeading eyebrow="邮件沟通" title="通知与催办">
     <div class="notification-actions">
-      <RouterLink class="secondary-button" to="/inbox">返回消息待办</RouterLink>
+      <RouterLink class="secondary-button" to="/inbox">消息待办</RouterLink>
       <button ref="historyTrigger" class="secondary-button" type="button" :disabled="busy || sendPending" @click="openHistory()">我的发送记录</button>
     </div>
-  </section>
-  <p v-if="error && !historyOpen" class="alert error" role="alert">{{ error }}</p>
-  <p v-if="notice" class="alert success" role="status">{{ notice }}</p>
-  <p v-if="context && !context.mailEnabled" class="alert error" role="status">邮件服务尚未启用，请联系管理员完成邮箱配置后发送。</p>
-
-  <nav v-if="composer" class="section-tabs" aria-label="邮件类型">
+  </PageHeading>
+  <nav v-if="composer" class="section-tabs adaptive-tabs" aria-label="邮件类型">
     <button v-if="context?.canCompose" type="button" :aria-pressed="form.kind === 'NOTICE'" :disabled="busy || sendPending" @click="startComposer('NOTICE')"><IconMail :size="18" :stroke-width="1.7" aria-hidden="true" />普通邮件</button>
     <button v-if="context?.canNotifySessions" type="button" :aria-pressed="form.kind === 'SESSION'" :disabled="busy || sendPending" @click="startComposer('SESSION')"><IconCalendarCheck :size="18" :stroke-width="1.7" aria-hidden="true" />训练与任务提醒</button>
     <button v-if="businessReminders.length" type="button" :aria-pressed="form.kind === 'REMINDER'" :disabled="busy || sendPending" @click="startComposer('REMINDER')"><IconBell :size="18" :stroke-width="1.7" aria-hidden="true" />事项催办</button>
   </nav>
+  <p v-if="error && !historyOpen" class="alert error" role="alert">{{ error }}</p>
+  <p v-if="notice" class="alert success" role="status">{{ notice }}</p>
+  <p v-if="context && !context.mailEnabled" class="alert error" role="status">邮件服务尚未启用，请联系管理员完成邮箱配置后发送。</p>
   <section v-if="composer" class="panel notification-composer" aria-label="编写邮件">
-    <div class="panel-heading"><div><p class="eyebrow">{{ form.kind === 'SESSION' ? '提醒参加人员' : form.kind === 'REMINDER' ? '跟进现有事项' : '发送队务邮件' }}</p><h3>{{ form.kind === 'SESSION' ? '训练与任务邮件提醒' : form.kind === 'REMINDER' ? '邮件催办' : '编写邮件' }}</h3></div></div>
     <form @submit.prevent="buildPreview">
       <fieldset :disabled="busy || sendPending" class="observer-fieldset">
-        <label v-if="form.kind !== 'NOTICE'" class="field-label"><span>{{ form.kind === 'SESSION' ? '训练或任务场次' : '催办事项' }}</span><select v-model="form.reminder" required><option value="">{{ form.kind === 'SESSION' ? '请选择需要提醒的场次' : '请选择待办' }}</option><optgroup v-for="group in reminderGroups" :key="group.sourceType" :label="`${group.label}（${group.items.length}）`"><option v-for="r in group.items" :key="`${r.sourceType}:${r.id}`" :value="`${r.sourceType}:${r.id}`">{{ reminderLabels.get(`${r.sourceType}:${r.id}`) }}</option></optgroup></select><small>{{ form.kind === 'SESSION' ? '按本场参加名单生成邮件，排除已批准请假、考勤登记为请假及无有效邮箱的人员。同一场次相同安排对相同收件人 24 小时内不重复提醒。' : '选项按日期、场次及申请类型区分；选中后可在下方核对详情。按当前审批关系确定收件人，同一事项 24 小时内不重复催办。' }}</small></label>
+        <label v-if="form.kind !== 'NOTICE'" class="field-label"><span>{{ form.kind === 'SESSION' ? '训练或任务场次' : '催办事项' }}</span><select v-model="form.reminder" required><option value="">{{ form.kind === 'SESSION' ? '请选择需要提醒的场次' : '请选择待办' }}</option><optgroup v-for="group in reminderGroups" :key="group.sourceType" :label="`${group.label}（${group.items.length}）`"><option v-for="r in group.items" :key="`${r.sourceType}:${r.id}`" :value="`${r.sourceType}:${r.id}`">{{ reminderLabels.get(`${r.sourceType}:${r.id}`) }}</option></optgroup></select><small>{{ form.kind === 'SESSION' ? '按本场参加名单生成邮件，排除已批准请假、考勤登记为请假及无有效邮箱的人员。同一场次相同安排对相同收件人 24 小时内不重复提醒。' : '按当前审批关系确定收件人，同一事项 24 小时内不重复催办。' }}</small></label>
         <MailTemplatePicker :kind="form.kind" :title="editorCopy.title" :body="editorCopy.body" @apply="applyTemplate" />
         <label class="field-label"><span>{{ form.kind === 'NOTICE' ? '邮件主题' : '邮件主题（选填）' }}</span>
           <input v-model="editorCopy.title" maxlength="120" :required="form.kind === 'NOTICE'"
@@ -417,8 +436,8 @@ onBeforeUnmount(() => {
             <span v-if="selectedImages.length" class="muted" role="status">已选 {{ selectedImages.length }} / {{ maxImages }} 张</span>
           </div>
           <small id="notification-image-hint">
-            图片显示在邮件正文下方。支持 JPG、PNG、GIF，每封最多 {{ maxImages }} 张。
-            <template v-if="imageLimits">单张上限 {{ imageLimits.maxImageMiB }} MiB，合计上限 {{ imageLimits.maxTotalMiB }} MiB。</template>
+            JPG、PNG、GIF，最多 {{ maxImages }} 张。
+            <template v-if="imageLimits">每张 ≤ {{ imageLimits.maxImageMiB }} MiB，共 ≤ {{ imageLimits.maxTotalMiB }} MiB。</template>
           </small>
           <p v-if="imageError" class="alert error" role="alert">{{ imageError }}</p>
           <ul v-if="selectedImages.length" class="notification-image-selections" aria-label="已选图片">
@@ -436,7 +455,7 @@ onBeforeUnmount(() => {
             <label v-for="m in filteredMembers" :key="m.id" class="notification-recipient" :class="{ selected: selected.has(m.id) }"><input type="checkbox" :checked="selected.has(m.id)" @change="chooseMember(m.id)" /><span><strong>{{ m.displayName }}</strong><small>{{ m.email || '未填写有效邮箱' }}</small></span></label>
             <p v-if="!filteredMembers.length" class="muted">当前筛选下没有已填写有效格式邮箱的队员。</p>
           </div>
-          <p class="muted">仅显示你当前管理范围内已填写有效格式邮箱的队员。邮箱格式有效尚不代表已验证邮箱归属。</p>
+          <p class="muted">仅列出管理范围内邮箱格式有效的队员，请核对收件地址。</p>
         </template>
         <section v-if="form.kind !== 'NOTICE' && selectedReminder" class="notification-reminder-summary" aria-label="所选事项信息" aria-live="polite">
           <div class="notification-reminder-heading"><strong>{{ notificationSourceLabels[selectedReminder.sourceType] }} · 已选择的事项</strong><span v-if="reminderStage(selectedReminder)" class="status-pill">{{ reminderStage(selectedReminder) }}</span></div>
@@ -446,11 +465,15 @@ onBeforeUnmount(() => {
           <label v-if="form.kind !== 'SESSION'" class="field-label"><span>截止时间（选填）</span><ChineseDateInput v-model="form.dueAt" type="datetime-local" /></label>
           <div class="notification-sender"><span>发件邮箱</span><strong>{{ context?.from || '尚未配置' }}</strong><small>{{ context?.mailEnabled ? '通过队伍邮箱发送' : '邮件服务未启用' }}</small></div>
         </div>
+        <div class="notification-options">
+          <label class="field-label"><span>发送方式</span><select v-model="form.sendMode"><option value="NOW">立即发送</option><option value="SCHEDULED">定时发送</option></select></label>
+          <label v-if="form.sendMode === 'SCHEDULED'" class="field-label"><span>计划发送时间（北京时间）</span><ChineseDateInput v-model="form.scheduledLocal" type="datetime-local" required /><small>预约后由服务器到点处理，可以关闭页面。</small></label>
+        </div>
         <button class="primary-button notification-preview-button" type="submit" :disabled="!context?.mailEnabled"><IconEye aria-hidden="true" />{{ busy ? '正在处理…' : '预览邮件与收件人' }}</button>
       </fieldset>
     </form>
     <section v-if="preview" ref="previewPanel" class="notification-preview" aria-labelledby="notification-preview-title" tabindex="-1">
-      <div class="notification-preview-heading"><h3 id="notification-preview-title">发送预览</h3><span>先核对邮件正文，再确认收件对象</span></div>
+      <div class="notification-preview-heading"><h3 id="notification-preview-title">发送预览</h3></div>
 
       <article class="notification-email-paper" aria-label="邮件正文预览">
         <header class="notification-email-header">
@@ -458,6 +481,7 @@ onBeforeUnmount(() => {
           <div><p class="notification-preview-kicker">邮件主题</p><h4>{{ previewEmail.subject }}</h4></div>
         </header>
         <div class="notification-email-from"><span>发件人</span><strong>{{ previewEmail.fromName }}</strong><span>{{ previewEmail.fromAddress }}</span></div>
+        <div v-if="preview.scheduledAt" class="notification-email-from"><span>计划发送（北京时间）</span><strong>{{ timeText(preview.scheduledAt) }}</strong></div>
         <p v-if="preview.emailPreview?.personalizedLinks" class="notification-email-personalized">以下展示{{ preview.emailPreview.recipientName }}收到的正文；其他队员的办理入口会根据其权限生成。</p>
         <div class="notification-email-text" tabindex="0" aria-label="邮件正文">
           <p v-if="previewEmail.text">{{ previewEmail.text }}</p>
@@ -486,24 +510,24 @@ onBeforeUnmount(() => {
       </section>
 
       <footer class="notification-preview-footer">
-        <p v-if="preview.coolingUntil" class="alert error">这些收件人已收到过该事项的催办，请在 {{ timeText(preview.coolingUntil) }} 后再发送。</p>
-        <button class="primary-button notification-send-button" :class="{ pending: sendPending }" type="button" :disabled="busy || !context?.mailEnabled || !preview.emailCount || Boolean(preview.coolingUntil)" @click="send">
+        <p v-if="preview.coolingUntil" class="alert error">同一事项与已有邮件的发送时间间隔不足 24 小时，可安排在 {{ timeText(preview.coolingUntil) }} 后发送。</p>
+        <button class="primary-button featured-action notification-send-button" :class="{ pending: sendPending }" type="button" :disabled="busy || !context?.mailEnabled || !preview.emailCount || Boolean(preview.coolingUntil)" @click="send">
           <span v-if="sendPending" class="notification-send-progress" aria-hidden="true" :style="{ transform: `scaleX(${sendProgress})` }"></span>
-          <span class="notification-send-label" aria-live="polite">{{ sendPending ? `${sendSeconds} 秒后发送` : busy ? '正在提交…' : `确认发送 ${preview.emailCount} 封邮件` }}</span><strong v-if="sendPending" class="notification-send-undo">撤销发送</strong>
+          <span class="notification-send-label" aria-live="polite">{{ sendPending ? `${sendSeconds} 秒后${preview.scheduledAt ? '提交预约' : '发送'}` : busy ? '正在提交…' : `确认${preview.scheduledAt ? '预约' : '发送'} ${preview.emailCount} 封邮件` }}</span><strong v-if="sendPending" class="notification-send-undo">{{ preview.scheduledAt ? '撤销提交' : '撤销发送' }}</strong>
         </button>
-        <p class="notification-send-hint muted" role="status">{{ sendPending ? '邮件尚未提交，点击整个进度按钮可撤销；离开页面也会取消。' : '点击确认后有 3 秒撤销时间，倒计时结束才提交发送。' }}</p>
+        <p class="notification-send-hint muted" role="status">{{ sendPending ? '尚未提交。点击进度按钮或离开页面可撤销。' : preview.scheduledAt ? '确认后有 3 秒撤销时间。预约成功后可在发送记录中管理。' : '点击确认后有 3 秒撤销时间，倒计时结束才提交发送。' }}</p>
       </footer>
     </section>
   </section>
 
   <div v-if="historyOpen" class="modal-backdrop" @click.self="closeHistory" @keydown="historyKeydown">
     <section ref="historyDialog" class="modal-card notification-history-dialog" role="dialog" aria-modal="true" aria-labelledby="notification-history-title" tabindex="-1">
-      <div class="modal-heading"><div><p class="eyebrow">邮件投递历史</p><h3 id="notification-history-title">我的发送记录</h3></div><button class="secondary-button compact" type="button" :disabled="busy" aria-label="关闭发送记录" @click="closeHistory">关闭</button></div>
+      <div class="modal-heading"><div><h3 id="notification-history-title">我的发送记录</h3></div><button class="secondary-button compact" type="button" :disabled="busy" aria-label="关闭发送记录" @click="closeHistory">关闭</button></div>
       <p v-if="error" class="alert error" role="alert">{{ error }}</p>
   <section v-if="detailLoading || detail" class="panel notification-detail" aria-label="通知详情">
     <p v-if="detailLoading && !detail" class="muted" role="status">正在读取通知详情…</p>
     <template v-else-if="detail">
-      <div class="panel-heading"><div><p class="eyebrow">邮件发送记录</p><h3>{{ detail.title }}</h3><p class="muted">{{ detail.senderName }} · {{ timeText(detail.createdAt) }}</p></div><button class="secondary-button compact" type="button" :disabled="busy" @click="router.replace('/notifications')">关闭详情</button></div>
+      <div class="panel-heading"><div><h3>{{ detail.title }}</h3><p class="muted">{{ detail.senderName }} · {{ timeText(detail.createdAt) }}</p></div><button class="secondary-button compact" type="button" :disabled="busy" @click="router.replace('/notifications')">关闭详情</button></div>
       <p v-if="detail.body" class="notification-body">{{ detail.body }}</p>
       <ul v-if="detailImages.length" class="notification-inline-images" aria-label="已发送的图片">
         <li v-for="image in detailImages" :key="image.url"><img :src="image.url" :alt="image.filename" /></li>
@@ -511,7 +535,9 @@ onBeforeUnmount(() => {
       <p v-else-if="detailImageError" class="muted" role="status">图片加载失败。<button class="text-button" type="button" @click="loadDetailImages(detail)">重试加载图片</button></p>
       <p v-else-if="detail.images?.length" class="muted" role="status">正在加载已发送的图片…</p>
       <p v-if="detail.dueAt">截止时间：{{ timeText(detail.dueAt) }}</p>
-      <div class="notification-actions"><RouterLink v-if="detail.sourceType" class="secondary-button" :to="notificationSourceLink(detail.sourceType, detail.sourceId)">{{ detail.sourceType === 'SESSION' ? '查看本场训练或任务' : `前往办理${notificationSourceLabels[detail.sourceType]}` }}</RouterLink><button v-if="canRetry" class="secondary-button" type="button" :disabled="busy" @click="retry">重试失败邮件</button></div>
+      <p v-if="detail.scheduledAt">计划发送（北京时间）{{ timeText(detail.scheduledAt) }}</p>
+      <p v-if="detail.cancelledAt" class="muted">预约已于 {{ timeText(detail.cancelledAt) }} 取消。</p>
+      <div class="notification-actions"><RouterLink v-if="detail.sourceType" class="secondary-button" :to="notificationSourceLink(detail.sourceType, detail.sourceId)">{{ detail.sourceType === 'SESSION' ? '查看本场训练或任务' : `前往办理${notificationSourceLabels[detail.sourceType]}` }}</RouterLink><button v-if="detail.canCancel" class="secondary-button" type="button" :disabled="busy" @click="cancelScheduled">取消预约</button><button v-if="canRetry" class="secondary-button" type="button" :disabled="busy" @click="retry">重试失败邮件</button></div>
       <p class="muted notification-status-hint">“已提交邮件服务器”表示发件服务器已接受，不代表对方已收到或阅读。失败邮件重试间隔至少一分钟；结果不确定的邮件不自动重发。</p>
       <div class="data-table-wrap"><table class="data-table"><caption class="notification-table-caption">收件人与投递记录</caption><thead><tr><th>队员</th><th>邮件状态</th></tr></thead><tbody><tr v-for="r in detail.recipients" :key="r.id"><td><strong>{{ r.displayName }}</strong><small>{{ r.email || '未记录邮件地址' }}</small></td><td>{{ emailStatusLabels[r.emailStatus] }}<small v-if="r.emailReason">{{ emailReasonLabels[r.emailReason] || '请联系管理员核查' }}</small></td></tr></tbody></table></div>
     </template>
@@ -521,7 +547,7 @@ onBeforeUnmount(() => {
     <div class="panel-heading"><h4>发送记录列表</h4><button class="secondary-button compact" type="button" :disabled="loading || busy" @click="loadList">刷新</button></div>
     <p v-if="loading" class="muted" role="status">正在读取发送记录…</p>
     <EmptyState v-else-if="!items.length" title="还没有发送记录" description="发送邮件后，可在这里查看收件人和投递结果。" />
-    <div v-else class="notification-list"><button v-for="n in items" :key="n.id" class="notification-list-item" type="button" @click="router.replace({ path: '/notifications', query: { id: n.id } })"><span><strong>{{ n.title }}</strong><small>{{ n.senderName }} · {{ timeText(n.createdAt) }}</small></span><span class="notification-list-counts">{{ n.total }} 名收件人<small>已提交 {{ n.submitted }} · 等待 {{ n.queued }} · 失败 {{ n.failed }} · 不确定 {{ n.uncertain }}</small></span></button></div>
+    <div v-else class="notification-list"><button v-for="n in items" :key="n.id" class="notification-list-item" type="button" @click="router.replace({ path: '/notifications', query: { id: n.id } })"><span><strong>{{ n.title }}</strong><small>{{ n.senderName }} · {{ timeText(n.createdAt) }}</small><small v-if="n.cancelledAt">预约已取消</small><small v-else-if="n.scheduledAt">计划发送 {{ timeText(n.scheduledAt) }}</small></span><span class="notification-list-counts">{{ n.total }} 名收件人<small>已提交 {{ n.submitted }} · 等待 {{ n.queued }} · 失败 {{ n.failed }} · 不确定 {{ n.uncertain }}</small></span></button></div>
     <div class="notification-pagination"><button class="secondary-button compact" type="button" :disabled="loading || page <= 1" @click="page--; loadList()">上一页</button><span>第 {{ page }} 页</span><button class="secondary-button compact" type="button" :disabled="loading || !hasMore" @click="page++; loadList()">下一页</button></div>
   </section>
     </section>
@@ -529,7 +555,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.notification-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.notification-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 680px) {
+  .page-tools .notification-actions { width: 100%; }
+  .page-tools .notification-actions > * { flex: 1; }
+}
 .notification-reminder-summary { min-width: 0; padding: 18px; color: var(--ink); border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); }
 .notification-reminder-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .notification-reminder-summary dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 16px 0 0; }
@@ -575,7 +605,9 @@ onBeforeUnmount(() => {
 .notification-detail .panel-heading>div,.notification-composer .panel-heading>div { min-width: 0; }
 .notification-detail h3,.notification-preview h3 { overflow-wrap: anywhere; }
 .notification-composer form { display: grid; gap: 18px; }
-.notification-composer fieldset { display: grid; gap: 18px; min-width: 0; }
+.notification-composer fieldset { display: grid; gap: var(--section-gap); min-width: 0; }
+.notification-composer .field-label { margin-block: 0; }
+.notification-composer .notification-image-picker { margin-block: 0; }
 .notification-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; align-items: end; }
 .notification-options.notification-session-options { grid-template-columns: minmax(0,1fr); }
 .notification-sender { display: grid; gap: 6px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); color: var(--ink); overflow-wrap: anywhere; }

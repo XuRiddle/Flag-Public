@@ -331,7 +331,8 @@ test('日历指定时段仍预填单日训练，通用新建沿用批量训练�
   });
   await calendar.mount();
   assert.equal(calendar.batch.value, false); assert.equal(calendar.form.sessionDate, '2026-11-08');
-  assert.equal(calendar.single.trainingPeriod, ''); assert.equal(calendar.single.scheduledTime, '19:30');
+  assert.equal(calendar.single.trainingPeriod, 'WEEKEND'); assert.equal(calendar.single.scheduledTime, '19:30');
+  assert.equal(calendar.single.endTime, '22:30');
   const general = setup('components/TrainingSessionForm.vue', 'batch,form', {
     defineProps: () => ({ initialSessionType: 'TRAINING' }), api: async () => context,
   });
@@ -339,6 +340,193 @@ test('日历指定时段仍预填单日训练，通用新建沿用批量训练�
   assert.equal(general.batch.value, true); assert.equal(general.form.sessionType, 'TRAINING');
   assert.deepEqual(plain(general.form.weekdays), context.defaults.weekdays);
   assert.equal(general.form.location, context.defaults.location);
+});
+
+test('发布时切换参训身份会套用独立时间、地点与星期，预览后仍可手动修改', async () => {
+  const configured = { ...context, defaults: { ...context.defaults, byMemberCategory: {
+    RESERVE: { smallTime: '07:15', largeTime: '08:30', location: '南操场', weekdays: [2, 4] },
+    FORMAL: { smallTime: '19:15', largeTime: '16:30', location: '北操场', weekdays: [3, 5] },
+  } } };
+  const written = [];
+  const state = setup('components/TrainingSessionForm.vue', 'form,batch,plans,single,choose,selectMemberCategory,formElement,submit,preview', {
+    api: async (endpoint, options) => {
+      if (!options) return configured;
+      written.push({ endpoint, body: JSON.parse(options.body) });
+      return { items: [], createCount: 0 };
+    },
+  });
+  await state.mount();
+  state.formElement.value = { reportValidity: () => true };
+  state.selectMemberCategory('RESERVE');
+  assert.equal(state.form.location, '南操场');
+  assert.deepEqual(plain(state.form.weekdays), [2, 4]);
+  await state.submit();
+  assert.equal(written[0].endpoint, '/attendance/sessions/batch-preview');
+  assert.equal(written[0].body.targetMemberCategory, 'RESERVE');
+  assert.ok(written[0].body.weekdayPlans.every(plan => plan.scheduledTime === '07:15' && plan.endTime === '08:15'));
+  state.selectMemberCategory('FORMAL');
+  assert.equal(state.preview.value, null);
+  assert.equal(state.form.location, '北操场');
+  assert.deepEqual(plain(state.form.weekdays), [3, 5]);
+  state.batch.value = false;
+  state.form.sessionDate = '2026-11-08';
+  state.choose(state.single, 'WEEKEND');
+  assert.equal(state.single.scheduledTime, '16:30');
+  state.single.scheduledTime = '16:45';
+  state.single.endTime = '17:45';
+  await state.submit();
+  assert.equal(written[1].endpoint, '/attendance/sessions/preview');
+  assert.equal(written[1].body.targetMemberCategory, 'FORMAL');
+  assert.equal(written[1].body.scheduledTime, '16:45');
+  state.selectMemberCategory(null);
+  assert.equal(state.form.location, context.defaults.location);
+  assert.equal(state.single.scheduledTime, context.defaults.largeTime);
+});
+
+const weeklyConfig = {
+  ...context,
+  defaults: { ...context.defaults, weekdays: [3, 0], largeWeekdays: [3], byMemberCategory: {
+    RESERVE: { smallTime: '07:15', largeTime: '08:30', location: '南操场', weekdays: [3, 0], largeWeekdays: [0] },
+    FORMAL: { smallTime: '19:15', largeTime: '16:30', location: '北操场', weekdays: [3, 0], largeWeekdays: [] },
+  } },
+};
+test('单场按日期和身份切换大小训，手动调整及特殊训练时段可保留', async () => {
+  const state = setup('components/TrainingSessionForm.vue', 'form,single,singleBody,selectMemberCategory,choose', {
+    defineProps: () => ({ initialDate: '2026-11-08', initialSessionType: 'TRAINING' }),
+    api: async () => weeklyConfig,
+  });
+  await state.mount();
+  const plan = () => {
+    const { trainingPeriod, scheduledTime, endTime, location } = state.singleBody();
+    return [trainingPeriod, scheduledTime, endTime, location];
+  };
+  assert.deepEqual(plan(), ['WEEKDAY', '21:15', '22:15', '操场']);
+  state.choose(state.single, 'WEEKEND');
+  assert.deepEqual(plan(), ['WEEKEND', '18:30', '21:30', '操场']);
+  state.selectMemberCategory('RESERVE');
+  assert.deepEqual(plan(), ['WEEKEND', '08:30', '11:30', '南操场']);
+  state.selectMemberCategory('FORMAL');
+  assert.deepEqual(plan(), ['WEEKDAY', '19:15', '20:15', '北操场']);
+  state.selectMemberCategory(null);
+  state.form.sessionDate = '2026-11-11';
+  assert.deepEqual(plan(), ['WEEKEND', '18:30', '21:30', '操场']);
+  state.choose(state.single, 'SPECIAL');
+  state.single.scheduledTime = '13:10';
+  state.single.endTime = '14:40';
+  state.form.sessionDate = '2026-11-15';
+  state.selectMemberCategory('FORMAL');
+  assert.deepEqual(plan(), ['SPECIAL', '13:10', '14:40', '北操场']);
+});
+
+test('批量切换身份后重新计算每一天的默认类型，附加特殊训练仍可用', async () => {
+  const state = setup('components/TrainingSessionForm.vue', 'form,plans,batchBody,selectMemberCategory,specialTimes', {
+    api: async () => weeklyConfig,
+  });
+  await state.mount();
+  const plans = () => plain(state.batchBody().weekdayPlans).map(p => [p.weekday, p.trainingPeriod, p.scheduledTime]);
+  assert.deepEqual(plans(), [[3, 'WEEKEND', '18:30'], [0, 'WEEKDAY', '21:15']]);
+  state.selectMemberCategory('RESERVE');
+  assert.deepEqual(plans(), [[3, 'WEEKDAY', '07:15'], [0, 'WEEKEND', '08:30']]);
+  state.specialTimes[0] = [{ scheduledTime: '14:00', endTime: '15:00' }];
+  state.selectMemberCategory('FORMAL');
+  assert.deepEqual(plans(), [[3, 'WEEKDAY', '19:15'], [0, 'WEEKDAY', '19:15'], [0, 'SPECIAL', '14:00']]);
+});
+
+test('按身份与类型带入时长，日历自选时间和手工结束时间优先，跨日不自动回绕', async () => {
+  const config = structuredClone(weeklyConfig);
+  Object.assign(config.defaults, { smallDurationMinutes: 40, largeDurationMinutes: 140 });
+  Object.assign(config.defaults.byMemberCategory.RESERVE, { smallDurationMinutes: 35, largeDurationMinutes: 155 });
+  Object.assign(config.defaults.byMemberCategory.FORMAL, { smallDurationMinutes: 95, largeDurationMinutes: 180 });
+  const state = setup('components/TrainingSessionForm.vue', 'form,single,singleBody,batchBody,selectMemberCategory,choose,changeStart,validPlans', {
+    defineProps: () => ({ initialDate: '2026-11-08', initialSessionType: 'TRAINING', initialTime: '18:25' }),
+    api: async () => config,
+  });
+  await state.mount();
+  const times = () => [state.singleBody().scheduledTime, state.singleBody().endTime];
+  assert.deepEqual(times(), ['18:25','19:05']);
+  state.selectMemberCategory('RESERVE');
+  assert.deepEqual(times(), ['18:25','21:00']);
+  assert.deepEqual(plain(state.batchBody().weekdayPlans).map(p => [p.scheduledTime, p.endTime]), [['07:15','07:50'],['08:30','11:05']]);
+  state.selectMemberCategory('FORMAL');
+  assert.deepEqual(times(), ['18:25','20:00']);
+  state.choose(state.single, 'WEEKEND');
+  assert.deepEqual(times(), ['18:25','21:25']);
+  state.changeStart(state.single, '17:15');
+  assert.deepEqual(times(), ['17:15','20:15']);
+  state.single.endTime = '22:00';
+  state.changeStart(state.single, '17:45');
+  assert.deepEqual(times(), ['17:45','22:00']);
+  state.changeStart(state.single, '22:30');
+  assert.deepEqual(times(), ['22:30','']);
+  assert.equal(state.validPlans.value, false);
+  state.single.endTime = '23:58';
+  assert.equal(state.validPlans.value, true);
+});
+
+test('默认时长按三份安排分别修改和保存，旧独立安排不会误继承共用值', async () => {
+  const { specialLeavePenalty, ...schedule } = structuredClone(weeklyConfig.defaults);
+  Object.assign(schedule, { smallDurationMinutes: 75, largeDurationMinutes: 165 });
+  const sections = vue.ref({ schedule, leave: {} });
+  const calls = [];
+  const editor = { sections, semester: vue.ref({status:'ACTIVE'}), busy:vue.ref(false), error:vue.ref(''),
+    feedback:vue.ref({}), save:async key => calls.push(key), dirty:()=>false };
+  const state = setup('components/TrainingDefaultsSettings.vue', 'timeFields,selectedCategory,selectedSchedule,setIndependentSchedule,save',
+    { useScoreEditor: () => editor });
+  const fields = () => plain(state.timeFields.value.map(f => [f.minutes, f.end]));
+  assert.deepEqual(fields(), [[75,'22:30'],[165,'21:15']]);
+  state.selectedCategory.value = 'RESERVE';
+  assert.deepEqual(fields(), [[60,'08:15'],[180,'11:30']]);
+  state.setIndependentSchedule(false);
+  state.setIndependentSchedule(true);
+  assert.deepEqual(fields(), [[75,'22:30'],[165,'21:15']]);
+  state.selectedSchedule.value.largeDurationMinutes = 200;
+  assert.deepEqual(fields(), [[75,'22:30'],[200,'21:50']]);
+  state.selectedCategory.value = 'FORMAL';
+  assert.deepEqual(fields(), [[60,'20:15'],[180,'19:30']]);
+  state.selectedSchedule.value.largeDurationMinutes = 480;
+  state.selectedCategory.value = null;
+  await state.save();
+  assert.equal(state.selectedCategory.value,'FORMAL');
+  assert.match(editor.error.value,/大训练.*当天/);
+  assert.deepEqual(calls,[]);
+  state.selectedSchedule.value.largeDurationMinutes = 240;
+  await state.save();
+  assert.deepEqual(calls,['schedule']);
+  assert.equal(schedule.largeDurationMinutes,165);
+  assert.equal(schedule.byMemberCategory.RESERVE.largeDurationMinutes,200);
+  assert.equal(schedule.byMemberCategory.FORMAL.largeDurationMinutes,240);
+});
+
+test('日历选时优先于大小训集合时间，未启用的默认类型不能沿用前一个身份的类型', async () => {
+  const state = setup('components/TrainingSessionForm.vue', 'form,single,plans,selectMemberCategory,choose,validPlans', {
+    defineProps: () => ({ initialDate: '2026-11-08', initialTime: '06:45', initialSessionType: 'TRAINING' }),
+    api: async () => ({ ...weeklyConfig, defaults: { ...weeklyConfig.defaults, enabledPeriods: ['WEEKDAY'] } }),
+  });
+  await state.mount();
+  assert.equal(state.single.scheduledTime, '06:45');
+  state.selectMemberCategory('RESERVE');
+  assert.equal(state.single.trainingPeriod, '');
+  assert.equal(state.validPlans.value, false);
+  assert.equal(state.plans.value.find(plan => plan.weekday === 0).trainingPeriod, '');
+  state.choose(state.single, 'WEEKDAY');
+  assert.equal(state.single.scheduledTime, '06:45');
+  assert.equal(state.single.endTime, '07:45');
+  state.form.sessionDate = '2026-11-11';
+  assert.equal(state.single.scheduledTime, '07:15');
+});
+
+test('从日历切换到备赛小组再调整参训身份，不混入常规训练及其默认时间', async () => {
+  const state = setup('components/TrainingSessionForm.vue', 'single,batchBody,chooseGroup,selectMemberCategory', {
+    defineProps: () => ({ initialDate: '2026-11-08', initialSessionType: 'TRAINING' }),
+    api: async () => weeklyConfig,
+  });
+  await state.mount();
+  state.chooseGroup('group-a');
+  state.selectMemberCategory('RESERVE');
+  assert.equal(state.single.trainingPeriod, 'SPECIAL');
+  assert.equal(state.single.scheduledTime, '');
+  assert.equal(state.single.endTime, '');
+  assert.deepEqual(plain(state.batchBody().weekdayPlans).map(plan => plan.trainingPeriod), ['SPECIAL', 'SPECIAL']);
 });
 
 test('从小组进入预选特殊训练，失效的小组保持小组范围并阻止误向全队发布', async () => {

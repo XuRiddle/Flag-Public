@@ -1,7 +1,8 @@
 import { trainingPeriodLabels, type TrainingPeriod } from './training-policy';
-import { ScoringSummaryService } from './scoring-summary.service';
-import { Controller, Get, Header, Query, Res, UseGuards } from '@nestjs/common';
+import { reportStudentNumbers, ScoringSummaryService } from './scoring-summary.service';
+import { BadRequestException, Controller, Get, Header, ParseUUIDPipe, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
+import type { PoolClient } from 'pg';
 import ExcelJS from 'exceljs';
 import { AppAuthGuard, CurrentUser } from './auth';
 import { RequireCapabilities } from './authorization';
@@ -10,7 +11,25 @@ import { auditActionLabel, auditDetailsSummary, auditEntityLabel } from './audit
 import { DatabaseService } from './database.service';
 import { isSystemDeveloper } from './system-access';
 import type { AuthUser } from './types';
-import { MEASUREMENT_COLUMNS } from './personal-info.dto';
+import { readBusinessSnapshot, snapshotExclusions } from './business-snapshot';
+import type { Edition } from './result-versions';
+
+function settlementLabel(edition?: Edition) {
+  if (!edition) return '未结算估算';
+  const revision = edition.revisions.find(item => item.id === edition.revisionId);
+  return revision ? `重算第 ${revision.number} 版` : '原始结算';
+}
+
+// Excel stores timezone-free serials. pg returns DATE at local midnight,
+// while TIMESTAMPTZ is an instant. ExcelJS writes UTC fields for both.
+function excelDay(value: Date | string | null) {
+  if (!value) return null;
+  return typeof value === 'string' ? new Date(value + 'T00:00:00Z')
+    : new Date(Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()));
+}
+function excelBeijingTime(value: Date | null) {
+  return value ? new Date(value.getTime() + 8 * 60 * 60 * 1000) : null;
+}
 
 @Controller('reports')
 @UseGuards(AppAuthGuard)
@@ -19,6 +38,7 @@ export class ReportsController {
   constructor(private readonly db: DatabaseService, private readonly summaries: ScoringSummaryService) {}
 
   @Get('leaves.xlsx')
+  @Header('Cache-Control', 'no-store')
   async exportLeaves(
     @CurrentUser() actor: AuthUser,
     @Query('semesterId') semesterId: string | undefined,
@@ -117,17 +137,14 @@ export class ReportsController {
         memberType: memberLabels[row.member_type] ?? row.member_type,
         orgUnit: row.org_unit,
         leaveType: leaveLabels[row.leave_type] ?? row.leave_type,
-        trainingDate:
-          row.training_date instanceof Date
-            ? row.training_date
-            : new Date(`${row.training_date}T00:00:00+08:00`),
+        trainingDate: excelDay(row.training_date),
         trainingPeriod: trainingPeriodLabels[row.training_period as TrainingPeriod],
         reason: row.reason,
         status: statusLabels[row.status] ?? row.status,
         approverName: row.approver_name,
         reviewNote: row.review_note,
-        createdAt: row.created_at,
-        reviewedAt: row.reviewed_at,
+        createdAt: excelBeijingTime(row.created_at),
+        reviewedAt: excelBeijingTime(row.reviewed_at),
       });
     }
 
@@ -161,88 +178,101 @@ export class ReportsController {
     response.end();
   }
 
-  @Get('semester.xlsx')
+  @Get('volunteer-hours.xlsx')
   @Header('Cache-Control', 'no-store')
-  async exportSemester(
+  async exportVolunteerHours(
     @CurrentUser() actor: AuthUser,
-    @Query('semesterId') semesterId: string | undefined,
+    @Query('semesterId', ParseUUIDPipe) semesterId: string,
     @Res() response: Response,
+    @Query('revisionId') revisionId?: string,
+    @Query('college') college?: string,
   ) {
-    assertGlobalCapability(actor,'report.export');
-    const includeAuditLogs = isSystemDeveloper(actor);
-    const semesterResult = await this.db.query<{
-      id: string;
-      name: string;
-      base_volunteer_hours: string;
-      status: string;
-      starts_on: string;
-      ends_on: string;
-    }>(
+    assertGlobalCapability(actor, 'report.export');
+    if (college !== undefined && (typeof college !== 'string' || !college.trim())) {
+      throw new BadRequestException('请选择一个书院或全部书院');
+    }
+    const { semester, edition, rows } = await this.db.transaction(async client => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const { semester, edition, members } = await this.summaries.get(semesterId, client, null, revisionId);
+      if (revisionId !== undefined && !edition) throw new BadRequestException('仅已结算学期可选择结算版本');
+      if (semester.status === 'DRAFT') throw new BadRequestException('待启用学期尚无志愿时长');
+      const selected = members.filter(m => m.semesterActive && (college === undefined || (m.college || '未填写') === college));
+      if (!selected.length) throw new BadRequestException('该学期与书院下暂无志愿时长记录');
+      const studentNos = await reportStudentNumbers(client, semesterId, !!edition, selected.map(m => m.id));
+      const rows = selected.map(m => ({
+        studentNo: studentNos.get(m.id) ?? '', displayName: m.displayName, college: m.college || '未填写',
+        hours: m.volunteerHours, semester: semester.name, version: settlementLabel(edition),
+      }));
+      return { semester, edition, rows };
+    });
+
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('志愿时长');
+    sheet.columns = [
+      { header: '学号', key: 'studentNo', width: 22 }, { header: '姓名', key: 'displayName', width: 18 },
+      { header: '书院', key: 'college', width: 20 },
+      { header: edition ? '志愿时长（小时）' : '预计时长（小时）', key: 'hours', width: 22 },
+      { header: '学期', key: 'semester', width: 34 }, { header: '结算版本', key: 'version', width: 20 },
+    ];
+    sheet.addRows(rows);
+    sheet.getColumn('studentNo').numFmt = '@';
+    sheet.getColumn('hours').numFmt = '0.00';
+    this.styleSheet(sheet, 'F');
+    await this.recordExport(actor.id, 'report.volunteer_hours.export', semester.id, {
+      semesterName: semester.name, revisionId: edition?.revisionId, college, format: 'xlsx', rows: rows.length,
+    });
+    const filename = [semester.name, college, '志愿时长', settlementLabel(edition)].filter(Boolean).join('-');
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}.xlsx`);
+    await workbook.xlsx.write(response);
+    response.end();
+  }
+
+  private async readSemester(client: PoolClient, semesterId: string | undefined, includeAuditLogs: boolean, revisionId?: string) {
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const semesterResult = await client.query<{ id: string; name: string; status: string }>(
       semesterId
-        ? 'SELECT id, name, base_volunteer_hours::text, status, starts_on::text, ends_on::text FROM semesters WHERE id = $1'
-        : 'SELECT id, name, base_volunteer_hours::text, status, starts_on::text, ends_on::text FROM semesters WHERE is_active = TRUE LIMIT 1',
+        ? 'SELECT id, name, status FROM semesters WHERE id = $1'
+        : 'SELECT id, name, status FROM semesters WHERE is_active = TRUE LIMIT 1',
       semesterId ? [semesterId] : [],
     );
     const semester = semesterResult.rows[0];
-    if (!semester) {
-      response.status(400).json({ message: '未找到要导出的学期' });
-      return;
-    }
+    if (!semester) throw new BadRequestException('未找到要导出的学期');
+    if (revisionId !== undefined && semester.status !== 'CLOSED') throw new BadRequestException('仅已结算学期可选择结算版本');
+    const scoreSummary = await this.summaries.get(semester.id, client, null, revisionId);
 
     type MemberExportRow = {
-      username: string; display_name: string; student_no: string | null; role: string;
+      id: string; username: string; display_name: string; student_no: string | null; role: string;
       member_type: string; grade_label: string | null; org_unit: string | null;
       phone: string | null; email: string | null; joined_on: Date | string | null;
       left_on: Date | string | null; is_active: boolean; approver_name: string | null;
-      addition: string; deduction: string; final_score: string | null;
-      final_coefficient: string | null; final_hours: string | null; final_policy_version: string | null;
     };
-    const membersPromise = semester.status === 'CLOSED'
-      ? this.db.query<MemberExportRow>(
-        `SELECT username, display_name, student_no, role, member_type, grade_label,
-                org_unit, phone, email, joined_on, left_on, is_active, approver_name,
-                addition::text, deduction::text, final_score::text,
-                coefficient::text AS final_coefficient,
-                volunteer_hours::text AS final_hours,
-                policy_version AS final_policy_version
+    const members = semester.status === 'CLOSED'
+      ? await client.query<MemberExportRow>(
+        `SELECT user_id AS id, username, display_name, student_no, role, member_type, grade_label,
+                org_unit, phone, email, joined_on, left_on, is_active, approver_name
          FROM semester_final_results
          WHERE semester_id = $1
          ORDER BY is_active DESC, grade_label DESC NULLS LAST, username`,
         [semester.id],
       )
-      : this.db.query<MemberExportRow>(
-        `SELECT u.username, u.display_name, u.student_no, u.role, sm.member_type,
+      : await client.query<MemberExportRow>(
+        `SELECT u.id, u.username, u.display_name, u.student_no, u.role, sm.member_type,
                 sm.grade_label, sm.org_unit, u.phone, u.email, u.joined_on, u.left_on,
-                (u.is_active AND sm.is_active) AS is_active, approver.display_name AS approver_name,
-                COALESCE(SUM(se.points) FILTER (WHERE se.points > 0), 0)::text AS addition,
-                COALESCE(SUM(se.points) FILTER (WHERE se.points < 0), 0)::text AS deduction,
-                NULL::text AS final_score, NULL::text AS final_coefficient,
-                NULL::text AS final_hours, NULL::text AS final_policy_version
+                (u.is_active AND sm.is_active) AS is_active, approver.display_name AS approver_name
          FROM semester_memberships sm
          JOIN users u ON u.id = sm.user_id
          LEFT JOIN approval_relations ar
            ON ar.member_id = u.id AND ar.semester_id = sm.semester_id
          LEFT JOIN users approver ON approver.id = ar.approver_id
-         LEFT JOIN score_events se ON se.user_id = u.id AND se.semester_id = sm.semester_id
          WHERE sm.semester_id = $1
-         GROUP BY u.id, sm.member_type, sm.grade_label, sm.org_unit, sm.is_active, approver.display_name
          ORDER BY (u.is_active AND sm.is_active) DESC, sm.grade_label DESC NULLS LAST, u.username`,
         [semester.id],
       );
 
-    const [
-      members,
-      attendance,
-      scoreDetails,
-      leaves,
-      assetLoans,
-      assetConsumptions,
-      stockMovements,
-      categoryProposals,
-      auditLogs,
-    ] = await Promise.all([
-      membersPromise,
-      this.db.query<{
+    return {
+      semester, scoreSummary, members,
+      attendance: await client.query<{
         session_date: Date | string; session_name: string; session_type: string;
         display_name: string; username: string; org_unit: string | null;
         attendance_status: string; notes: string | null; recorder_name: string;
@@ -262,14 +292,14 @@ export class ReportsController {
          ORDER BY ts.session_date, u.username`,
         [semester.id],
       ),
-      this.db.query<{
-        username: string; display_name: string; event_type: string; points: string;
+      scoreDetails: await client.query<{
+        id: string; username: string; display_name: string; event_type: string; points: string;
         description: string; occurred_on: Date | string; policy_version: string;
         creator_name: string | null;
       }>(
         `SELECT COALESCE(sfr.username, u.username) AS username,
                 COALESCE(sfr.display_name, u.display_name) AS display_name,
-                se.event_type, se.points::text,
+                se.id, se.event_type, se.points::text,
                 se.description, se.occurred_on, se.policy_version,
                 creator.display_name AS creator_name
          FROM score_events se
@@ -280,7 +310,7 @@ export class ReportsController {
          ORDER BY se.occurred_on, u.username, se.created_at`,
         [semester.id],
       ),
-      this.db.query<{
+      leaves: await client.query<{
         username: string; display_name: string; leave_type: string; training_date: Date | string;
         training_period: string; reason: string; status: string;
         approver_name: string | null; review_note: string | null;
@@ -300,7 +330,7 @@ export class ReportsController {
          ORDER BY lr.training_date, u.username`,
         [semester.id],
       ),
-      this.db.query<{
+      assetLoans: await client.query<{
         loan_id: string; request_id: string | null; borrower_username: string; borrower_name: string;
         issuer_username: string; issuer_name: string; category_name: string; variant_label: string;
         quantity: number; returned_quantity: number; loan_status: string; purpose: string;
@@ -329,7 +359,7 @@ export class ReportsController {
          ORDER BY loan.borrowed_at, loan.id, category.name, variant.label`,
         [semester.id],
       ),
-      this.db.query<{
+      assetConsumptions: await client.query<{
         consumption_id: string; recorder_username: string; recorder_name: string;
         category_name: string; variant_label: string; quantity: number;
         reason: string; created_at: Date;
@@ -348,7 +378,7 @@ export class ReportsController {
          ORDER BY consumption.created_at, consumption.id, category.name, variant.label`,
         [semester.id],
       ),
-      this.db.query<{
+      stockMovements: await client.query<{
         movement_id: string; category_name: string; variant_label: string; movement_type: string;
         total_delta: number; available_delta: number; reason: string;
         source_type: string | null; source_id: string | null;
@@ -373,7 +403,7 @@ export class ReportsController {
          ORDER BY movement.created_at, movement.id`,
         [semester.id],
       ),
-      this.db.query<{
+      categoryProposals: await client.query<{
         proposal_id: string; proposer_username: string; proposer_name: string;
         name: string; tracking_mode: string; allow_partial_return: boolean;
         reason: string; status: string; reviewer_username: string | null;
@@ -392,7 +422,7 @@ export class ReportsController {
          ORDER BY proposal.created_at, proposal.id`,
         [semester.id],
       ),
-      this.db.query<{
+      auditLogs: await client.query<{
         audit_id: string; actor_username: string | null; actor_name: string | null;
         action: string; entity_type: string; entity_id: string | null;
         details: Record<string, unknown>; created_at: Date;
@@ -412,7 +442,22 @@ export class ReportsController {
          ORDER BY log.created_at, log.id`,
         [semester.id, includeAuditLogs],
       ),
-    ]);
+    };
+  }
+
+  @Get('semester.xlsx')
+  @Header('Cache-Control', 'no-store')
+  async exportSemester(
+    @CurrentUser() actor: AuthUser,
+    @Query('semesterId') semesterId: string | undefined,
+    @Res() response: Response,
+    @Query('revisionId') revisionId?: string,
+  ) {
+    assertGlobalCapability(actor, 'report.export');
+    const includeAuditLogs = isSystemDeveloper(actor);
+    const { semester, scoreSummary, members, attendance, scoreDetails, leaves, assetLoans, assetConsumptions,
+      stockMovements, categoryProposals, auditLogs } = await this.db.transaction(client =>
+        this.readSemester(client, semesterId, includeAuditLogs, revisionId));
 
     const memberTypeLabels: Record<string, string> = {
       reserve_first: '预备役', reserve_second: '预备役',
@@ -447,8 +492,11 @@ export class ReportsController {
       OTHER_IN: '其他增加', OTHER_OUT: '其他减少', CONSUME: '物资消耗',
       RECLASSIFY_OUT: '版型转出', RECLASSIFY_IN: '版型转入',
     };
-    const scoreSummary = await this.summaries.get(semester.id);
-    const byUsername = new Map(scoreSummary.members.map((m) => [m.username, m]));
+    const edition = scoreSummary.edition;
+    const revision = edition?.revisions.find(v => v.id === edition.revisionId);
+    const versionLabel = settlementLabel(edition);
+    const memberById = new Map(scoreSummary.members.map(m => [m.id, m]));
+    const studentNos = new Map(members.rows.map(row => [row.id, row.student_no]));
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = '国旗护卫队管理平台';
@@ -469,10 +517,11 @@ export class ReportsController {
         username: row.username, displayName: row.display_name, studentNo: row.student_no,
         role: roleLabels[row.role] ?? row.role, memberType: memberTypeLabels[row.member_type] ?? row.member_type,
         gradeLabel: row.grade_label, orgUnit: row.org_unit, approverName: row.approver_name,
-        phone: row.phone, email: row.email, joinedOn: row.joined_on, leftOn: row.left_on,
-        status: row.is_active ? '现役' : '已停用', college: byUsername.get(row.username)?.college ?? '未填写',
+        phone: row.phone, email: row.email, joinedOn: excelDay(row.joined_on), leftOn: excelDay(row.left_on),
+        status: row.is_active ? '现役' : '已停用', college: memberById.get(row.id)?.college || '未填写',
       });
     }
+    rosterSheet.getColumn(3).numFmt = '@';
     rosterSheet.getColumn(11).numFmt = 'yyyy-mm-dd';
     rosterSheet.getColumn(12).numFmt = 'yyyy-mm-dd';
     this.styleSheet(rosterSheet, 'N');
@@ -482,25 +531,34 @@ export class ReportsController {
       { header: '账号', key: 'username', width: 16 }, { header: '姓名', key: 'displayName', width: 16 },
       { header: '队员类型', key: 'memberType', width: 20 }, { header: '所属组织', key: 'orgUnit', width: 18 },
       { header: '基础分', key: 'baseScore', width: 12 }, { header: '加分', key: 'addition', width: 12 },
-      { header: '扣分', key: 'deduction', width: 12 }, { header: '最终得分', key: 'score', width: 14 },
+      { header: '扣分', key: 'deduction', width: 12 }, { header: edition ? '最终得分' : '已入账得分', key: 'score', width: 16 },
       { header: '综合系数', key: 'coefficient', width: 14 }, { header: '书院满时长', key: 'baseHours', width: 16 },
-      { header: '志愿时长', key: 'hours', width: 18 }, { header: '规则版本', key: 'policyVersion', width: 42 },
-      { header: '书院', key: 'college', width: 16 },
+      { header: edition ? '志愿时长' : '预计志愿时长', key: 'hours', width: 18 }, { header: '规则版本', key: 'policyVersion', width: 42 },
+      { header: '书院', key: 'college', width: 16 }, { header: '学号', key: 'studentNo', width: 22 },
+      { header: '学期', key: 'semester', width: 34 }, { header: '结算版本', key: 'version', width: 20 },
+      { header: '待入账加分', key: 'pendingAddition', width: 16 }, { header: '待入账扣分', key: 'pendingDeduction', width: 16 },
     ];
-    members.rows.filter((row) => row.is_active).forEach((row) => {
-      const value = byUsername.get(row.username);
-      if (!value) return;
+    for (const value of scoreSummary.members) {
+      if (!value.semesterActive) continue;
       summarySheet.addRow({
-        username: row.username, displayName: row.display_name, memberType: memberTypeLabels[row.member_type] ?? row.member_type,
-        orgUnit: row.org_unit, baseScore: value.baseScore, addition: value.addition, deduction: value.deduction,
+        username: value.username, displayName: value.displayName, memberType: memberTypeLabels[value.memberType] ?? value.memberType,
+        orgUnit: value.orgUnit, baseScore: value.baseScore, addition: value.addition, deduction: value.deduction,
         score: value.score, coefficient: value.coefficient, baseHours: value.baseHours, hours: value.volunteerHours,
-        policyVersion: value.policyVersion, college: value.college ?? '未填写',
+        policyVersion: value.policyVersion, college: value.college || '未填写',
+        studentNo: studentNos.get(value.id) ?? '', semester: semester.name, version: versionLabel,
+        pendingAddition: value.pendingAddition, pendingDeduction: -value.pendingDeduction,
       });
-    });
+    }
+    const signedPointsFormat = '"+"0.00;-0.00;0.00';
+    summarySheet.getColumn(6).numFmt = signedPointsFormat;
+    summarySheet.getColumn(7).numFmt = signedPointsFormat;
     summarySheet.getColumn(9).numFmt = '0.0000';
     summarySheet.getColumn(10).numFmt = '0.0';
     summarySheet.getColumn(11).numFmt = '0.00';
-    this.styleSheet(summarySheet, 'M');
+    summarySheet.getColumn(14).numFmt = '@';
+    summarySheet.getColumn(17).numFmt = signedPointsFormat;
+    summarySheet.getColumn(18).numFmt = signedPointsFormat;
+    this.styleSheet(summarySheet, 'R');
 
     const attendanceSheet = workbook.addWorksheet('考勤记录', { views: [{ state: 'frozen', ySplit: 1 }] });
     attendanceSheet.columns = [
@@ -511,11 +569,11 @@ export class ReportsController {
       { header: '登记人', key: 'recorder', width: 16 }, { header: '更新时间', key: 'updatedAt', width: 22 },
     ];
     attendance.rows.forEach((row) => attendanceSheet.addRow({
-      date: row.session_date, session: row.session_name,
+      date: excelDay(row.session_date), session: row.session_name,
       sessionType: row.session_type === 'TASK' ? '任务' : '训练', displayName: row.display_name,
       username: row.username, orgUnit: row.org_unit,
       status: attendanceLabels[row.attendance_status] ?? row.attendance_status,
-      notes: row.notes, recorder: row.recorder_name, updatedAt: row.updated_at,
+      notes: row.notes, recorder: row.recorder_name, updatedAt: excelBeijingTime(row.updated_at),
     }));
     attendanceSheet.getColumn(1).numFmt = 'yyyy-mm-dd';
     attendanceSheet.getColumn(10).numFmt = 'yyyy-mm-dd hh:mm';
@@ -528,13 +586,29 @@ export class ReportsController {
       { header: '分值', key: 'points', width: 12 }, { header: '说明', key: 'description', width: 42 },
       { header: '规则版本', key: 'policyVersion', width: 16 }, { header: '登记人', key: 'creator', width: 16 },
     ];
+    const overrides = new Map(edition?.adjustments.filter(a => a.eventId).map(a => [a.eventId,a]));
     scoreDetails.rows.forEach((row) => detailSheet.addRow({
-      date: row.occurred_on, username: row.username, displayName: row.display_name,
-      eventType: row.event_type, points: Number(row.points), description: row.description,
-      policyVersion: row.policy_version, creator: row.creator_name,
+      date: excelDay(row.occurred_on), username: row.username, displayName: row.display_name,
+      eventType: row.event_type, points: overrides.get(row.id)?.points ?? Number(row.points), description: row.description,
+      policyVersion: overrides.has(row.id) ? revision?.policyVersion : row.policy_version, creator: row.creator_name,
     }));
+    if (revision && edition) {
+      const changesSheet = workbook.addWorksheet('重算对照');
+      changesSheet.addRow(['结算版本', '日期', '账号', '姓名', '事项', '原始分值', '本版分值', '规则版本']);
+      for (const change of edition.adjustments) {
+        const member = memberById.get(change.userId);
+        if (!member) continue;
+        if (!change.eventId) detailSheet.addRow({date:excelDay(change.date),username:member.username,displayName:member.displayName,
+          eventType:change.eventType,points:change.points,description:change.description,policyVersion:revision.policyVersion,creator:'结算重算'});
+        changesSheet.addRow([revision.number,excelDay(change.date),member.username,member.displayName,change.description,
+          change.original,change.points,revision.policyVersion]);
+      }
+      [12,16,20,16,36,14,14,44].forEach((width,i)=>{changesSheet.getColumn(i+1).width=width;});
+      changesSheet.getColumn(2).numFmt = 'yyyy-mm-dd';
+      this.styleSheet(changesSheet,'H');
+    }
     detailSheet.getColumn(1).numFmt = 'yyyy-mm-dd';
-    detailSheet.getColumn(5).numFmt = '0.00';
+    detailSheet.getColumn(5).numFmt = signedPointsFormat;
     this.styleSheet(detailSheet, 'H');
 
     const leaveSheet = workbook.addWorksheet('请假记录', { views: [{ state: 'frozen', ySplit: 1 }] });
@@ -546,7 +620,7 @@ export class ReportsController {
       { header: '审批意见', key: 'note', width: 28 },
     ];
     leaves.rows.forEach((row) => leaveSheet.addRow({
-      date: row.training_date, username: row.username, displayName: row.display_name,
+      date: excelDay(row.training_date), username: row.username, displayName: row.display_name,
       leaveType: leaveTypeLabels[row.leave_type] ?? row.leave_type,
       period: trainingPeriodLabels[row.training_period as TrainingPeriod], reason: row.reason,
       status: statusLabels[row.status] ?? row.status, approver: row.approver_name, note: row.review_note,
@@ -570,8 +644,8 @@ export class ReportsController {
       borrowerName: row.borrower_name, issuerUsername: row.issuer_username, issuerName: row.issuer_name,
       categoryName: row.category_name, variantLabel: row.variant_label, quantity: row.quantity,
       returnedQuantity: row.returned_quantity, status: loanStatusLabels[row.loan_status] ?? row.loan_status,
-      purpose: row.purpose, borrowedAt: row.borrowed_at, dueAt: row.due_at,
-      returnedAt: row.returned_at, damageNote: row.damage_note,
+      purpose: row.purpose, borrowedAt: excelBeijingTime(row.borrowed_at), dueAt: excelBeijingTime(row.due_at),
+      returnedAt: excelBeijingTime(row.returned_at), damageNote: row.damage_note,
     }));
     loanSheet.getColumn(13).numFmt = 'yyyy-mm-dd hh:mm';
     loanSheet.getColumn(14).numFmt = 'yyyy-mm-dd hh:mm';
@@ -589,7 +663,7 @@ export class ReportsController {
     assetConsumptions.rows.forEach((row) => consumptionSheet.addRow({
       consumptionId: row.consumption_id, recorderUsername: row.recorder_username,
       recorderName: row.recorder_name, categoryName: row.category_name,
-      variantLabel: row.variant_label, quantity: row.quantity, reason: row.reason, createdAt: row.created_at,
+      variantLabel: row.variant_label, quantity: row.quantity, reason: row.reason, createdAt: excelBeijingTime(row.created_at),
     }));
     consumptionSheet.getColumn(8).numFmt = 'yyyy-mm-dd hh:mm';
     this.styleSheet(consumptionSheet, 'H');
@@ -608,7 +682,7 @@ export class ReportsController {
       movementType: stockMovementLabels[row.movement_type] ?? row.movement_type,
       totalDelta: row.total_delta, availableDelta: row.available_delta, reason: row.reason,
       sourceType: row.source_type, sourceId: row.source_id, operatorUsername: row.operator_username,
-      operatorName: row.operator_name, createdAt: row.created_at,
+      operatorName: row.operator_name, createdAt: excelBeijingTime(row.created_at),
     }));
     movementSheet.getColumn(12).numFmt = 'yyyy-mm-dd hh:mm';
     this.styleSheet(movementSheet, 'L');
@@ -630,7 +704,7 @@ export class ReportsController {
       allowPartialReturn: row.allow_partial_return ? '是' : '否', reason: row.reason,
       status: proposalStatusLabels[row.status] ?? row.status, reviewerUsername: row.reviewer_username,
       reviewerName: row.reviewer_name, reviewNote: row.review_note,
-      createdAt: row.created_at, reviewedAt: row.reviewed_at,
+      createdAt: excelBeijingTime(row.created_at), reviewedAt: excelBeijingTime(row.reviewed_at),
     }));
     proposalSheet.getColumn(12).numFmt = 'yyyy-mm-dd hh:mm';
     proposalSheet.getColumn(13).numFmt = 'yyyy-mm-dd hh:mm';
@@ -645,7 +719,7 @@ export class ReportsController {
         { header: '对象编号', key: 'entityId', width: 38 }, { header: '操作摘要', key: 'details', width: 60 },
       ];
       auditLogs.rows.forEach((row) => auditSheet.addRow({
-        auditId: row.audit_id, createdAt: row.created_at, actorUsername: row.actor_username,
+        auditId: row.audit_id, createdAt: excelBeijingTime(row.created_at), actorUsername: row.actor_username,
         actorName: row.actor_name, action: auditActionLabel(row.action),
         entityType: auditEntityLabel(row.entity_type), entityId: row.entity_id,
         details: auditDetailsSummary(row.details),
@@ -656,12 +730,13 @@ export class ReportsController {
 
     await this.recordExport(actor.id, 'report.semester.export', semester.id, {
       semesterName: semester.name,
+      revisionId: edition?.revisionId,
       format: 'xlsx',
       sheets: workbook.worksheets.length,
       rows: {
         members: members.rowCount ?? 0,
         attendance: attendance.rowCount ?? 0,
-        scores: scoreDetails.rowCount ?? 0,
+        scores: detailSheet.rowCount - 1,
         leaves: leaves.rowCount ?? 0,
         assetLoans: assetLoans.rowCount ?? 0,
         assetConsumptions: assetConsumptions.rowCount ?? 0,
@@ -674,7 +749,7 @@ export class ReportsController {
     response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     response.setHeader(
       'Content-Disposition',
-      `attachment; filename*=UTF-8''${encodeURIComponent(`${semester.name}国旗队综合统计.xlsx`)}`,
+      `attachment; filename*=UTF-8''${encodeURIComponent(`${semester.name}国旗队综合统计-${versionLabel}.xlsx`)}`,
     );
     await workbook.xlsx.write(response);
     response.end();
@@ -684,60 +759,13 @@ export class ReportsController {
   @Header('Cache-Control', 'no-store')
   async exportBusinessSnapshot(@CurrentUser() actor: AuthUser, @Res() response: Response) {
     assertGlobalCapability(actor,'business.snapshot.export');
-    const excludes = ['password_hash'];
-    if (!isSystemDeveloper(actor)) excludes.push('audit_logs');
+    const excludes = snapshotExclusions(isSystemDeveloper(actor));
     await this.db.query(
       `INSERT INTO audit_logs(actor_id, action, entity_type, details)
        VALUES ($1, 'business.snapshot.export', 'business_snapshot', $2::jsonb)`,
       [actor.id, JSON.stringify({ format: 'json', excludes })],
     );
-    const users = await this.db.query(
-      `SELECT id, username, display_name, student_no, role, member_type, grade_label,
-              org_unit, college, college_revision, phone, email, joined_on, left_on, account_permanent, notes, is_active,
-              ${Object.values(MEASUREMENT_COLUMNS).join(',')},
-              must_change_password, auth_version, ui_theme, ui_color_mode, last_login_at, created_at, updated_at
-       FROM users ORDER BY created_at`,
-    );
-    const tableNames = [
-      'schema_migrations', 'semesters', 'semester_memberships', 'approval_relations',
-      'semester_final_results', 'policy_versions', 'semester_scoring_policies', 'college_change_requests', 'leave_requests', 'leave_request_approvers',
-      'score_events', 'training_sessions',
-      'attendance_records', 'asset_categories', 'asset_variants',
-      'asset_borrow_policies', 'asset_borrow_policy_exceptions', 'asset_borrow_special_access', 'asset_loans',
-      'asset_loan_items', 'asset_return_events', 'asset_loan_due_changes',
-      'asset_loan_requests', 'asset_loan_request_items', 'asset_loan_request_approvers',
-      'asset_category_proposals', 'asset_consumptions', 'asset_consumption_items',
-      'asset_variant_notes', 'asset_stock_movements', 'audit_logs',
-      'capability_catalog', 'role_capabilities', 'user_capability_overrides',
-      'squadrons', 'squadron_memberships', 'organization_positions',
-      'member_position_assignments',
-      'training_squads', 'training_squad_captains', 'training_squad_memberships',
-      'training_squad_join_requests', 'training_squad_exit_requests',
-      'user_tutorial_progress', 'registration_settings',
-      'team_notifications', 'team_notification_recipients', 'notification_email_attempts', 'notification_image_settings',
-    ] as const;
-    const data: Record<string, unknown[]> = { users: users.rows };
-    const registrations = await this.db.query<{ data: Record<string, unknown> }>(
-      `SELECT to_jsonb(r) - 'password_hash' - 'failed_login_attempts' - 'last_failed_login_at' - 'locked_until' AS data
-       FROM registration_applications r ORDER BY created_at`,
-    );
-    data.registration_applications = registrations.rows.map((row) => row.data);
-    for (const tableName of tableNames) {
-      if (excludes.includes(tableName)) continue;
-      const result = await this.db.query(`SELECT * FROM ${tableName}`);
-      data[tableName] = result.rows;
-    }
-    data.notification_images = (await this.db.query(
-      `SELECT notification_id,position,filename,content_type,replace(encode(content,'base64'),chr(10),'') AS content_base64
-       FROM notification_images`,
-    )).rows;
-    const snapshot = {
-      format: 'flag-guard-business-snapshot',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      excludes,
-      data,
-    };
+    const snapshot = await this.db.transaction(client => readBusinessSnapshot(client, excludes));
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
     response.setHeader(
       'Content-Disposition',
@@ -748,7 +776,7 @@ export class ReportsController {
 
   private async recordExport(
     actorId: string,
-    action: 'report.leaves.export' | 'report.semester.export',
+    action: 'report.leaves.export' | 'report.semester.export' | 'report.volunteer_hours.export',
     semesterId: string,
     details: Record<string, unknown>,
   ) {

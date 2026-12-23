@@ -203,7 +203,7 @@ test('已驳回申请保留结果随本人转移，已撤销历史不被重新�
   assert.equal(rows.find(row=>row.id===cancelled.id).training_session_id,lower.id);assert.equal(rows.find(row=>row.id===cancelled.id).status,'CANCELLED');
 });
 
-test('设置特殊训练奖励会补记既有封账场次，待封账场次入账时使用生效分值', async () => {
+test('调整特殊训练分值会补记并重算本学期已封账和待封账出勤，保留异常和原考勤事实', async () => {
   const historical = await publish(await group(34));
   const pending = await publish(await group(35, ['reserve001']));
   const historicalRecords = [
@@ -219,6 +219,14 @@ test('设置特殊训练奖励会补记既有封账场次，待封账场次入�
   await save(historical.id, { records: historicalRecords, closeSession: true });
   await finalize(historical.id, historicalRecords);
   await save(pending.id, { records: pendingRecords, closeSession: true });
+  const facts = async () => (await db.query(`SELECT t.id,t.status,t.closed_at,t.finalized_at,t.finalized_by,
+    ARRAY(SELECT user_id FROM training_session_participants WHERE session_id=t.id ORDER BY user_id) AS roster,
+    (SELECT jsonb_agg(jsonb_build_array(id,user_id,status,notes,recorded_by,recorded_at) ORDER BY user_id)
+     FROM attendance_records WHERE session_id=t.id) AS attendance
+    FROM training_sessions t WHERE t.id=ANY($1::uuid[]) ORDER BY t.id`, [[historical.id,pending.id]])).rows;
+  const before = await facts();
+  const specialEntry = async (sessionId) => (await db.query(`SELECT ar.score_event_id,ar.score_points::float8 AS points
+    FROM attendance_records ar WHERE ar.session_id=$1 AND ar.user_id=$2`, [sessionId,ids.reserve001])).rows[0];
 
   const bonuses = async () => (await db.query(`SELECT ar.session_id,e.event_type,e.points::float8 AS points,
     e.source_id=ar.id AND ar.score_event_id=e.id AS linked,ar.score_points::float8 AS attendance_points,
@@ -232,15 +240,237 @@ test('设置特殊训练奖励会补记既有封账场次，待封账场次入�
   assert.equal(policy.config.specialTrainingReward, null);
   const setPolicy = (config, expectedVersion) => request(`/scoring/config/${semesterId}`, 'command001', 'PATCH', { config,expectedVersion });
   const first = await setPolicy({ ...policy.config, specialTrainingReward: 2.5 }, policy.version);
-  assert.match(first.message, /补记加分/);
+  assert.ok(first.changedRecords >= 2);
   const expected = (sessionId, points) => ({ session_id:sessionId,event_type:'SPECIAL_TRAINING_PRESENT',points,
     linked:true,attendance_points:points,matches_version:true });
   assert.deepEqual(await bonuses(), [expected(historical.id,2.5)]);
+  assert.deepEqual(await specialEntry(pending.id), { score_event_id:null, points:2.5 });
+  const original = await specialEntry(historical.id);
+  assert.ok(original.score_event_id);
+  assert.deepEqual(await facts(),before);
 
   const second = await setPolicy({ ...policy.config, specialTrainingReward: 3 }, first.version);
+  assert.deepEqual(await specialEntry(historical.id), { score_event_id:original.score_event_id, points:3 });
+  assert.deepEqual(await specialEntry(pending.id), { score_event_id:null, points:3 });
+  assert.deepEqual(await facts(),before);
   const { specialTrainingReward, ...legacyConfig } = policy.config;
   await setPolicy(legacyConfig, second.version);
   assert.equal((await request('/scoring/config', 'command001')).config.specialTrainingReward,3);
   await finalize(pending.id, pendingRecords);
-  assert.deepEqual(await bonuses(), [expected(historical.id,2.5),expected(pending.id,3)]);
+  assert.deepEqual(await bonuses(), [expected(historical.id,3),expected(pending.id,3)]);
+});
+
+test('普通训练和任务计分可独立重算，转入请假、销假和自动封账均采用更新后的规则', async () => {
+  const settings = await request('/scoring/score-settings', 'command001');
+  let version = settings.version;
+  async function saveSection(sections) {
+    const saved = await request('/scoring/score-settings/' + semesterId, 'command001', 'PATCH',
+      { expectedVersion: version, sections });
+    version = saved.version;
+  }
+  const record = async (id, actor) => (await db.query(`SELECT ar.status,ar.score_points::float8 AS points,
+    e.points::float8 AS posted FROM attendance_records ar LEFT JOIN score_events e ON ar.score_event_id=e.id
+    WHERE ar.session_id=$1 AND ar.user_id=$2`, [id, ids[actor]])).rows[0];
+  await saveSection({ training: { ...settings.sections.training, WEEKEND: 2.5 } });
+  await saveSection({ tasks: { normal: { LARGE: 0, SMALL: -2 }, exception: { LARGE: 4, SMALL: 1.5 } } });
+  const training = await publish(draft(-6));
+  const taskDraft = await task(-7);
+  const checked = await preview(taskDraft);
+  assert.deepEqual(checked.taskRule, { version, points: -2, exceptionPoints: 1.5 });
+  const automatic = await publish(taskDraft, checked);
+  const source = await publish(draft(40));
+  const transferred = await leave(source.id, 'reserve001');
+  await approve(transferred.id);
+  const replacement = await publish(await task(40));
+  assert.deepEqual(await record(replacement.id, 'reserve001'), { status: 'LEAVE_APPROVED', points: 1.5, posted: null });
+
+  const unchangedLeave = async () => (await db.query(`SELECT id,user_id,status,training_session_id,reviewed_by,reviewed_at
+    FROM leave_requests WHERE id=$1`, [transferred.id])).rows[0];
+  const approved = await unchangedLeave();
+  assert.equal(approved.training_session_id,replacement.id);
+  assert.equal(approved.status,'APPROVED');
+  await saveSection({ training: { ...settings.sections.training, WEEKEND: -1.5 } });
+  assert.deepEqual(await record(replacement.id, 'reserve001'), { status: 'LEAVE_APPROVED', points: 1.5, posted: null });
+  await saveSection({ tasks: { normal: { LARGE: 0, SMALL: 1.25 }, exception: { LARGE: 4, SMALL: -0.5 } } });
+  assert.deepEqual(await record(replacement.id, 'reserve001'), { status: 'LEAVE_APPROVED', points: -0.5, posted: null });
+  assert.deepEqual(await unchangedLeave(), approved);
+  await request('/leaves/' + transferred.id + '/cancellation-request', 'reserve001', 'POST');
+  const cancellation = (await db.query("SELECT id FROM leave_cancellation_requests WHERE leave_request_id=$1 AND status='PENDING'", [transferred.id])).rows[0];
+  await request('/leaves/cancellation-requests/' + cancellation.id + '/review', 'command001', 'PATCH', { status: 'APPROVED' });
+  assert.deepEqual(await record(replacement.id, 'reserve001'), { status: 'PRESENT', points: 1.25, posted: null });
+
+  const saveRow = (id, actor, status) => request('/attendance/sessions/' + id + '/records', 'command001', 'PUT',
+    { records: [{ userId: ids[actor], status }] });
+  await saveRow(training.id, 'logistics001', 'PRESENT');
+  await saveRow(automatic.id, 'logistics001', 'TASK_LATE');
+  for (const suffix of ['', '/tasks']) {
+    const path = '/attendance/automation-settings' + suffix;
+    const current = await request(path, 'command001');
+    const result = await request(path, 'command001', 'PATCH', { closeAfterHours: 0, sealAfterHours: 0, expectedRevision: current.revision });
+    assert.equal(result.processing.failed, 0);
+  }
+  for (const actor of ['reserve001', 'logistics001']) {
+    assert.deepEqual(await record(training.id, actor), { status: 'PRESENT', points: -1.5, posted: -1.5 });
+  }
+  assert.deepEqual(await record(automatic.id, 'logistics001'), { status: 'TASK_LATE', points: -0.5, posted: -0.5 });
+  assert.deepEqual(await record(automatic.id, 'reserve001'), { status: 'PRESENT', points: 1.25, posted: 1.25 });
+});
+
+const rosterPath = id => `/attendance/sessions/${id}/training-roster`;
+const readRoster = id => request(rosterPath(id), 'saber001');
+const rosterInput = (editor, participantIds) => ({
+  expectedRevision: editor.revision, expectedRosterRevision: editor.rosterRevision, participantIds,
+});
+const previewRoster = (id, body, expected = 201) => request(rosterPath(id)+'-preview', 'saber001', 'POST', body, expected);
+const saveRoster = (id, body, preview, expected = 200) =>
+  request(rosterPath(id), 'saber001', 'PATCH', { ...body, impactRevision: preview.impactRevision }, expected);
+const rosterIds = async id => (await detail(id)).members.map(member => member.id).sort();
+
+test('普通训练按场换人并更新请假范围，拒绝跨类型、越权、空名单和重复保存', async () => {
+  const { id } = await publish(draft(61, {trainingPeriod:'WEEKDAY', participantIds:people(['reserve001','logistics001'])}));
+  const editor = await readRoster(id);
+  assert.deepEqual(editor.participantIds, people(['reserve001','logistics001']).sort());
+  const input = rosterInput(editor, people(['reserve001','publicity001']));
+  await request(`/attendance/sessions/${id}/task-roster`, 'command001', 'GET', undefined, 400);
+  const other = await publish(await task(62));
+  await request(rosterPath(other.id), 'command001', 'GET', undefined, 400);
+  for (const actor of ['captain001', 'reserve001', 'visitor001']) {
+    await request(rosterPath(id), actor, 'GET', undefined, 403);
+    await request(rosterPath(id)+'-preview', actor, 'POST', input, 403);
+    await request(rosterPath(id), actor, 'PATCH', {...input, impactRevision:'0'.repeat(64)}, 403);
+  }
+  for (const invalid of [[], editor.participantIds, [ids.visitor001], [ids.reserve001,ids.reserve001], [ids.developer001]]) {
+    await previewRoster(id, rosterInput(editor, invalid), 400);
+  }
+  const plan = await previewRoster(id, input);
+  assert.deepEqual(plan.added.map(m => m.id), [ids.publicity001]);
+  assert.deepEqual(plan.removed.map(m => m.id), [ids.logistics001]);
+  await request(rosterPath(id),'command001','PATCH',input,400);
+  await saveRoster(id, input, {impactRevision:'0'.repeat(64)}, 409);
+  assert.deepEqual(await rosterIds(id), editor.participantIds);
+  await saveRoster(id, input, plan);
+  await saveRoster(id, input, plan, 409);
+  assert.deepEqual(await rosterIds(id), [...input.participantIds].sort());
+  for (const [actor, included] of [['publicity001',true],['logistics001',false]]) {
+    assert.equal((await request('/leaves/training-options',actor)).some(item => item.id===id), included);
+  }
+  await request(`/attendance/sessions/${id}/records`,'command001','PUT',{records:[{userId:ids.logistics001,status:'PRESENT'}]},400);
+  const audit = await db.query("SELECT details FROM audit_logs WHERE entity_id=$1 AND action='attendance.training.roster.update'", [id]);
+  assert.equal(audit.rowCount,1);
+  assert.deepEqual(audit.rows[0].details.removedIds,[ids.logistics001]);
+  assert.deepEqual(audit.rows[0].details.addedIds,[ids.publicity001]);
+});
+
+test('批量中队训练只调整所选场次，不改变发布范围或其余场次，参训身份限制继续生效', async () => {
+  const squadron = (await db.query("SELECT id FROM squadrons WHERE code='26'")).rows[0].id;
+  const weekdays = [63,64].map(offset => new Date(day(offset)+'T00:00:00Z').getUTCDay());
+  const body = {name:'逐场调人核验',startDate:day(63),endDate:day(64),targetSquadronId:squadron,weekdays,
+    weekdayPlans:weekdays.map(weekday=>({weekday,trainingPeriod:'WEEKDAY',scheduledTime:'18:30',endTime:'19:30'}))};
+  const batch = await request('/attendance/sessions/batch','command001','POST',body);
+  assert.equal(batch.created,2);
+  const id = batch.firstId;
+  const second = (await db.query(`SELECT id FROM training_sessions WHERE target_squadron_id=$1 AND session_date BETWEEN $2 AND $3 AND id<>$4`,
+    [squadron,day(63),day(64),id])).rows[0].id;
+  const before = await readRoster(id), other = await readRoster(second);
+  const change = rosterInput(before, [...before.participantIds,ids.logistics001]);
+  await saveRoster(id,change,await previewRoster(id,change));
+  assert.deepEqual(await rosterIds(id),[...change.participantIds].sort());
+  assert.equal((await detail(id)).session.targetSquadronId,squadron);
+  assert.deepEqual(await readRoster(second),other);
+  const formal = await publish(draft(65,{targetMemberCategory:'FORMAL',participantIds:[ids.logistics001]}));
+  const editor = await readRoster(formal.id);
+  assert.ok(editor.members.every(m=>m.memberType==='formal'));
+  await previewRoster(formal.id,rosterInput(editor,people(['logistics001','reserve001'])),400);
+});
+
+test('训练调人保留已登记考勤与本场请假，拦截陈旧预览、已关闭和取消的场次',async()=>{
+  const {id}=await publish(draft(66,{participantIds:people(['reserve001','logistics001','publicity001'])}));
+  const before=await readRoster(id);
+  const stale=rosterInput(before,people(['publicity001']));
+  const preview=await previewRoster(id,stale);
+  await leave(id,'reserve001');
+  const records=[{userId:ids.logistics001,status:'PRESENT',notes:'保留考勤备注'}];
+  await request(`/attendance/sessions/${id}/records`,'command001','PUT',{records});
+  await saveRoster(id,stale,preview,409);
+  const editor=await readRoster(id);
+  for(const memberId of people(['reserve001','logistics001'])){
+    assert.equal(editor.members.find(m=>m.id===memberId).selectionDisabled,true);
+    await previewRoster(id,rosterInput(editor,editor.participantIds.filter(value=>value!==memberId)),400);
+  }
+  const input=rosterInput(editor,people(['reserve001','logistics001']));
+  await saveRoster(id,input,await previewRoster(id,input));
+  assert.equal((await detail(id)).members.find(m=>m.id===ids.logistics001).notes,'保留考勤备注');
+  const closed=await publish(draft(67,{participantIds:[ids.logistics001]}));
+  await request(`/attendance/sessions/${closed.id}/records`,'command001','PUT',{records,closeSession:true});
+  await request(rosterPath(closed.id),'saber001','GET',undefined,400);
+  const cancelled=await publish(draft(68));
+  await request(`/attendance/sessions/${cancelled.id}/cancel`,'command001','POST',{reason:'名单变动取消核验'});
+  await request(rosterPath(cancelled.id),'saber001','GET',undefined,400);
+});
+
+test('备赛训练增员只转入新增队员及其请假，禁止同级和任务冲突，原小组不变', async () => {
+  const lower = await publish(draft(69,{participantIds:people(['reserve001','publicity001'])}));
+  const higherBody = await group(69,['logistics001']);
+  const higher = await publish(higherBody);
+  const taskAtSameTime = await publish(await task(69,['saber001']));
+  const otherGroup = await group(70,['captain001']);
+  await publish({...otherGroup,sessionDate:day(69)});
+  const editor=await readRoster(higher.id);
+  for(const blocked of people(['saber001','captain001'])){
+    assert.equal(editor.members.find(m=>m.id===blocked).selectionDisabled,true);
+    await previewRoster(higher.id,rosterInput(editor,[ids.logistics001,blocked]),409);
+  }
+  const input=rosterInput(editor,people(['logistics001','reserve001']));
+  const old=await previewRoster(higher.id,input);
+  const application=await leave(lower.id,'reserve001');
+  await approve(application.id);
+  await saveRoster(higher.id,input,old,409);
+  const plan=await previewRoster(higher.id,input);
+  assert.equal(plan.transferLeaveCount,1);
+  assert.match(plan.added[0].transfer,/已批准/);
+  assert.deepEqual(await rosterIds(lower.id),people(['reserve001','publicity001']).sort());
+  await saveRoster(higher.id,input,plan);
+  assert.deepEqual(await rosterIds(lower.id),[ids.publicity001]);
+  assert.deepEqual(await rosterIds(taskAtSameTime.id),[ids.saber001]);
+  assert.equal((await detail(higher.id)).members.find(m=>m.id===ids.reserve001).attendanceStatus,'LEAVE_APPROVED');
+  assert.equal((await db.query('SELECT training_session_id FROM leave_requests WHERE id=$1',[application.id])).rows[0].training_session_id,higher.id);
+  const stored=await db.query('SELECT user_id FROM competition_group_members WHERE group_id=$1',[higherBody.targetGroupId]);
+  assert.deepEqual(stored.rows.map(m=>m.user_id),[ids.logistics001]);
+});
+
+test('旧训练首次编辑按真实考勤名单预填，保护未绑定请假，确认后保存本场快照',async()=>{
+  const {rows:[legacy]}=await db.query(`INSERT INTO training_sessions(semester_id,name,session_type,session_date,training_period,created_by)
+    VALUES($1,'旧训练名单调整','TRAINING',$2,'WEEKDAY',$3) RETURNING id`,[semesterId,day(71),ids.command001]);
+  await db.query(`INSERT INTO leave_requests(user_id,semester_id,approver_id,leave_type,training_date,training_period,reason)
+    VALUES($1,$2,$3,'PRIVATE',$4,'WEEKDAY','旧请假关联保护')`,[ids.reserve001,semesterId,ids.captain001,day(71)]);
+  const editor=await readRoster(legacy.id);
+  assert.deepEqual(editor.participantIds,await rosterIds(legacy.id));
+  assert.ok(editor.members.find(m=>m.id===ids.reserve001).selectionDisabled);
+  assert.ok(editor.rosterRevision);
+  const body=rosterInput(editor,editor.participantIds.filter(id=>id!==ids.publicity001));
+  await db.query('UPDATE semester_memberships SET is_active=FALSE WHERE semester_id=$1 AND user_id=$2',[semesterId,ids.publicity001]);
+  try {
+    assert.notEqual((await readRoster(legacy.id)).rosterRevision,editor.rosterRevision);
+    await previewRoster(legacy.id,body,409);
+  } finally {
+    await db.query('UPDATE semester_memberships SET is_active=TRUE WHERE semester_id=$1 AND user_id=$2',[semesterId,ids.publicity001]);
+  }
+  const plan=await previewRoster(legacy.id,body);
+  await saveRoster(legacy.id,body,plan);
+  assert.deepEqual(await rosterIds(legacy.id),body.participantIds);
+  assert.equal((await readRoster(legacy.id)).rosterRevision,undefined);
+});
+
+test('增员不会认领同日其他时间的旧请假，保留原场次和名单',async()=>{
+  const original=await publish(draft(72,{participantIds:[ids.reserve001]}));
+  const second=await publish(draft(72,{name:'另一场特殊训练',trainingPeriod:'SPECIAL',
+    scheduledTime:'20:30',endTime:'21:30',participantIds:[ids.logistics001]}));
+  const {rows:[legacy]}=await db.query(`INSERT INTO leave_requests(user_id,semester_id,approver_id,leave_type,training_date,training_period,reason)
+    VALUES($1,$2,$3,'PRIVATE',$4,'WEEKEND','同日旧请假核对') RETURNING id`,[ids.reserve001,semesterId,ids.captain001,day(72)]);
+  const input=rosterInput(await readRoster(second.id),people(['logistics001','reserve001']));
+  const conflict=await previewRoster(second.id,input,409);
+  assert.match(conflict.message,/未绑定场次/);
+  assert.equal((await db.query('SELECT training_session_id FROM leave_requests WHERE id=$1',[legacy.id])).rows[0].training_session_id,null);
+  assert.deepEqual(await rosterIds(original.id),[ids.reserve001]);
+  assert.deepEqual(await rosterIds(second.id),[ids.logistics001]);
 });

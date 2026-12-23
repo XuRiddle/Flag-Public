@@ -23,6 +23,7 @@ export type ManualScoreEventType =
   | 'MANUAL_ADJUSTMENT';
 
 export type AchievementLevel = 'FIRST' | 'SECOND' | 'THIRD' | 'PARTICIPATION';
+export type ManualScores = Record<Exclude<ManualScoreEventType, 'MANUAL_ADJUSTMENT'>, { reserve: number; other: number }>;
 
 export const CURRENT_POLICY_VERSION = '2025-10-30';
 
@@ -56,6 +57,18 @@ export const achievementFactors: Record<AchievementLevel, number> = {
   THIRD: 0.6,
   PARTICIPATION: 0.5,
 };
+
+export function defaultManualScores(): ManualScores {
+  return {
+    NATIONAL_COMPETITION: { reserve: 40, other: 40 },
+    MUNICIPAL_COMPETITION: { reserve: 30, other: 25 },
+    MINISTRY_TASK: { reserve: 15, other: 15 },
+    UNIVERSITY_FLAG_TASK: { reserve: 8, other: 8 },
+    UNIVERSITY_SUPPORT: { reserve: 4, other: 4 },
+    COLLEGE_FLAG_TASK: { reserve: 6, other: 6 },
+    COLLEGE_SUPPORT: { reserve: 3, other: 3 },
+  };
+}
 
 function isReserve(memberType: MemberType) {
   return memberType === 'reserve_first' || memberType === 'reserve_second';
@@ -104,23 +117,17 @@ export function manualEventPoints(
   eventType: ManualScoreEventType,
   achievementLevel?: AchievementLevel,
   customPoints?: number,
+  policy?: { manualScores: ManualScores; achievementFactors: Record<AchievementLevel, number> },
 ) {
   if (eventType === 'MANUAL_ADJUSTMENT') return Number(customPoints ?? 0);
-  const reserve = isReserve(memberType);
-  const base: Record<Exclude<ManualScoreEventType, 'MANUAL_ADJUSTMENT'>, number> = {
-    NATIONAL_COMPETITION: 40,
-    MUNICIPAL_COMPETITION: reserve ? 30 : 25,
-    MINISTRY_TASK: 15,
-    UNIVERSITY_FLAG_TASK: 8,
-    UNIVERSITY_SUPPORT: 4,
-    COLLEGE_FLAG_TASK: 6,
-    COLLEGE_SUPPORT: 3,
-  };
-  const value = base[eventType];
-  const factor = eventType.includes('COMPETITION')
-    ? achievementFactors[achievementLevel ?? 'PARTICIPATION']
-    : 1;
-  return Math.round(value * factor * 100) / 100;
+  const scores = policy?.manualScores ?? defaultManualScores();
+  const points = scores[eventType][isReserve(memberType) ? 'reserve' : 'other'];
+  if (!eventType.includes('COMPETITION')) return points;
+  const factor = (policy?.achievementFactors ?? achievementFactors)[achievementLevel ?? 'PARTICIPATION'];
+  // Work in hundredths of a point and ten-thousandths of a multiplier so ties
+  // round symmetrically for positive and negative competition scores.
+  const product = Math.round(Math.abs(points) * 100) * Math.round(factor * 10_000);
+  return Math.sign(points) * Math.round(product / 10_000) / 100 || 0;
 }
 
 export function volunteerHours(memberType: MemberType, baseHours: number, score: number) {

@@ -58,6 +58,7 @@ async function adminFixture(username) {
     SELECT $1,$1,password_hash,'admin','retained','主席团',FALSE FROM users WHERE username='command001' RETURNING id`, [username])).rows[0].id;
   await db.query(`INSERT INTO semester_memberships(semester_id,user_id,member_type,org_unit,duty_group,account_role)
     VALUES($1,$2,'retained','主席团','PRESIDIUM','admin')`, [semesterId, ids[username]]);
+  // This admin is created after the organization migration backfills existing administrators.
   await db.query("INSERT INTO member_position_assignments(user_id,position_code) VALUES($1,'TEAM_ADMIN')", [ids[username]]);
   tokens[username] = (await request('/auth/login', '', 'POST', { username, password: 'DemoOnly-1234' })).accessToken;
 }
@@ -114,22 +115,26 @@ after(async () => {
   await owner.end();
 });
 
-test('考勤仅补充或清空备注不改变原计分事件和制度版本；改变状态仍可更正', async () => {
+test('调整制度先重算待入账分数，补充或清空备注沿用重算结果，改变状态仍可更正', async () => {
   const date = day(20), training = await session(date);
   const record = { userId: ids.reserve001, status: 'UNEXCUSED_LATE', notes: '原备注' };
   await save(training.id, [record]);
   const original = (await db.query('SELECT score_points,policy_version FROM attendance_records WHERE session_id=$1', [training.id])).rows[0];
   const events = (await db.query('SELECT * FROM score_events WHERE user_id=$1 AND occurred_on=$2 ORDER BY created_at,id', [ids.reserve001, date])).rows;
   assert.equal(await sum(date), 0);
-    assert.equal(Number((await db.query('SELECT score_points FROM attendance_records WHERE session_id=$1 AND user_id=$2',[training.id,ids.reserve001])).rows[0].score_points),-6);
+  assert.equal(Number(original.score_points), -6);
   const policy = await request('/scoring/config'); policy.config.penalties.UNEXCUSED_LATE.reserve = 9;
-  await request(`/scoring/config/${semesterId}`, 'command001', 'PATCH', { expectedVersion: policy.version, config: policy.config });
+  const saved = await request(`/scoring/config/${semesterId}`, 'command001', 'PATCH', { expectedVersion: policy.version, config: policy.config });
+  const recalculated = (await db.query('SELECT score_points,policy_version FROM attendance_records WHERE session_id=$1', [training.id])).rows[0];
+  assert.equal(Number(recalculated.score_points), -9);
+  assert.equal(recalculated.policy_version, saved.version);
+  assert.notEqual(recalculated.policy_version, original.policy_version);
   for (const notes of ['补充备注', '', '   ']) {
     await save(training.id, [{ ...record, notes }]);
-    assert.deepEqual((await db.query('SELECT score_points,policy_version FROM attendance_records WHERE session_id=$1', [training.id])).rows[0], original);
+    assert.deepEqual((await db.query('SELECT score_points,policy_version FROM attendance_records WHERE session_id=$1', [training.id])).rows[0], recalculated);
     assert.deepEqual((await db.query('SELECT * FROM score_events WHERE user_id=$1 AND occurred_on=$2 ORDER BY created_at,id', [ids.reserve001, date])).rows, events);
     assert.equal(await sum(date), 0);
-    assert.equal(Number((await db.query('SELECT score_points FROM attendance_records WHERE session_id=$1 AND user_id=$2',[training.id,ids.reserve001])).rows[0].score_points),-6);
+    assert.equal(Number((await db.query('SELECT score_points FROM attendance_records WHERE session_id=$1 AND user_id=$2',[training.id,ids.reserve001])).rows[0].score_points),-9);
   }
   await save(training.id, [{ ...record, status: 'ABSENT' }]);
   assert.equal(await sum(date), 0);
@@ -325,4 +330,45 @@ test('普通创建并立即启用同样重新计算预备役系数，无需重�
   const reserve = (await request('/scoring/summary')).members.find(row => row.id === ids.reserve001);
   assert.equal(reserve.memberType, 'reserve_second'); assert.equal(reserve.identityCoefficient, 1.1);
   assert.deepEqual((await db.query('SELECT * FROM semester_final_results WHERE semester_id=$1 ORDER BY user_id', [semesterId])).rows, closedSnapshot);
+});
+
+test('换届保留目录和长期授权，过期预览失效，启用不恢复停用账号且退队可追溯', async () => {
+  const context = await request('/semester-transitions/context');
+  const current = context.source.id;
+  const captain = context.members.find(row => row.id === ids.captain001);
+  const admin = context.members.find(row => row.id === ids.command001);
+  assert.ok(captain.primaryDepartmentId);
+  assert.ok(captain.positionCodes.includes('SQUAD_CAPTAIN'));
+  assert.ok(admin.permanentPositions.includes('TEAM_ADMIN'));
+  assert.ok(!admin.positionCodes.includes('TEAM_ADMIN'));
+  assert.ok(!context.members.some(row => row.username.startsWith('workflow_admin_')));
+  assert.equal(context.source.memberCount, context.members.length);
+  const data = {
+    sourceSemesterId: current, targetName: '隔离换届向导验证', targetStartsOn: context.suggestion.startsOn,
+    targetEndsOn: context.suggestion.endsOn, targetBaseHours: context.source.baseHours,
+    items: context.members.map(m => ({
+      userId: m.id, targetMemberType: m.memberType, targetRole: m.sourceRole,
+      targetDepartmentId: m.primaryDepartmentId, targetGradeLabel: m.gradeLabel, positionCodes: m.positionCodes, isActive: true,
+    })),
+  };
+  const next = data.items.find(row => row.userId === ids.logistics001);
+  Object.assign(next, { isActive: false, targetMemberType: 'retired', targetDepartmentId: null, positionCodes: [] });
+  const preview = () => request('/semester-transitions/preview', 'command001', 'POST', data);
+  const apply = (previewToken, status) => request('/semester-transitions/apply', 'command001', 'POST',
+    { ...data, previewToken, confirmation: '确认创建新学期' }, status);
+  const initial = await preview();
+  assert.ok(initial.valid, initial.errors.join(' '));
+  await db.query("UPDATE users SET joined_on=joined_on - 1 WHERE id=$1", [ids.reserve001]);
+  await apply(initial.previewToken, 400);
+  const draft = await apply((await preview()).previewToken, 201);
+  assert.equal((await request('/semesters/current')).id, current);
+  assert.equal((await db.query('SELECT COUNT(*)::int n FROM member_departures WHERE semester_id=$1',[draft.id])).rows[0].n, 0);
+  await db.query('UPDATE users SET is_active=FALSE WHERE id=$1',[ids.publicity001]);
+  await request(`/semesters/${current}/start-review`, 'command001', 'PATCH');
+  await request(`/semesters/${current}/close`, 'command001', 'PATCH');
+  await request(`/semesters/${draft.id}/activate`, 'command001', 'PATCH');
+  assert.equal((await db.query('SELECT is_active FROM users WHERE id=$1',[ids.publicity001])).rows[0].is_active, false);
+  assert.equal((await db.query('SELECT COUNT(*)::int n FROM member_departures WHERE semester_id=$1 AND user_id=$2',[draft.id,ids.logistics001])).rows[0].n, 1);
+  assert.equal((await db.query("SELECT COUNT(*)::int n FROM member_position_assignments WHERE semester_id=$1 AND position_code='TEAM_ADMIN'",[draft.id])).rows[0].n, 0);
+  assert.equal((await request('/auth/me')).user.role, 'admin');
 });

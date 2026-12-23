@@ -4,6 +4,19 @@ import type { PositionCode } from './organization-policy';
 import { POSITION_CODES } from './organization-policy';
 import { loadOrganizationDepartments } from './organization-directory';
 import { departmentIsUsable } from './organization-appointments.policy';
+import { openDepartureSql } from './member-departure';
+
+export const currentAppointmentTermSql = `(assignment.semester_id IS NULL OR EXISTS (
+  SELECT 1 FROM semesters semester WHERE semester.id=assignment.semester_id AND semester.is_active=TRUE AND semester.status IN ('ACTIVE','REVIEW')
+))`;
+
+export const currentPositionHoldersSql = `SELECT DISTINCT assignment.position_code, assignment.user_id
+  FROM effective_organization_position_assignments assignment
+  JOIN users account ON account.id=assignment.user_id
+  WHERE ${currentAppointmentTermSql}
+    AND account.member_type<>'retired' AND NOT ${openDepartureSql('account.id')}
+    AND NOT EXISTS (SELECT 1 FROM semester_memberships member JOIN semesters semester ON semester.id=member.semester_id
+      WHERE member.user_id=account.id AND member.member_type='retired' AND semester.is_active)`;
 
 export async function replaceMemberPositions(client: PoolClient, semesterId: string, userId: string, actorId: string, positions: readonly PositionCode[], options: { replaceCustom?: boolean } = {}) {
   const departments = await loadOrganizationDepartments(client);

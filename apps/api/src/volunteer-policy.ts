@@ -1,4 +1,4 @@
-import type { AttendanceStatus } from './scoring-policy';
+import { achievementFactors, defaultManualScores, type AttendanceStatus, type ManualScores } from './scoring-policy';
 import type { MemberType } from './types';
 import { defaultTaskRewards, type TaskSize } from './task-policy';
 import { defaultTrainingInfo, validateTrainingDefaults, type TrainingDefaults, type TrainingLeaveRule, type TrainingPeriod } from './training-policy';
@@ -12,6 +12,10 @@ export type PenaltyKey = typeof PENALTY_KEYS[number];
 export interface VolunteerPolicy {
   trainingDefaults: TrainingDefaults;
   taskRewards: Record<TaskSize, number>;
+  taskExceptions?: Record<TaskSize, number>;
+  normalTrainingScores: Record<'WEEKDAY' | 'WEEKEND', number>;
+  manualScores: ManualScores;
+  achievementFactors: typeof achievementFactors;
   specialTrainingReward: number | null;
   baseScore: number;
   fullHours: number;
@@ -27,6 +31,9 @@ export function defaultVolunteerPolicy(fullHours = 20): VolunteerPolicy {
   return {
     trainingDefaults: defaultTrainingInfo(),
     taskRewards: defaultTaskRewards(),
+    normalTrainingScores: { WEEKDAY: 0, WEEKEND: 0 },
+    manualScores: defaultManualScores(),
+    achievementFactors: { ...achievementFactors },
     specialTrainingReward: null,
     baseScore: 100, fullHours, decimals: 0, capAtFullHours: true,
     coefficients: { reserve_first: 1, reserve_second: 1.1, formal: 1.5, retained: 1, retired: 0.5 },
@@ -49,31 +56,45 @@ export function validateVolunteerPolicy(value: unknown): VolunteerPolicy {
     return v as Record<string, unknown>;
   };
   const number = (v: unknown, min: number, max: number, label: string, decimals = 2) => {
-    if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max || Math.abs(v * 10 ** decimals - Math.round(v * 10 ** decimals)) > 0.000001) throw new Error(`${label}必须是 ${min} 至 ${max} 的数字，最多 ${decimals} 位小数`);
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max || Number(v.toFixed(decimals)) !== v) throw new Error(`${label}必须是 ${min} 至 ${max} 的数字，最多 ${decimals} 位小数`);
     return v;
   };
   const bool = (v: unknown, label: string) => { if (typeof v !== 'boolean') throw new Error(`${label}必须为是或否`); return v; };
   const defaults = defaultVolunteerPolicy();
   const expanded = value && typeof value === 'object' && !Array.isArray(value)
-    ? { trainingDefaults: defaultTrainingInfo(), taskRewards: defaultTaskRewards(), specialTrainingReward: null, ...value } : value;
-  const v = record(expanded, Object.keys(defaults), '配置');
+    ? { trainingDefaults: defaults.trainingDefaults, taskRewards: defaults.taskRewards, specialTrainingReward: null,
+      normalTrainingScores: defaults.normalTrainingScores, manualScores: defaults.manualScores, achievementFactors: defaults.achievementFactors, ...value } : value;
+  const hasExceptions = expanded != null && Object.hasOwn(expanded, 'taskExceptions');
+  const v = record(expanded, [...Object.keys(defaults), ...(hasExceptions ? ['taskExceptions'] : [])], '配置');
   const coeff = record(v.coefficients, Object.keys(defaults.coefficients), '身份系数');
-  const taskRewards = record(v.taskRewards, ['LARGE', 'SMALL'], '任务加分');
+  const score = (value: unknown, label: string) => number(value, -1000, 1000, label);
+  const taskScores = (value: unknown, label: string) => {
+    const row = record(value, ['LARGE', 'SMALL'], label);
+    return { LARGE: score(row.LARGE, '大任务' + label), SMALL: score(row.SMALL, '小任务' + label) };
+  };
+  const pair = (value: unknown) => {
+    const row = record(value, ['reserve','other'], '分值');
+    return { reserve: score(row.reserve, '预备役分值'), other: score(row.other, '其他身份分值') };
+  };
+  const normal = record(v.normalTrainingScores, ['WEEKDAY','WEEKEND'], '训练出勤分值');
+  const manual = record(v.manualScores, Object.keys(defaults.manualScores), '手工事项分值');
+  const factors = record(v.achievementFactors, Object.keys(achievementFactors), '竞赛等级系数');
   const fixed = record(v.fixedHours, ['retained', 'retired'], '固定时长');
-  const penalties = record(v.penalties, PENALTY_KEYS, '扣分');
+  const penalties = record(v.penalties, PENALTY_KEYS, '计分事项');
   const colleges = record(v.colleges, COLLEGES, '书院');
   return {
-    trainingDefaults: validateTrainingDefaults(v.trainingDefaults),
-    taskRewards: { LARGE: number(taskRewards.LARGE, 0, 1000, '大任务加分'), SMALL: number(taskRewards.SMALL, 0, 1000, '小任务加分') },
-    specialTrainingReward: v.specialTrainingReward === null ? null : number(v.specialTrainingReward, 0, 1000, '特殊训练出勤加分'),
+    trainingDefaults: validateTrainingDefaults(v.trainingDefaults, true),
+    taskRewards: taskScores(v.taskRewards, '正常出勤分值'),
+    ...(hasExceptions ? { taskExceptions: taskScores(v.taskExceptions, '异常分值') } : {}),
+    normalTrainingScores: { WEEKDAY: score(normal.WEEKDAY, '小训练出勤分值'), WEEKEND: score(normal.WEEKEND, '大训练出勤分值') },
+    specialTrainingReward: v.specialTrainingReward === null ? null : score(v.specialTrainingReward, '特殊训练出勤分值'),
+    manualScores: Object.fromEntries(Object.entries(manual).map(([key, val]) => [key, pair(val)])) as ManualScores,
+    achievementFactors: Object.fromEntries(Object.entries(factors).map(([key, val]) => [key, number(val, 0, 10, '竞赛等级系数', 4)])) as typeof achievementFactors,
     baseScore: number(v.baseScore, 1, 10000, '基础满分'), fullHours: number(v.fullHours, 0, 500, '全队满时长'),
     decimals: number(v.decimals, 0, 2, '时长小数位', 0), capAtFullHours: bool(v.capAtFullHours, '时长封顶'),
     coefficients: Object.fromEntries(Object.entries(coeff).map(([key, val]) => [key, number(val, 0, 10, '身份系数', 4)])) as VolunteerPolicy['coefficients'],
     fixedHours: { retained: bool(fixed.retained, '留队固定时长'), retired: bool(fixed.retired, '退队固定时长') },
-    penalties: Object.fromEntries(PENALTY_KEYS.map((key) => {
-      const p = record(penalties[key], ['reserve', 'other'], '扣分');
-      return [key, { reserve: number(p.reserve, 0, 1000, '预备役扣分'), other: number(p.other, 0, 1000, '其他身份扣分') }];
-    })) as VolunteerPolicy['penalties'],
+    penalties: Object.fromEntries(PENALTY_KEYS.map(key => [key, pair(penalties[key])])) as VolunteerPolicy['penalties'],
     colleges: Object.fromEntries(COLLEGES.map((key) => {
       const c = record(colleges[key], ['fullHours', 'multiplier'], key);
       return [key, { fullHours: c.fullHours === null ? null : number(c.fullHours, 0, 500, `${key}满时长`), multiplier: number(c.multiplier, 0, 10, `${key}系数`, 4) }];
@@ -119,7 +140,8 @@ export function trainingLeaveRule(policy: VolunteerPolicy, version: string, peri
   const penalty = period === 'SPECIAL' ? policy.trainingDefaults.specialLeavePenalty
     : policy.penalties[period === 'WEEKEND' ? 'WEEKEND_LEAVE' : 'WEEKDAY_LEAVE'];
   if (!penalty) throw new Error('请先由管理员配置特殊训练请假扣分');
-  return { version, penalty: { ...penalty }, sickPenalty: { ...policy.penalties.SICK_LEAVE } };
+  return { version, penalty: { ...penalty }, sickPenalty: { ...policy.penalties.SICK_LEAVE },
+    presentPoints: period === 'SPECIAL' ? policy.specialTrainingReward ?? 0 : policy.normalTrainingScores[period] };
 }
 
 export function snapshotLeavePoints(rule: TrainingLeaveRule, memberType: MemberType, leaveType: string) {

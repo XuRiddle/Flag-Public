@@ -12,7 +12,7 @@ import { checkNotificationImageSizes, MAX_NOTIFICATION_IMAGES, MAX_NOTIFICATION_
 import { personalAttendancePath } from './scoring-access';
 
 export interface NotificationDraft {
-  recipientIds?: string[]; title?: string; body?: string; urgent?: boolean; email?: boolean; dueAt?: string;
+  recipientIds?: string[]; title?: string; body?: string; urgent?: boolean; email?: boolean; dueAt?: string; scheduledAt?: string;
   sourceType?: ReminderSource; sourceId?: string;
   customTitle?: string; supplement?: string;
 }
@@ -21,6 +21,9 @@ export interface NotificationTemplate { name: string; title: string; body: strin
 interface NotificationImageSettings extends NotificationImageLimits { revision: number }
 const imageSettingsColumns = 'max_image_mib AS "maxImageMiB",max_total_mib AS "maxTotalMiB",revision';
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+function assertFutureMailSchedule(scheduledAt?: string) {
+  if (scheduledAt && new Date(scheduledAt).getTime() <= Date.now()) throw new BadRequestException('定时发送时间必须晚于当前时间');
+}
 // Only fixed table/key names from the queries below enter this SQL fragment.
 const reminderItemsSql = (table: string, key: string, owner: string, outstanding = false) => `(
   SELECT STRING_AGG(item.label,'、' ORDER BY item.label) FROM (
@@ -168,7 +171,10 @@ export class TeamNotificationsService {
     if (!draft.sourceType && !title) throw new BadRequestException('请填写通知标题');
     if (!draft.sourceType && !body && !images.length) throw new BadRequestException('请填写通知正文或添加图片');
     const dueAt = draft.dueAt ? new Date(draft.dueAt).toISOString() : null;
+    const scheduled = draft.scheduledAt ? new Date(draft.scheduledAt) : null;
+    if (scheduled && !Number.isFinite(scheduled.getTime())) throw new BadRequestException('定时发送时间无效');
     return { title, body, dueAt, urgent: false, email: true,
+      ...(scheduled ? { scheduledAt: scheduled.toISOString() } : {}),
       sourceType: draft.sourceType ?? null, sourceId: draft.sourceId ?? null, recipientIds: [...new Set(draft.recipientIds ?? [])].sort(),
       ...(draft.sourceType && customTitle ? { customTitle } : {}),
       ...(draft.sourceType && supplement ? { supplement } : {}),
@@ -179,6 +185,10 @@ export class TeamNotificationsService {
   private async prepare(actor: AuthUser, draft: NotificationDraft, images: DraftNotificationImage[], db: Pick<DatabaseService, 'query'> = this.db) {
     if (actor.role === 'observer') throw new ForbiddenException('参观者不能发送通知');
     const normalized = this.normalize(draft, images);
+    assertFutureMailSchedule(normalized.scheduledAt);
+    if (normalized.scheduledAt && normalized.dueAt && new Date(normalized.scheduledAt) >= new Date(normalized.dueAt)) {
+      throw new BadRequestException('定时发送时间必须早于邮件截止时间');
+    }
     const semester = await this.semester(db);
     const all = await activeNotificationMembers(db, semester.id);
     if (!all.some((m) => m.id === actor.id)) throw new ForbiddenException('发送人不属于当前有效队员');
@@ -215,15 +225,19 @@ export class TeamNotificationsService {
       targets: targets.map((m) => ({ id: m.id, email: usableEmail(m.email) })) });
     const reminderKey = sessionContent ? sessionReminderKey(sessionContent.title, sessionContent.body) : null;
     const cooling = draft.sourceType ? (await db.query<{ until: string }>(
-      `SELECT MAX(n.created_at)+INTERVAL '24 hours' AS until FROM team_notifications n
+      `SELECT MAX(delivery.planned_at)+INTERVAL '24 hours' AS until FROM team_notifications n
        JOIN team_notification_recipients r ON r.notification_id=n.id
+       CROSS JOIN LATERAL (SELECT CASE WHEN n.scheduled_at IS NULL THEN n.created_at ELSE COALESCE(r.submitted_at,n.scheduled_at) END AS planned_at) delivery
        WHERE n.source_type=$1 AND n.source_id=$2 AND r.user_id=ANY($3::uuid[])
-         AND n.created_at>NOW()-INTERVAL '24 hours'
+         AND n.cancelled_at IS NULL
+         AND delivery.planned_at>COALESCE($8::timestamptz,NOW())-INTERVAL '24 hours'
+         AND delivery.planned_at<COALESCE($8::timestamptz,NOW())+INTERVAL '24 hours'
+         AND (n.scheduled_at IS NULL OR r.email_status IN ('QUEUED','SENDING','SUBMITTED','UNKNOWN'))
          AND ($4::boolean=FALSE OR (
            (n.session_reminder_key=$5 OR (n.session_reminder_key IS NULL AND n.title=$6 AND n.body=$7))
            AND r.email_status IN ('QUEUED','SENDING','SUBMITTED','UNKNOWN')))`,
       [draft.sourceType, draft.sourceId, targets.map((m) => m.id), draft.sourceType === 'SESSION',
-        reminderKey, sessionContent?.title ?? null, sessionContent?.body ?? null],
+        reminderKey, sessionContent?.title ?? null, sessionContent?.body ?? null, normalized.scheduledAt ?? null],
     )).rows[0]?.until : null;
     return { normalized, semester, targets, title, body, previewHash, cooling, sessionSummary, reminderKey };
   }
@@ -238,7 +252,7 @@ export class TeamNotificationsService {
       senderName: actor.displayName, publicUrl: mail.publicUrl,
       recipientPath: notificationRecipientPath(draft.sourceType ?? null, draft.sourceId ?? null,
         capabilities.includes('attendance.read.managed'), personalAttendancePath({ role: recipient.role, capabilities })) });
-    return { previewHash: p.previewHash, title: p.title, body: p.body, dueAt: p.normalized.dueAt,
+    return { previewHash: p.previewHash, title: p.title, body: p.body, dueAt: p.normalized.dueAt, scheduledAt: p.normalized.scheduledAt ?? null,
       images: images.map(({ position, filename, contentType, content }): NotificationImageSummary => ({ position, filename, contentType, size: content.length })),
       urgent: false, email: true, coolingUntil: p.cooling, semester: p.semester,
       emailPreview: { ...content, fromName: notificationMailSenderName, fromAddress: mail.from,
@@ -251,12 +265,12 @@ export class TeamNotificationsService {
     const payloadHash = digest(this.normalize(dto, images));
     return this.db.transaction(async (db) => {
       await db.query("SELECT pg_advisory_xact_lock(hashtext('team-notification-sender'),hashtext($1))", [actor.id]);
-      const existing = (await db.query<{ id: string; payload_hash: string }>(
-        'SELECT id,payload_hash FROM team_notifications WHERE sender_id=$1 AND request_id=$2', [actor.id, dto.requestId],
+      const existing = (await db.query<{ id: string; payload_hash: string; scheduledAt: string | null; cancelledAt: string | null }>(
+        'SELECT id,payload_hash,scheduled_at AS "scheduledAt",cancelled_at AS "cancelledAt" FROM team_notifications WHERE sender_id=$1 AND request_id=$2', [actor.id, dto.requestId],
       )).rows[0];
       if (existing) {
         if (existing.payload_hash !== payloadHash) throw new ConflictException('此发送编号已用于不同内容，请重新预览');
-        return { id: existing.id, duplicate: true, message: '已恢复先前的发送记录，没有重复发送' };
+        return { id: existing.id, scheduledAt: existing.scheduledAt, cancelledAt: existing.cancelledAt, duplicate: true, message: '已恢复先前的发送记录，没有重复发送' };
       }
       if (images.length) checkNotificationImageSizes(images, await this.imageSettings(db, true));
       if (dto.sourceId) await db.query("SELECT pg_advisory_xact_lock(hashtext('team-notification-source'),hashtext($1))", [dto.sourceId]);
@@ -265,19 +279,21 @@ export class TeamNotificationsService {
       await db.query("SELECT id FROM semesters WHERE is_active=TRUE FOR SHARE");
       const p = await this.prepare(actor, dto, images, db);
       if (p.previewHash !== dto.previewHash) throw new ConflictException('邮件内容、收件人或事项状态已变化，请重新预览后发送');
-      if (p.cooling) throw new ConflictException('该事项的收件人已在 24 小时内收到催办，请稍后再试');
+      if (p.cooling) throw new ConflictException('同一事项与已有邮件的发送时间间隔不足 24 小时，请查看发送记录');
       const rate = (await db.query<{ count: number; repeated: boolean }>(
-        `SELECT COUNT(*)::int AS count,COALESCE(BOOL_OR(payload_hash=$2 AND created_at>NOW()-INTERVAL '10 minutes'
+        `SELECT COUNT(*)::int AS count,COALESCE(BOOL_OR(cancelled_at IS NULL AND payload_hash=$2 AND created_at>NOW()-INTERVAL '10 minutes'
            AND ($3::boolean=FALSE OR (title=$4 AND body=$5))),FALSE) AS repeated
          FROM team_notifications WHERE sender_id=$1 AND created_at>NOW()-INTERVAL '1 hour'`,
         [actor.id, payloadHash, dto.sourceType === 'SESSION', p.title, p.body],
       )).rows[0];
       if (rate.count >= 10 || rate.repeated) throw new ConflictException(rate.repeated ? '相同通知刚刚发送过，请查看发送记录' : '发送过于频繁，每小时最多创建 10 批通知');
+      const scheduledAt = p.normalized.scheduledAt ?? null;
+      assertFutureMailSchedule(p.normalized.scheduledAt);
       const { id } = (await db.query<{ id: string }>(
-        `INSERT INTO team_notifications(semester_id,sender_id,request_id,payload_hash,title,body,urgent,due_at,source_type,source_id,email_requested,session_reminder_key)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+        `INSERT INTO team_notifications(semester_id,sender_id,request_id,payload_hash,title,body,urgent,due_at,source_type,source_id,email_requested,session_reminder_key,scheduled_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
         [p.semester.id, actor.id, dto.requestId, payloadHash, p.title, p.body, false, p.normalized.dueAt,
-          dto.sourceType ?? null, dto.sourceId ?? null, true, p.reminderKey],
+          dto.sourceType ?? null, dto.sourceId ?? null, true, p.reminderKey, scheduledAt],
       )).rows[0];
       for (const { position, filename, contentType, content } of images) {
         await db.query(`INSERT INTO notification_images(notification_id,position,filename,content_type,content)
@@ -285,12 +301,15 @@ export class TeamNotificationsService {
       }
       for (const member of p.targets) {
         const email = usableEmail(member.email);
-        await db.query(`INSERT INTO team_notification_recipients(notification_id,user_id,email_address,email_status,email_reason)
-          VALUES($1,$2,$3,$4,$5)`, [id, member.id, email,
-          email ? 'QUEUED' : 'SKIPPED', !email ? 'NO_EMAIL' : null]);
+        await db.query(`INSERT INTO team_notification_recipients(notification_id,user_id,email_address,email_status,email_reason,next_attempt_at)
+          VALUES($1,$2,$3,$4,$5,COALESCE($6::timestamptz,NOW()))`, [id, member.id, email,
+          email ? 'QUEUED' : 'SKIPPED', !email ? 'NO_EMAIL' : null, scheduledAt]);
       }
-      await this.audit(db, actor.id, id, 'notification.send', { title: p.title, recipientCount: p.targets.length, emailRequested: true, sourceType: dto.sourceType ?? null });
-      return { id, duplicate: false, message: '邮件已进入发送队列，可在发送记录中查看结果' };
+      await this.audit(db, actor.id, id, scheduledAt ? 'notification.schedule' : 'notification.send', {
+        title: p.title, recipientCount: p.targets.length, emailRequested: true, sourceType: dto.sourceType ?? null, ...(scheduledAt ? { scheduledAt } : {}),
+      });
+      return { id, scheduledAt, duplicate: false, message: scheduledAt
+        ? '定时邮件已预约，可在发送记录中查看或取消预约' : '邮件已进入发送队列，可在发送记录中查看结果' };
     });
   }
 
@@ -299,6 +318,7 @@ export class TeamNotificationsService {
     if (actor.role === 'observer' || box === 'received') return { items: [], hasMore: false };
     const rows = (await this.db.query(
       `SELECT n.id,n.title,n.urgent,n.created_at AS "createdAt",n.due_at AS "dueAt",n.source_type AS "sourceType",u.display_name AS "senderName",
+        n.scheduled_at AS "scheduledAt",n.cancelled_at AS "cancelledAt",
         COUNT(*)::int AS total,COUNT(*) FILTER(WHERE r.acknowledged_at IS NOT NULL)::int AS acknowledged,
         COUNT(*) FILTER(WHERE r.email_status='SUBMITTED')::int AS submitted,
         COUNT(*) FILTER(WHERE r.email_status IN ('QUEUED','SENDING'))::int AS queued,
@@ -314,6 +334,7 @@ export class TeamNotificationsService {
   async detail(actor: AuthUser, id: string) {
     const notification = (await this.db.query<any>(
       `SELECT n.id,n.title,n.body,n.urgent,n.due_at AS "dueAt",n.created_at AS "createdAt",n.sender_id AS "senderId",
+       n.scheduled_at AS "scheduledAt",n.cancelled_at AS "cancelledAt",
        n.source_type AS "sourceType",n.source_id AS "sourceId",n.email_requested AS "emailRequested",u.display_name AS "senderName",
        own.acknowledged_at AS "acknowledgedAt",(own.user_id IS NOT NULL) AS "isRecipient"
        FROM team_notifications n JOIN users u ON u.id=n.sender_id
@@ -332,7 +353,9 @@ export class TeamNotificationsService {
       `SELECT position,filename,content_type AS "contentType",octet_length(content) AS size
        FROM notification_images WHERE notification_id=$1 ORDER BY position`, [id],
     )).rows;
-    return { ...notification, isSender, recipients, images };
+    const canCancel = Boolean(notification.scheduledAt && !notification.cancelledAt
+      && recipients.some(r => r.emailStatus === 'QUEUED') && recipients.every(r => r.attempts === 0));
+    return { ...notification, isSender, recipients, images, canCancel };
   }
 
   async image(actor: AuthUser, id: string, position: number) {
@@ -350,6 +373,27 @@ export class TeamNotificationsService {
 
   async acknowledge(actor: AuthUser, id: string) {
     throw new GoneException('站内知悉确认已停用，请直接通过邮件查看通知并办理相关事项');
+  }
+
+  async cancelScheduled(actor: AuthUser, id: string) {
+    return this.db.transaction(async (db) => {
+      const row = (await db.query<{ scheduled_at: string | null; cancelled_at: string | null }>(
+        'SELECT scheduled_at,cancelled_at FROM team_notifications WHERE id=$1 AND sender_id=$2 FOR UPDATE', [id, actor.id],
+      )).rows[0];
+      if (!row || actor.role === 'observer') throw new NotFoundException('无权操作此发送记录');
+      if (!row.scheduled_at) throw new ConflictException('这批邮件不是定时预约');
+      if (row.cancelled_at) return { message: '该预约已取消' };
+      // Serialize with the worker's claim to stop the whole batch before any SMTP attempt.
+      await db.query("SELECT pg_advisory_xact_lock(hashtext('notification-mail-worker'))");
+      const attempted = await db.query('SELECT 1 FROM team_notification_recipients WHERE notification_id=$1 AND attempts>0 LIMIT 1', [id]);
+      if (attempted.rowCount) throw new ConflictException('该批邮件已开始投递，请查看发送记录');
+      const skipped = await db.query(`UPDATE team_notification_recipients SET email_status='SKIPPED',email_reason='SCHEDULE_CANCELLED',updated_at=NOW()
+        WHERE notification_id=$1 AND email_status='QUEUED'`, [id]);
+      if (!skipped.rowCount) throw new ConflictException('该预约已无待发送邮件');
+      await db.query('UPDATE team_notifications SET cancelled_at=NOW() WHERE id=$1', [id]);
+      await this.audit(db, actor.id, id, 'notification.schedule.cancel', { count: skipped.rowCount });
+      return { message: '定时邮件预约已取消' };
+    });
   }
 
   async retry(actor: AuthUser, id: string) {

@@ -111,7 +111,7 @@ export class TutorialController {
     });
     return {
       finished: uniqueCodes.length,
-      message: status === 'COMPLETED' ? '新手教程进度已保存' : '本次教程已跳过，可随时从左下角重新打开',
+      message: status === 'COMPLETED' ? '新手教程进度已保存' : '本次教程已跳过，可随时在“系统 → 用户手册”中重新打开',
     };
   }
 }

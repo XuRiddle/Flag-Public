@@ -1,10 +1,11 @@
-import { trainingPeriodLabels } from './training-planner';
+import { trainingPeriodLabels, type TrainingMemberCategory } from './training-planner';
 
 export interface ScheduledSession {
   id: string; name: string; sessionType: 'TRAINING' | 'TASK'; sessionDate: string; scheduledAt: string | null;
   endsAt: string | null;
   trainingPeriod: keyof typeof trainingPeriodLabels; taskSize: string | null; location: string | null; status: string;
   targetSquadronId: string | null; targetSquadronName: string | null; targetGroupId: string | null; targetGroupName: string | null;
+  targetMemberCategory?: TrainingMemberCategory | null;
   createdByName: string | null; participantCount: number; isParticipant: boolean; myLeaveId: string | null;
   myLeaveStatus: string | null; canApplyForLeave: boolean; leaveUnavailableReason: string | null;
 }

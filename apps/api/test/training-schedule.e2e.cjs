@@ -85,6 +85,34 @@ test('系统开发者是独立持久级别，每次请求校验，不由主席�
   assert.equal((await request('/auth/me','developer001')).user.systemAccessLevel,'DEVELOPER');
 });
 
+test('服务概览只展示汇总值，调整须明确确认、匹配版本、校验范围并写审计', async () => {
+  const path = '/developer/overview/settings';
+  const overview = await request('/developer/overview','developer001');
+  assert.ok(overview.runtime.node && overview.runtime.uptimeSeconds >= 0);
+  assert.ok(overview.database.bytes > 0 && overview.database.queryMs >= 0);
+  assert.ok(overview.attendance.dueClose >= 0 && overview.attendance.dueSeal >= 0);
+  assert.equal(overview.mail.enabled, false);
+  assert.equal(overview.mail.todayAttempts, 0);
+  assert.doesNotMatch(JSON.stringify(overview), /password|token|jwt|smtp|postgresql:|@|secret/i);
+  const { intervalSeconds, slowMs, timeoutMs, revision } = overview.monitor;
+  const body = { intervalSeconds: 300, slowMs: 1200, timeoutMs: 5000, expectedRevision: revision, confirmed: true };
+  await request(path,'','PATCH',body,401);
+  await request(path,'command001','PATCH',body,403);
+  for (const invalid of [{confirmed:false},{confirmed:undefined},{intervalSeconds:1},{timeoutMs:60000},
+    {slowMs:5000},{slowMs:99},{slowMs:1500.5},{slowMs:'1200'},{url:'https://example.org'}]) {
+    await request(path,'developer001','PATCH',{...body,...invalid},400);
+  }
+  const saved = await request(path,'developer001','PATCH',body);
+  assert.deepEqual(saved,{intervalSeconds:300,slowMs:1200,timeoutMs:5000,revision:revision+1});
+  assert.deepEqual((await request('/developer/overview','developer001')).monitor,saved);
+  await request(path,'developer001','PATCH',body,409);
+  await request(path,'developer001','PATCH',{...body,expectedRevision:saved.revision});
+  const audit = await db.query("SELECT actor_id,details FROM audit_logs WHERE action='developer.monitor.update'");
+  assert.equal(audit.rowCount, 1);
+  assert.equal(audit.rows[0].actor_id, ids.developer001);
+  assert.deepEqual(audit.rows[0].details, { before:overview.monitor, after:saved });
+  await request(path,'developer001','PATCH',{intervalSeconds,slowMs,timeoutMs,expectedRevision:saved.revision,confirmed:true});
+});
 test('开发者设置和操作日志可按职务分别授权，使用全队范围并随取消授权立即收回', async () => {
   const developer = 'developer001';
   const recipient = 'publicity001';
@@ -121,7 +149,14 @@ test('开发者设置和操作日志可按职务分别授权，使用全队范�
     await request('/reports/backup.json', recipient, 'GET', undefined, 403);
 
     await configure(settings);
-    assert.equal((await request('/developer/overview', recipient)).systemAccessLevel, 'TEAM');
+    const overview = await request('/developer/overview', recipient);
+    assert.equal(overview.systemAccessLevel, 'TEAM');
+    const { revision, ...monitor } = overview.monitor;
+    const updated = await request('/developer/overview/settings',recipient,'PATCH',
+      { ...monitor, intervalSeconds:0, expectedRevision:revision, confirmed:true });
+    assert.equal(updated.intervalSeconds,0);
+    await request('/developer/overview/settings',recipient,'PATCH',
+      { ...monitor, expectedRevision:updated.revision, confirmed:true });
     await request(logPath, recipient, 'GET', undefined, 403);
     await request(schemaPath, recipient, 'GET', undefined, 403);
     await request(positionPath, recipient, 'PATCH', { expectedRevision:catalog.revision, grants:[...original, settings, logs] }, 403);
@@ -147,6 +182,7 @@ test('开发者设置和操作日志可按职务分别授权，使用全队范�
     await configure();
   }
   for (const endpoint of [...developerPaths, logPath]) await request(endpoint, recipient, 'GET', undefined, 403);
+  await request('/developer/overview/settings',recipient,'PATCH',{},403);
 });
 test('展示全队未来训练和任务，区分本人名单并仅公开姓名与身份，备赛和任务使用冻结名单',async()=>{
   const ordinary=await publish(), group=await publish({groupMembers:['reserve001','logistics001']}), task=await publish({taskMembers:['logistics001']});

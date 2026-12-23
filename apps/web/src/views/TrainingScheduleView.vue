@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import ChineseDateInput from '../components/ChineseDateInput.vue';
+import { attendanceAudienceLabel } from '../attendance-navigation';
 import { formatChineseDate } from '../date-display';
 import { sessionTimeLabel } from '../training-schedule';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
@@ -55,7 +57,9 @@ onMounted(load);
 onBeforeUnmount(() => { disposed = true; listRevision++; detailRevision++; });
 </script>
 <template>
-  <section class="page-heading-row"><div><p class="eyebrow">{{ semesterName || '全队排期' }}</p><h2>训练与任务排期</h2><p>纵览未来已发布的训练与任务，查看参训名单，并直接申请本人场次的训练请假。</p></div><div class="page-heading-actions"><RouterLink class="secondary-button" to="/leaves">我的请假与进度</RouterLink><button class="secondary-button" :disabled="loading" @click="load">{{ loading ? '正在刷新…' : '刷新排期' }}</button></div></section>
+  <PageHeading eyebrow="全队日程" title="训练与任务排期" :subtitle="semesterName">
+    <div class="page-heading-actions"><RouterLink class="secondary-button" to="/leaves">我的请假与进度</RouterLink><button class="secondary-button" :disabled="loading" @click="load">{{ loading ? '正在刷新…' : '刷新排期' }}</button></div>
+  </PageHeading>
   <p v-if="notice" class="alert success" role="status">{{ notice }}<button aria-label="关闭提示" @click="notice = ''">×</button></p>
   <p v-if="error" class="alert error" role="alert">{{ error }}</p>
   <section class="panel schedule-filters snowman-perch" aria-label="排期筛选">
@@ -75,8 +79,8 @@ onBeforeUnmount(() => { disposed = true; listRevision++; detailRevision++; });
       <p v-if="detailLoading" class="muted" role="status">正在读取场次和参训名单…</p>
       <div v-else-if="detailError"><p class="alert error" role="alert">{{ detailError }}</p><button class="secondary-button" @click="select(selectedId)">重试读取</button></div>
       <template v-else-if="detail">
-        <div class="schedule-detail-heading"><div><p class="eyebrow">{{ detail.sessionType === 'TASK' ? '任务安排' : '训练安排' }}</p><h3>{{ detail.name }}</h3></div><span class="status-pill">{{ detail.isParticipant ? '我需参加' : '全队公开排期' }}</span></div>
-        <dl class="schedule-meta"><div><dt><IconClock aria-hidden="true" />日期与时间</dt><dd>{{ formatChineseDate(detail.sessionDate) }} · {{ sessionTimeLabel(detail) }}</dd></div><div><dt><IconCalendarCheck aria-hidden="true" />类型与范围</dt><dd>{{ scheduleType(detail) }} · {{ detail.targetGroupName || detail.targetSquadronName || '全队' }}</dd></div><div><dt><IconMapPin aria-hidden="true" />集合地点</dt><dd>{{ detail.location || '集合地点待定' }}</dd></div><div><dt><IconUsers aria-hidden="true" />名单人数</dt><dd>{{ detail.participantCount }} 人</dd></div></dl>
+        <div class="schedule-detail-heading"><div><h3>{{ detail.name }}</h3></div><span class="status-pill">{{ detail.isParticipant ? '我需参加' : '全队公开排期' }}</span></div>
+        <dl class="schedule-meta"><div><dt><IconClock aria-hidden="true" />日期与时间</dt><dd>{{ formatChineseDate(detail.sessionDate) }} · {{ sessionTimeLabel(detail) }}</dd></div><div><dt><IconCalendarCheck aria-hidden="true" />类型与范围</dt><dd>{{ scheduleType(detail) }} · {{ attendanceAudienceLabel(detail) }}</dd></div><div><dt><IconMapPin aria-hidden="true" />集合地点</dt><dd>{{ detail.location || '集合地点待定' }}</dd></div><div><dt><IconUsers aria-hidden="true" />名单人数</dt><dd>{{ detail.participantCount }} 人</dd></div></dl>
         <div class="schedule-leave-entry"><div><strong>{{ detail.myLeaveStatus ? leaveStatuses[detail.myLeaveStatus] || '已有请假记录' : detail.canApplyForLeave ? '本场无法参训？' : '场次请假' }}</strong><p>{{ detail.canApplyForLeave ? '直接申请本场请假，审批关系和处理进度与训练请假页同步。' : detail.leaveUnavailableReason }}</p></div><button v-if="detail.canApplyForLeave" class="primary-button" @click="leaveTarget = detail"><IconCalendarX aria-hidden="true" />申请本场请假</button><RouterLink v-else-if="detail.myLeaveId" class="secondary-button" to="/leaves">查看请假进度</RouterLink></div>
         <section class="schedule-roster" aria-labelledby="schedule-roster-title"><div class="schedule-roster-heading"><h4 id="schedule-roster-title">{{ detail.sessionType === 'TASK' ? '共同执行任务的成员' : '共同参训的成员' }}</h4><span class="muted">{{ participants.length }} / {{ detail.participants.length }} 人</span></div><label class="field-label"><span>查找名单成员</span><input v-model="memberSearch" type="search" placeholder="按队员姓名查找" /></label><ul v-if="participants.length" class="schedule-members"><li v-for="member in participants" :key="member.id"><span class="schedule-avatar" aria-hidden="true">{{ member.displayName.slice(-2) }}</span><div><strong>{{ member.displayName }}<span v-if="member.isMe" class="schedule-me">我</span></strong><small>{{ memberTypes[member.memberType] || '队员' }}</small></div></li></ul><p v-else class="muted">{{ detail.participants.length ? '没有找到匹配的队员。' : '本场暂无参训成员，请等待负责人核对名单。' }}</p></section>
       </template>

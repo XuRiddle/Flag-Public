@@ -67,7 +67,7 @@ before(async () => {
   }
   assert.ok(ready, 'Isolated cleanup API failed to start');
   semesterId = (await db.query('SELECT id FROM semesters WHERE is_active=TRUE')).rows[0].id;
-  await db.query('UPDATE semesters SET starts_on=$1,ends_on=$2 WHERE id=$3', [day(-10), day(110), semesterId]);
+  await db.query('UPDATE semesters SET starts_on=$1,ends_on=$2 WHERE id=$3', [day(-14), day(110), semesterId]);
   for (const username of ['command001','saber001','reserve001','captain001','visitor001','logistics001','publicity001']) {
     tokens[username] = (await request('/auth/login', '', 'POST', { username, password: 'DemoOnly-1234' })).accessToken;
     ids[username] = (await db.query('SELECT id FROM users WHERE username=$1',[username])).rows[0].id;
@@ -146,12 +146,12 @@ test('预览之后配置变化必须重新预览；禁用开关也阻止管理�
   await request('/attendance/sessions/batch','saber001','POST',{ name:'旧版禁用检查',startDate:weekStart,endDate:weekDay(6),weekdays:[3],scheduledTime:'21:15', endTime: '22:15' },400);
   assert.equal((await db.query('SELECT count(*)::int count FROM training_sessions WHERE session_date BETWEEN $1 AND $2',[day(40),day(46)])).rows[0].count,0);
 });
-test('停用类型不影响既有场次请假，发布后改扣分仍按场次快照及队员身份计分', async () => {
+test('停用类型不影响既有场次请假，发布后修改分值按当前制度及队员身份计分', async () => {
   const value = await config(); value.defaults.specialLeavePenalty = { reserve:90,other:80 }; value.penalties.WEEKEND_LEAVE.reserve = 99; await saveConfig(value);
   const options = await request('/leaves/training-options','reserve001');
   assert.ok(options.some((item) => item.id === published.SPECIAL.id));
-  for (const [actor,expected] of [['reserve001',-7.5],['captain001',-2.5]]) {
-    const leave = await request('/leaves',actor,'POST',{ trainingSessionId:published.SPECIAL.id,leaveType:'PRIVATE',reason:'核验已发布场次冻结扣分' });
+  for (const [actor,expected] of [['reserve001',-90],['captain001',-80]]) {
+    const leave = await request('/leaves',actor,'POST',{ trainingSessionId:published.SPECIAL.id,leaveType:'PRIVATE',reason:'核验已发布场次按新制度计分' });
     await request(`/leaves/${leave.id}/review`,'command001','PATCH',{ status:'APPROVED' });
     const row = (await db.query('SELECT training_period,training_session_id FROM leave_requests WHERE id=$1',[leave.id])).rows[0];
     assert.equal(row.training_period,'SPECIAL'); assert.equal(row.training_session_id,published.SPECIAL.id);
@@ -160,7 +160,7 @@ test('停用类型不影响既有场次请假，发布后改扣分仍按场次�
   }
   const large = await request('/leaves','reserve001','POST',{ trainingSessionId:published.WEEKEND.id,leaveType:'PRIVATE',reason:'周三大训练按大训扣分' });
   await request(`/leaves/${large.id}/review`,'command001','PATCH',{ status:'APPROVED' });
-  assert.equal(Number((await db.query('SELECT score_points FROM attendance_records WHERE session_id=$1 AND user_id=$2',[published.WEEKEND.id,ids.reserve001])).rows[0].score_points),-6.5);
+  assert.equal(Number((await db.query('SELECT score_points FROM attendance_records WHERE session_id=$1 AND user_id=$2',[published.WEEKEND.id,ids.reserve001])).rows[0].score_points),-99);
   assert.ok(!(await request('/leaves/training-options','reserve001')).some((item) => item.id === published.SPECIAL.id));
 });
 test('新请假必须关联真实有效场次，允许补交并拒绝日期伪造、关闭、封账、取消、任务及跨学期场次', async () => {
@@ -896,7 +896,7 @@ test('旧版未绑定请假仅在归属明确时转移，扩大范围不会错�
   assert.equal((await request(`/attendance/sessions/${scoped.id}`)).session.targetSquadronId, editSquadronId);
 });
 
-test('训练日期结束三天后自动补存并关闭，关闭七天后封账；待审批请假阻止自动封账', async () => {
+test('训练日结束满三天自动补存并关闭，满十天封账，待审批请假暂缓封账', async () => {
   const { TrainingLifecycleService } = require('../dist/training-lifecycle.service.js');
   const { ScoringConfigService } = require('../dist/scoring-config.service.js');
   const runner = {
@@ -913,42 +913,41 @@ test('训练日期结束三天后自动补存并关闭，关闭七天后封账�
     (semester_id,name,session_type,session_date,training_period,status,created_by)
     VALUES($1,$2,'TRAINING',$3::date,'WEEKEND','OPEN',$4) RETURNING id`,
   [semesterId, name, date, ids.command001])).rows[0].id;
-  const source = await makePast(day(-5), '自动关闭并封账核验');
-  const waiting = await makePast(day(-4), '等待请假审批自动封账核验');
+  const source = await makePast(day(-11), '自动关闭并封账核验');
+  const waiting = await makePast(day(-12), '等待请假审批自动封账核验');
+  const review = await makePast(day(-4), '满三天自动关闭');
   const notYetDue = await makePast(day(-3), '未满三天不自动关闭');
-  const cancelled = await makePast(day(-6), '已取消训练不自动处理');
+  const cancelled = await makePast(day(-13), '已取消训练不自动处理');
   await request(`/attendance/sessions/${cancelled}/cancel`,'command001','POST',{reason:'取消后不得自动恢复考勤或计分'});
   await db.query("UPDATE training_sessions SET closed_at=NOW()-INTERVAL '8 days' WHERE id=$1",[cancelled]);
   const cancelledBefore=(await db.query('SELECT to_jsonb(ts) AS row FROM training_sessions ts WHERE id=$1',[cancelled])).rows[0].row;
   const task = (await db.query(`INSERT INTO training_sessions
     (semester_id,name,session_type,session_date,training_period,status,created_by)
     VALUES($1,'任务不自动关闭','TASK',$2::date,'TASK','OPEN',$3) RETURNING id`,
-  [semesterId, day(-5), ids.command001])).rows[0].id;
+  [semesterId, day(-11), ids.command001])).rows[0].id;
   await db.query(`INSERT INTO leave_requests(user_id,semester_id,approver_id,leave_type,training_date,
     training_period,reason,status,reviewed_by,reviewed_at,training_session_id)
     VALUES($1,$2,$3,'PRIVATE',$4::date,'WEEKEND','自动关闭核验','APPROVED',$3,NOW(),$5)`,
-  [ids.reserve001, semesterId, ids.command001, day(-5), source]);
+  [ids.reserve001, semesterId, ids.command001, day(-11), source]);
   const pending = (await db.query(`INSERT INTO leave_requests(user_id,semester_id,approver_id,leave_type,
     training_date,training_period,reason,status,training_session_id)
     VALUES($1,$2,$3,'PRIVATE',$4::date,'WEEKEND','等待审批核验','PENDING',$5) RETURNING id`,
-  [ids.captain001, semesterId, ids.command001, day(-4), waiting])).rows[0].id;
+  [ids.captain001, semesterId, ids.command001, day(-12), waiting])).rows[0].id;
   await lifecycle.runDue();
   for (const id of [notYetDue, task]) {
     assert.equal((await db.query('SELECT status FROM training_sessions WHERE id=$1', [id])).rows[0].status, 'OPEN');
   }
-  for (const id of [source, waiting]) {
+  for (const id of [source, waiting, review]) {
     const row = (await db.query('SELECT status,closed_at,finalized_at FROM training_sessions WHERE id=$1', [id])).rows[0];
-    assert.equal(row.status, 'CLOSED'); assert.ok(row.closed_at); assert.equal(row.finalized_at, null);
+    assert.equal(row.status, 'CLOSED');
+    assert.ok(row.closed_at);
+    assert.equal(Boolean(row.finalized_at), id === source);
   }
   const approvedRecord = await attendanceRow(source, 'reserve001');
   assert.equal(approvedRecord.status, 'LEAVE_APPROVED');
   assert.equal(Number(approvedRecord.score_points), -6.5);
   assert.equal((await attendanceRow(source, 'logistics001')).status, 'PRESENT');
   assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM attendance_records WHERE session_id=$1', [source])).rows[0].count > 1, true);
-  await db.query("UPDATE training_sessions SET closed_at=NOW()-INTERVAL '8 days' WHERE id=ANY($1::uuid[])", [[source,waiting]]);
-  await lifecycle.runDue();
-  assert.ok((await db.query('SELECT finalized_at FROM training_sessions WHERE id=$1', [source])).rows[0].finalized_at);
-  assert.equal((await db.query('SELECT finalized_at FROM training_sessions WHERE id=$1', [waiting])).rows[0].finalized_at, null);
   assert.equal(await sourceNet([approvedRecord.id]), -6.5);
   await lifecycle.runDue();
   assert.equal((await db.query("SELECT COUNT(*)::int AS count FROM score_events WHERE source_type='attendance_record' AND source_id=$1", [approvedRecord.id])).rows[0].count, 1);
@@ -1081,15 +1080,24 @@ test('历史未知结束时间不被推测，旧场次可在允许编辑时补�
   await request('/attendance/sessions/'+legacy.id,'reserve001','PATCH',{endTime:'01:00'},403);
 });
 
-test('管理员调整自动处理等待时间后，已有训练按新期限关闭和封账', async () => {
-  const endpoint = '/attendance/automation-settings';
-  const initial = await request(endpoint, 'command001');
+const automationPath = '/attendance/automation-settings';
+function automationHelpers(endpoint) {
+  const update = (closeAfterHours, sealAfterHours, expectedRevision, status = 200, actor = 'command001') =>
+    request(endpoint, actor, 'PATCH', { closeAfterHours, sealAfterHours, expectedRevision }, status);
+  const detail = async id => (await request(`/attendance/sessions/${id}`)).session;
+  const deadline = (offset, hours) => Date.parse(`${day(offset + 1)}T00:00:00+08:00`) + hours * 3600_000;
+  return { update, detail, deadline };
+}
+
+test('保存自动处理时间立即按训练日补关、补封，提前关闭和缺少关闭时间的训练按同一规则处理', async () => {
+  const { update, detail, deadline } = automationHelpers(automationPath);
+  const initial = await request(automationPath);
+  const taskSettings = await request(automationPath + '/tasks');
   assert.equal(initial.closeAfterHours, 72);
   assert.equal(initial.sealAfterHours, 168);
-  const update = (closeAfterHours, sealAfterHours, expectedRevision, status = 200) =>
-    request(endpoint, 'command001', 'PATCH', { closeAfterHours, sealAfterHours, expectedRevision }, status);
-  await request(endpoint, 'reserve001', 'PATCH', { closeAfterHours: 6, sealAfterHours: 12, expectedRevision: initial.revision }, 403);
+  await update(6, 12, initial.revision, 403, 'reserve001');
   await update(-1, 12, initial.revision, 400);
+  await update(2_147_483_647, 1, initial.revision, 400);
 
   const runner = {
     query: (...args) => db.query(...args),
@@ -1103,45 +1111,395 @@ test('管理员调整自动处理等待时间后，已有训练按新期限关�
   const { TrainingLifecycleService } = require('../dist/training-lifecycle.service.js');
   const { ScoringConfigService } = require('../dist/scoring-config.service.js');
   const lifecycle = new TrainingLifecycleService(runner, new ScoringConfigService(runner));
-  const sessionDate = day(-2);
-  const endOfDay = Date.parse(`${day(-1)}T00:00:00+08:00`);
-  const make = async (name) => (await db.query(`INSERT INTO training_sessions
-    (semester_id,name,session_type,session_date,training_period,status,created_by)
-    VALUES ($1,$2,'TRAINING',$3,'WEEKDAY','OPEN',$4) RETURNING id`, [semesterId,name,sessionDate,ids.command001])).rows[0].id;
-  const ready = await make('自定义考勤时限');
-  const pending = await make('自定义时限等待审批');
-  const detail = async (id) => (await request(`/attendance/sessions/${id}`, 'command001')).session;
-  assert.equal(Date.parse((await detail(ready)).automaticCloseAt), endOfDay + 72 * 3600_000);
+  const make = async (name, offset, type = 'TRAINING') => (await db.query(`INSERT INTO training_sessions
+    (semester_id,name,session_type,session_date,training_period,created_by)
+    VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+    [semesterId, name, type, day(offset), type === 'TASK' ? 'TASK' : 'WEEKDAY', ids.command001])).rows[0].id;
+  const ready = await make('自定义考勤时限', -2);
+  const pending = await make('自定义时限等待审批', -2);
+  const before = await detail(ready);
+  assert.equal(Date.parse(before.automaticCloseAt), deadline(-2, 72));
+  assert.equal(Date.parse(before.automaticSealAt), deadline(-2, 72 + 168));
   await lifecycle.runDue();
   assert.equal((await detail(ready)).status, 'OPEN');
 
+  const manual = await make('人工提前关闭', -2);
+  await saveRecords(manual, [{ userId: ids.logistics001, status: 'PRESENT' }], { closeSession: true });
+  const { rows: [original] } = await db.query(`UPDATE training_sessions SET closed_at=NOW()-INTERVAL '8 days'
+    WHERE id=$1 RETURNING closed_at`, [manual]);
+  const overdue = await make('两段等待均已到期', -5);
+  await saveRecords(overdue, [{ userId: ids.logistics001, status: 'ABSENT' }]);
+  const absent = await attendanceRow(overdue, 'logistics001');
+  assert.ok(Number(absent.score_points) < 0);
+  const legacy = await make('无关闭时间的历史训练', -6);
+  await db.query("UPDATE training_sessions SET status='CLOSED',closed_at=NULL WHERE id=$1", [legacy]);
+  assert.equal(Date.parse((await detail(legacy)).automaticSealAt), deadline(-6, 72 + 168));
+  const future = await make('尚未到期', 1);
+  const task = await make('旧版无大小任务保留人工操作', -7, 'TASK');
+  const cancelled = await make('取消训练排除自动处理', -8);
+  await request(`/attendance/sessions/${cancelled}/cancel`, 'command001', 'POST', { reason: '已取消训练核验' });
   await db.query(`INSERT INTO leave_requests(user_id,semester_id,approver_id,leave_type,training_date,
     training_period,reason,status,training_session_id) VALUES ($1,$2,$3,'PRIVATE',$4,'WEEKDAY','等待审批','PENDING',$5)`,
-  [ids.reserve001,semesterId,ids.command001,sessionDate,pending]);
+  [ids.reserve001,semesterId,ids.command001,day(-2),pending]);
   try {
-    const first = await update(6,12,initial.revision);
-    assert.equal(Date.parse((await detail(ready)).automaticCloseAt), endOfDay + 6 * 3600_000);
-    await update(24,24,initial.revision,409);
-    await lifecycle.runDue();
-    assert.equal((await detail(ready)).status, 'CLOSED');
-    assert.equal((await detail(pending)).status, 'CLOSED');
-    const { rows: [timestamp] } = await db.query(`UPDATE training_sessions SET closed_at=NOW()-INTERVAL '3 hours'
-      WHERE id=ANY($1::uuid[]) RETURNING closed_at`, [[ready,pending]]);
-    assert.equal(Date.parse((await detail(ready)).automaticSealAt), timestamp.closed_at.getTime() + 12 * 3600_000);
-    await lifecycle.runDue();
-    assert.equal((await detail(ready)).finalizedAt, null);
+    // Two days ago ended 24–48 hours ago, so it is past the first deadline only.
+    const first = await update(6, 48, initial.revision);
+    assert.deepEqual(await request(automationPath + '/tasks'), taskSettings);
+    assert.equal(first.processing.interrupted, false);
+    assert.ok(first.processing.closed >= 3);
+    assert.ok(first.processing.finalized >= 2);
+    await update(24, 24, initial.revision, 409);
+    for (const id of [ready, manual, pending]) {
+      const session = await detail(id);
+      assert.equal(session.status, 'CLOSED');
+      assert.equal(session.finalizedAt, null);
+      assert.equal(session.automaticCloseAt, null);
+      assert.equal(Date.parse(session.automaticSealAt), deadline(-2, 6 + 48));
+    }
+    for (const id of [overdue, legacy]) {
+      const session = await detail(id);
+      assert.ok(session.finalizedAt);
+      assert.equal(session.automaticCloseAt, null);
+      assert.equal(session.automaticSealAt, null);
+    }
+    assert.equal(await sourceNet([absent.id]), Number(absent.score_points));
+    const futureDetail = await detail(future);
+    assert.equal(futureDetail.status, 'OPEN');
+    assert.equal(Date.parse(futureDetail.automaticCloseAt), deadline(1, 6));
+    assert.equal(Date.parse(futureDetail.automaticSealAt), deadline(1, 6 + 48));
+    for (const [id, status] of [[task, 'OPEN'], [cancelled, 'CANCELLED']]) {
+      const excluded = await detail(id);
+      assert.equal(excluded.status, status);
+      assert.equal(excluded.automaticCloseAt, null);
+      assert.equal(excluded.automaticSealAt, null);
+      assert.equal(excluded.recordedCount, 0);
+    }
 
-    await update(6,2,first.revision);
-    assert.equal(Date.parse((await detail(ready)).automaticSealAt), timestamp.closed_at.getTime() + 2 * 3600_000);
-    await lifecycle.runDue();
+    const extended = await update(72, 48, first.revision);
+    const delayed = await detail(ready);
+    assert.equal(delayed.status, 'CLOSED');
+    assert.equal(Date.parse(delayed.automaticSealAt), deadline(-2, 72 + 48));
+    assert.equal(delayed.finalizedAt, null);
+    const shortened = await update(6, 2, extended.revision);
+    assert.ok(shortened.processing.finalized >= 2);
+    assert.ok(shortened.processing.pending >= 1);
     assert.ok((await detail(ready)).finalizedAt);
-    assert.equal((await detail(ready)).automaticSealAt, null);
+    assert.ok((await detail(manual)).finalizedAt);
+    assert.equal((await db.query('SELECT closed_at FROM training_sessions WHERE id=$1', [manual])).rows[0].closed_at.getTime(),
+      original.closed_at.getTime());
+    assert.equal(Date.parse((await detail(pending)).automaticSealAt), deadline(-2, 6 + 2));
     assert.equal((await detail(pending)).finalizedAt, null);
     await db.query("UPDATE leave_requests SET status='REJECTED' WHERE training_session_id=$1", [pending]);
     await lifecycle.runDue();
     assert.ok((await detail(pending)).finalizedAt);
+    const repeated = await update(6, 2, shortened.revision);
+    assert.equal(repeated.revision, shortened.revision);
+    assert.equal((await db.query("SELECT COUNT(*)::int AS count FROM score_events WHERE source_type='attendance_record' AND source_id=$1",
+      [absent.id])).rows[0].count, 1);
+    const audits = await db.query(`SELECT action FROM audit_logs WHERE entity_id=$1 AND action LIKE 'attendance.session.auto_%' ORDER BY action`, [overdue]);
+    assert.deepEqual(audits.rows.map(row => row.action), ['attendance.session.auto_close', 'attendance.session.auto_finalize']);
   } finally {
-    const current = await request(endpoint, 'command001');
+    const current = await request(automationPath);
     await update(initial.closeAfterHours, initial.sealAfterHours, current.revision);
   }
+});
+
+test('任务时限独立回算，按发布名单与分值补登记，人工关闭和到期关闭均只入账一次', async () => {
+  const path = automationPath + '/tasks';
+  const { update, detail, deadline } = automationHelpers(path);
+  const training = await request(automationPath);
+  const initial = await request(path);
+  await request(path, 'reserve001', 'GET', undefined, 403);
+  await update(0, 0, initial.revision, 403, 'reserve001');
+  await update(-1, 12, initial.revision, 400);
+  await update(1, 2_147_483_647, initial.revision, 400);
+  assert.deepEqual(await request(path), initial);
+
+  // Use non-default snapshots so a fallback to the current term's points fails the test.
+  const task = async (name, offset, size, points) => {
+    const { rows: [{ id }] } = await db.query(`INSERT INTO training_sessions
+      (semester_id,name,session_type,session_date,training_period,scheduled_at,created_by,roster_frozen,task_size,task_rule_snapshot)
+      VALUES ($1,$2,'TASK',$3::date,'TASK',($3::date + TIME '07:10') AT TIME ZONE 'Asia/Shanghai',$4,TRUE,$5,$6::jsonb)
+      RETURNING id`, [semesterId,name,day(offset),ids.command001,size,JSON.stringify({ version: 'task-snapshot', points })]);
+    await db.query('INSERT INTO training_session_participants(session_id,user_id) VALUES ($1,$2),($1,$3)',
+      [id,ids.logistics001,ids.reserve001]);
+    return id;
+  };
+  const large = await task('到期大任务', -2, 'LARGE', 4.5);
+  const manual = await task('已关闭小任务', -3, 'SMALL', 2);
+  const overdue = await task('已过两段时限', -7, 'SMALL', 1.5);
+  const pending = await task('有转入的待审批请假', -17, 'SMALL', 0);
+  await db.query(`INSERT INTO leave_requests(user_id,semester_id,approver_id,leave_type,training_date,
+    training_period,reason,status,training_session_id) VALUES ($1,$2,$3,'PRIVATE',$4,'WEEKDAY','等待审批','PENDING',$5)`,
+  [ids.reserve001,semesterId,ids.command001,day(-17),pending]);
+  const future = await task('未来任务', 1, 'LARGE', 3);
+  const cancelled = await task('取消任务不补记', -6, 'SMALL', 1);
+  await request(`/attendance/sessions/${cancelled}/cancel`, 'command001', 'POST', { reason: '取消任务时限核验' });
+  await saveRecords(large, [{ userId: ids.reserve001, status: 'TASK_LATE', notes: '人工登记保留' }]);
+  await saveRecords(manual, [{ userId: ids.logistics001, status: 'PRESENT' }], { closeSession: true });
+  const unrelated = (await db.query(`INSERT INTO training_sessions
+    (semester_id,name,session_type,session_date,training_period,created_by)
+    VALUES ($1,'任务保存不触发训练','TRAINING',$2,'WEEKDAY',$3) RETURNING id`, [semesterId,day(-13),ids.command001])).rows[0].id;
+  try {
+    const changed = await update(6, 96, initial.revision);
+    await update(0, 0, initial.revision, 409);
+    assert.ok(changed.processing.pending >= 1);
+    const waiting = await detail(pending);
+    assert.equal(waiting.status, 'CLOSED');
+    assert.equal(waiting.finalizedAt, null);
+    await db.query("UPDATE leave_requests SET status='REJECTED' WHERE training_session_id=$1", [pending]);
+    assert.equal(changed.processing.failed, 0);
+    assert.equal(changed.processing.interrupted, false);
+    assert.deepEqual(await request(automationPath), training);
+    assert.equal((await detail(unrelated)).status, 'OPEN');
+    assert.equal((await detail(cancelled)).recordedCount, 0);
+    assert.equal((await detail(cancelled)).status, 'CANCELLED');
+    assert.ok((await detail(overdue)).finalizedAt);
+    assert.equal(await sourceNet([(await attendanceRow(overdue, 'reserve001')).id]), 1.5);
+    const list = await request('/attendance/sessions?sessionType=TASK');
+    for (const [id, offset] of [[large, -2], [manual, -3], [future, 1]]) {
+      const row = await detail(id);
+      assert.equal(row.status, id === future ? 'OPEN' : 'CLOSED');
+      assert.equal(row.finalizedAt, null);
+      assert.equal(row.automaticCloseAt && Date.parse(row.automaticCloseAt), id === future ? deadline(offset, 6) : null);
+      assert.equal(Date.parse(row.automaticSealAt), deadline(offset, 102));
+      assert.equal(list.find(item => item.id === id).automaticSealAt, row.automaticSealAt);
+    }
+    const present = await attendanceRow(large, 'logistics001');
+    const late = await attendanceRow(large, 'reserve001');
+    assert.equal((await detail(large)).recordedCount, 2);
+    assert.equal(present.status, 'PRESENT');
+    assert.equal(present.policy_version, 'task-snapshot');
+    assert.equal(Number(present.score_points), 4.5);
+    assert.equal(late.status, 'TASK_LATE');
+    assert.equal(late.notes, '人工登记保留');
+    assert.equal(present.score_event_id, null);
+    assert.equal(late.score_event_id, null);
+
+    const immediate = await update(0, 0, changed.revision);
+    assert.ok((await detail(pending)).finalizedAt);
+    assert.equal((await attendanceRow(pending, 'reserve001')).score_event_id, null);
+    assert.ok((await detail(large)).finalizedAt);
+    assert.ok((await detail(manual)).finalizedAt);
+    assert.equal((await detail(future)).recordedCount, 0);
+    assert.equal((await detail(unrelated)).status, 'OPEN');
+    const repeated = await update(0, 0, immediate.revision);
+    assert.equal(repeated.revision, immediate.revision);
+    const missing = await attendanceRow(manual, 'reserve001');
+    assert.equal(missing.status, 'PRESENT');
+    assert.equal(await sourceNet([missing.id]), 2);
+    assert.equal(await sourceNet([present.id]), 4.5);
+    assert.equal(await sourceNet([late.id]), -4.5);
+    const events = (await db.query(`SELECT event_type FROM score_events WHERE source_type='attendance_record'
+      AND source_id=ANY($1::uuid[]) ORDER BY event_type`, [[present.id,late.id,missing.id]])).rows;
+    assert.deepEqual(events.map(row => row.event_type), ['TASK_LARGE_PRESENT','TASK_LATE','TASK_SMALL_PRESENT']);
+    const logs = await db.query(`SELECT action,details FROM audit_logs WHERE entity_id=$1
+      AND action LIKE 'attendance.session.auto_%' ORDER BY action`, [large]);
+    assert.deepEqual(logs.rows.map(x=>[x.action,x.details.sessionType,x.details.defaultedCount]), [
+      ['attendance.session.auto_close','TASK',1], ['attendance.session.auto_finalize','TASK',0],
+    ]);
+  } finally {
+    await update(initial.closeAfterHours, initial.sealAfterHours, (await request(path)).revision);
+  }
+});
+
+test('按训练身份套用独立默认，允许同日两类分别发布并冻结各自名单', async () => {
+  const original = await config();
+  const profiles = {
+    RESERVE: { smallTime: '07:25', largeTime: '08:20', location: '预备役集合点', weekdays: [2, 4] },
+    FORMAL: { smallTime: '17:40', largeTime: '16:20', location: '正式役集合点', weekdays: [3, 5] },
+  };
+  const path = '/attendance/sessions';
+  const date = day(151);
+  const common = { name: '同日两类训练回归', sessionType: 'TRAINING', sessionDate: date, trainingPeriod: 'WEEKDAY' };
+  try {
+    await saveConfig({ ...original, defaults: { ...original.defaults, byMemberCategory: profiles } });
+    const stored = await config();
+    assert.deepEqual(stored.defaults.byMemberCategory, profiles);
+    const { byMemberCategory: _profiles, ...legacyDefaults } = stored.defaults;
+    await saveConfig({ ...stored, defaults: { ...legacyDefaults, location: '共用集合点' } });
+    const scheduling = await request('/attendance/scheduling-context', 'saber001');
+    assert.deepEqual(scheduling.defaults.byMemberCategory, profiles);
+    assert.equal(scheduling.defaults.location, '共用集合点');
+
+    const sessions = {};
+    for (const [category, endTime] of [['RESERVE', '08:25'], ['FORMAL', '18:40']]) {
+      const draft = { ...common, targetMemberCategory: category, endTime };
+      const preview = await request(path + '/preview', 'saber001', 'POST', draft);
+      assert.equal(preview.createCount, 1);
+      assert.equal(preview.items[0].scheduledTime, profiles[category].smallTime);
+      assert.equal(preview.items[0].location, profiles[category].location);
+      assert.ok(preview.members.length);
+      assert.ok(preview.members.every(member => category === 'FORMAL' ? member.memberType === 'formal' : member.memberType.startsWith('reserve_')));
+      const session = await request(path, 'saber001', 'POST', {
+        ...draft, expectedPriorityRevision: preview.priorityRevision, expectedPolicyVersion: preview.policyVersion,
+      });
+      sessions[category] = session.id;
+      const detail = await request(`${path}/${session.id}`);
+      assert.equal(detail.session.targetMemberCategory, category);
+      assert.equal(detail.session.location, profiles[category].location);
+      assert.deepEqual(detail.members.map(member => member.id).sort(), preview.members.map(member => member.id).sort());
+    }
+    await request(path + '/preview', 'saber001', 'POST', {
+      ...common, targetMemberCategory: 'RESERVE', endTime: '08:25', participantIds: [ids.logistics001],
+    }, 400);
+    await request(`${path}/${sessions.RESERVE}/audience-preview`, 'saber001', 'POST', { participantIds: [ids.logistics001] }, 400);
+    const overlap = await request(path + '/preview', 'saber001', 'POST', { ...common, scheduledTime: '20:00', endTime: '21:00' });
+    assert.equal(overlap.createCount, 0);
+
+    const batchDate = day(152);
+    const weekday = new Date(`${batchDate}T00:00:00Z`).getUTCDay();
+    const scheduledTime = weekday === 0 || weekday === 6 ? profiles.RESERVE.largeTime : profiles.RESERVE.smallTime;
+    const draft = { name: '身份默认批量回归', startDate: batchDate, endDate: batchDate, weekdays: [weekday], endTime: '09:00', targetMemberCategory: 'RESERVE' };
+    const preview = await request(path + '/batch-preview', 'saber001', 'POST', draft);
+    assert.equal(preview.createCount, 1);
+    assert.equal(preview.location, profiles.RESERVE.location);
+    assert.equal(preview.items[0].scheduledTime, scheduledTime);
+    const batch = await request(path + '/batch', 'saber001', 'POST', {
+      ...draft, expectedPriorityRevision: preview.priorityRevision, expectedPolicyVersion: preview.policyVersion,
+    });
+    const detail = await request(`${path}/${batch.firstId}`);
+    assert.equal(detail.session.targetMemberCategory, 'RESERVE');
+    assert.ok(detail.members.every(member => member.memberType.startsWith('reserve_')));
+    assert.equal(detail.session.location, profiles.RESERVE.location);
+  } finally {
+    const current = await config();
+    await saveConfig({ ...original, version: current.version, defaults: { ...original.defaults, byMemberCategory: original.defaults.byMemberCategory ?? {} } });
+  }
+});
+
+test('各身份的大小训练日用于单场、批量和请假扣分，旧客户端保存不清空已有配置', async () => {
+  const path = '/attendance/sessions';
+  const initial = await config();
+  const shared = { ...initial.defaults, smallTime: '09:00', weekdays: [3, 0], largeWeekdays: [3], enabledPeriods: ['WEEKDAY', 'WEEKEND'] };
+  const profiles = {
+    RESERVE: { smallTime: '07:20', largeTime: '08:30', location: '预备役集合点', weekdays: [3, 0], largeWeekdays: [3] },
+    FORMAL: { smallTime: '17:15', largeTime: '18:20', location: '正式役集合点', weekdays: [3, 0], largeWeekdays: [0] },
+  };
+  const sundayOffset = 160 + (7 - new Date(day(160) + 'T00:00:00Z').getUTCDay()) % 7;
+  const sunday = day(sundayOffset), wednesday = day(sundayOffset + 3);
+  const singleBody = { name: '周日独立默认', sessionDate: sunday, sessionType: 'TRAINING', endTime: '19:30' };
+  const batchBody = { name: '周三独立默认', startDate: wednesday, endDate: wednesday, weekdays: [3], endTime: '19:30' };
+  await saveConfig({ ...initial, defaults: { ...shared, byMemberCategory: profiles } });
+  const stored = await config();
+  assert.deepEqual(stored.defaults.byMemberCategory, profiles);
+  assert.deepEqual(stored.defaults.largeWeekdays, [3]);
+  const invalid = { ...shared, byMemberCategory: { RESERVE: { ...profiles.RESERVE, largeWeekdays: [6] } } };
+  await request('/scoring/training-config/' + semesterId, 'command001', 'PATCH',
+    { defaults: invalid, penalties: stored.penalties, expectedVersion: stored.version }, 400);
+  const publish = (suffix, body) => request(path + suffix, 'saber001', 'POST', body);
+  const overridden = await publish('/preview', { ...singleBody, targetMemberCategory: 'RESERVE', trainingPeriod: 'WEEKEND' });
+  assert.equal(overridden.items[0].scheduledTime, profiles.RESERVE.largeTime);
+  const common = await publish('/preview', singleBody);
+  assert.equal(common.items[0].trainingPeriod, 'WEEKDAY');
+  const created = [];
+  for (const targetMemberCategory of ['RESERVE', 'FORMAL']) {
+    const profile = profiles[targetMemberCategory];
+    for (const [body, batch] of [[singleBody, false], [batchBody, true]]) {
+      const draft = { ...body, targetMemberCategory };
+      const preview = await publish(batch ? '/batch-preview' : '/preview', draft);
+      const large = (targetMemberCategory === 'RESERVE') === batch;
+      const period = large ? 'WEEKEND' : 'WEEKDAY';
+      const time = large ? profile.largeTime : profile.smallTime;
+      assert.equal(preview.createCount, 1);
+      assert.equal(preview.items[0].trainingPeriod, period);
+      assert.equal(preview.items[0].scheduledTime, time);
+      const result = await publish(batch ? '/batch' : '', {
+        ...draft, expectedPolicyVersion: preview.policyVersion, expectedPriorityRevision: preview.priorityRevision,
+      });
+      const id = batch ? result.firstId : result.id;
+      const { rows: [session] } = await db.query(`SELECT training_period, leave_rule_snapshot,
+        TO_CHAR(scheduled_at AT TIME ZONE 'Asia/Shanghai','HH24:MI') AS time FROM training_sessions WHERE id=$1`, [id]);
+      assert.equal(session.training_period, period);
+      assert.equal(session.time, time);
+      assert.deepEqual(session.leave_rule_snapshot.penalty, stored.penalties[period + '_LEAVE']);
+      created.push(id);
+    }
+  }
+  const legacy = JSON.parse(JSON.stringify(stored.defaults));
+  delete legacy.largeWeekdays;
+  delete legacy.byMemberCategory.RESERVE.largeWeekdays;
+  delete legacy.byMemberCategory.FORMAL.largeWeekdays;
+  legacy.byMemberCategory.FORMAL.weekdays = [3];
+  await saveConfig({ ...stored, defaults: legacy });
+  const updated = await config();
+  assert.deepEqual(updated.defaults.largeWeekdays, [3]);
+  assert.deepEqual(updated.defaults.byMemberCategory.RESERVE.largeWeekdays, [3]);
+  assert.deepEqual(updated.defaults.byMemberCategory.FORMAL.largeWeekdays, []);
+  updated.defaults.largeWeekdays = [];
+  updated.defaults.enabledPeriods = ['WEEKDAY'];
+  await saveConfig(updated);
+  assert.deepEqual((await config()).defaults.largeWeekdays, []);
+  const disabled = { ...singleBody, targetMemberCategory: 'RESERVE', sessionDate: day(sundayOffset + 10) };
+  await request(path + '/preview', 'saber001', 'POST', disabled, 400);
+  await request(path, 'saber001', 'POST', disabled, 400);
+  assert.equal((await request(path + '/' + created[1])).session.trainingPeriod, 'WEEKEND');
+});
+
+test('两个设置入口共享请假规则，调整时重算待封账及已封账分数，出勤、原名单与封账时间受保护', async () => {
+  const path = '/scoring/score-settings';
+  const first = await request(path);
+  const patch = (sections, expectedVersion, status = 200, actor = 'command001') =>
+    request(path + '/' + semesterId, actor, 'PATCH', { sections, expectedVersion }, status);
+  const { leave, schedule, incidents } = first.sections;
+  const legacy = await config();
+  assert.equal(leave.WEEKDAY_LEAVE.reserve, -legacy.penalties.WEEKDAY_LEAVE.reserve || 0);
+  await patch({leave}, first.version, 403, 'reserve001');
+  await patch({leave, incidents}, first.version, 400);
+  for (const reserve of [null, '', '3', 3.001, -1001, 1001]) {
+    await patch({leave: {...leave, WEEKDAY_LEAVE: {reserve, other: 0}}}, first.version, 400);
+  }
+  const signed = { ...leave, WEEKDAY_LEAVE: { reserve: 2.5, other: -3 }, SICK_LEAVE: { reserve: -1, other: 1.5 },
+    SPECIAL_LEAVE: { reserve: 3, other: -2 } };
+  const saved = await patch({leave:signed}, first.version);
+  await patch({leave}, first.version, 409);
+  const updated = await request(path);
+  assert.deepEqual(updated.sections,{...first.sections,leave:signed});
+  assert.equal((await config()).defaults.specialLeavePenalty.reserve, -3);
+  const published = await request('/attendance/sessions','command001','POST', single(day(145)));
+  const rows = [{userId:ids.reserve001,status:'LEAVE_PERSONAL',notes:'事假核验'}, {userId:ids.logistics001,status:'LEAVE_SICK'}];
+  await saveRecords(published.id, rows, {closeSession:true});
+  const lockedFacts = async () => (await db.query(`SELECT t.status,t.closed_at,t.finalized_at,t.finalized_by,
+    ARRAY(SELECT user_id FROM training_session_participants WHERE session_id=t.id ORDER BY user_id) AS roster,
+    (SELECT jsonb_agg(jsonb_build_array(id,user_id,status,notes,recorded_by,recorded_at) ORDER BY user_id)
+      FROM attendance_records WHERE session_id=t.id) AS attendance
+    FROM training_sessions t WHERE t.id=$1`,[published.id])).rows[0];
+  const pendingFacts = await lockedFacts();
+  assert.equal(pendingFacts.status,'CLOSED');
+  assert.equal(pendingFacts.finalized_at,null);
+  assert.equal(Number((await attendanceRow(published.id,'reserve001')).score_points),2.5);
+  assert.equal(Number((await attendanceRow(published.id,'logistics001')).score_points),1.5);
+  const res = await patch({leave, schedule}, saved.version);
+  assert.ok(res.changedRecords >= 2);
+  assert.deepEqual(await lockedFacts(),pendingFacts);
+  const beforeSeal = await attendanceRow(published.id,'reserve001');
+  assert.equal(Number(beforeSeal.score_points),leave.WEEKDAY_LEAVE.reserve);
+  assert.equal(beforeSeal.score_event_id,null);
+  const latest = await request(path);
+  assert.equal(latest.version, res.version);
+  assert.deepEqual(latest.sections.leave,leave);
+  await saveRecords(published.id, rows, {finalizeSession:true});
+  const sealedFacts = await lockedFacts();
+  assert.ok(sealedFacts.finalized_at);
+  const original = await attendanceRow(published.id,'reserve001');
+  assert.ok(original.score_event_id);
+  assert.equal(await sourceNet([original.id]),leave.WEEKDAY_LEAVE.reserve);
+  const sick = await attendanceRow(published.id,'logistics001');
+  assert.equal(await sourceNet([sick.id]),leave.SICK_LEAVE.other);
+  const revised = await patch({ leave:signed },latest.version);
+  assert.ok(revised.changedRecords >= 2);
+  assert.deepEqual(await lockedFacts(),sealedFacts);
+  assert.equal((await attendanceRow(published.id,'reserve001')).score_event_id, original.score_event_id);
+  assert.equal(await sourceNet([original.id]), 2.5);
+  assert.equal(await sourceNet([sick.id]), 1.5);
+  await saveRecords(published.id, [{ userId:ids.reserve001, status:'PRESENT' }], {}, 'command001', 400);
+  const idsBeforeZero = (await db.query('SELECT id FROM score_events WHERE source_id=ANY($1::uuid[]) ORDER BY id', [[original.id,sick.id]])).rows;
+  assert.equal(idsBeforeZero.length,2);
+  const zeroed = await patch({leave:{...signed,WEEKDAY_LEAVE:{reserve:0,other:-3}}}, revised.version);
+  assert.equal(await sourceNet([original.id]),0);
+  assert.equal((await attendanceRow(published.id,'reserve001')).score_event_id, original.score_event_id);
+  await patch({leave}, zeroed.version);
+  assert.equal(await sourceNet([original.id]),leave.WEEKDAY_LEAVE.reserve);
+  assert.deepEqual((await db.query('SELECT id FROM score_events WHERE source_id=ANY($1::uuid[]) ORDER BY id', [[original.id,sick.id]])).rows,idsBeforeZero);
+  assert.deepEqual(await lockedFacts(),sealedFacts);
 });

@@ -85,10 +85,9 @@ onMounted(() => { void loadOrganizationDirectory(true); void loadOptions(); });
     <header class="registration-top"><RouterLink to="/login" class="registration-brand"><IconFlag aria-hidden="true" /><span><strong>队务平台</strong><small>国旗护卫队管理平台</small></span></RouterLink><RouterLink class="secondary-button" to="/login">返回登录</RouterLink></header>
     <div class="registration-layout">
       <aside class="registration-intro">
-        <p class="eyebrow">欢迎归队</p><h1>从一份申请，<br />加入共同的记录。</h1>
-        <p>自行填写资料，申报目前的身份与职务。管理员核验通过后，你的队务账号就会生效。</p>
+        <h1>新队员注册</h1>
         <ol><li><strong>填写资料</strong><span>使用真实姓名和学号，设置自己的密码。</span></li><li><strong>核验身份</strong><span>管理员确认组别、职务与分队归属。</span></li><li><strong>登录使用</strong><span>审核通过后，使用学号登录平台。</span></li></ol>
-        <p class="registration-help">已有导入或管理员创建的账号？请直接登录；忘记密码时联系管理员核验后重置。</p>
+        <p class="registration-help">已有账号请直接登录。忘记密码可联系管理员重置。</p>
       </aside>
       <section class="panel registration-card" aria-label="队员注册">
         <nav class="section-tabs" aria-label="注册栏目">

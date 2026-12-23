@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeading from '../components/PageHeading.vue';
 import { formatChineseDate } from '../date-display';
 import { computed, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
@@ -82,7 +83,7 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="page-heading-row" data-tutorial="dashboard-overview"><div><p class="eyebrow">参观者 · {{ data?.semester?.name || '国旗护卫队' }}</p><h2>{{ title }}</h2><p>回顾队伍建设、训练与任务、组织和物资保障情况。</p></div></section>
+  <PageHeading v-if="!route.meta.teamManagement" eyebrow="队伍概况" :title="title" data-tutorial="dashboard-overview" />
   <div v-if="loading" class="loading-panel">正在整理队伍近况…</div>
   <div v-else-if="error" class="alert error" role="alert">{{ error }}<button type="button" @click="load">重试</button></div>
   <template v-else-if="data">

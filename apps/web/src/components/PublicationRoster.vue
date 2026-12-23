@@ -15,7 +15,7 @@ const members = computed(() => props.roster.members.map(member => ({ ...member,
     <p v-if="dirty" class="form-note roster-warning" role="status">名单已修改。点击“重新核对名单与排期”更新排除、转移和请假信息，再确认发布。</p>
     <p v-else-if="roster.messages.length" class="alert error" role="alert">{{ roster.messages.join('；') }}</p>
     <TrainingMemberPicker :members="members" :model-value="modelValue" :disabled="disabled" @update:model-value="emit('update:modelValue',$event)" />
-    <p v-if="roster.transferLeaveCount" class="form-note">有效请假随本人转入，已批准状态及原审批记录保留；待审批请假按新场次继续流转。转入训练采用新场次请假规则，转入任务按该任务异常扣分，原场次不再重复扣分。</p>
+    <p v-if="roster.transferLeaveCount" class="form-note">有效请假随本人转入，已批准状态及原审批记录保留；待审批请假按新场次继续流转。转入训练采用新场次请假规则，转入任务按该任务的异常分值计分，原场次不再重复计分。</p>
   </section>
 </template>
 <style scoped>

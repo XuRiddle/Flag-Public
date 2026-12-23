@@ -82,10 +82,10 @@ before(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   assert.ok(ready, 'Isolated cleanup API failed to start');
-  await db.query(`INSERT INTO users(username,display_name,password_hash,role,member_type,org_unit,must_change_password)
-    SELECT 'archiveadmin','备份校验管理员',password_hash,'admin','retained','主席团',FALSE FROM users WHERE username='command001'`);
-  await db.query(`INSERT INTO member_position_assignments(user_id,position_code)
-    SELECT id,'TEAM_ADMIN' FROM users WHERE username='archiveadmin'`);
+  const archiveAdmin = (await db.query(`INSERT INTO users(username,display_name,password_hash,role,member_type,org_unit,must_change_password)
+    SELECT 'archiveadmin','备份校验管理员',password_hash,'admin','retained','主席团',FALSE FROM users WHERE username='command001' RETURNING id`)).rows[0].id;
+  // Exercise the backup ownership check with a second authorized administrator (migration 075).
+  await db.query("INSERT INTO member_position_assignments(user_id,position_code) VALUES($1,'TEAM_ADMIN')", [archiveAdmin]);
   for (const username of ['command001', 'archiveadmin', 'saber001', 'reserve001', 'visitor001']) {
     tokens[username] = (await request('/auth/login', '', 'POST', { username, password: 'DemoOnly-1234' })).accessToken;
   }

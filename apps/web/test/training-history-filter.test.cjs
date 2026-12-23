@@ -64,8 +64,13 @@ test('封账训练沿用初始队员类别，可切换两类名单并分别统�
 
 test('封账任务历史按任务大小展示并可读取冻结考勤，任务类型筛选保留原值', async () => {
   const task = { id: 'first', sessionType: 'TASK', trainingPeriod: 'TASK', taskSize: 'SMALL', finalizedAt: '2026-10-17' };
-  const state = setup({ first: { session: task, members: [person(1, 'PRESENT')], options: [] } }, { initialSessionId: 'first' });
-  for (const fn of state.mounted) await fn(); await vue.nextTick();
+  const state = setup({ first: { session: task, members: [person(1, 'PRESENT')], options: [] } },
+    { initialSessionId: 'first', sessions: [], listLoading: true });
+  for (const fn of state.mounted) await fn();
+  assert.equal(state.selectedId.value, '');
+  state.props.sessions = [task];
+  state.props.listLoading = false;
+  await new Promise(setImmediate);
   assert.equal(state.selectedId.value, 'first'); assert.equal(state.detail.value.members.length, 1);
   assert.equal(state.periodLabel(task), '小任务'); assert.equal(state.periodLabel({ ...task, taskSize: 'LARGE' }), '大任务');
   assert.equal(state.periodLabel({ ...task, taskSize: null }), '任务'); assert.equal(state.periodLabel({ trainingPeriod: 'WEEKDAY' }), '小训练');

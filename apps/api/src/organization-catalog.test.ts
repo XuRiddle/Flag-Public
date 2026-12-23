@@ -21,7 +21,7 @@ const department = (id: string, code: string, name: string, parentId: string | n
 function fixture() {
   let revision = 1;
   let departments = [department(TEAM, 'TEAM', '国旗护卫队', null), department(TRAINING, 'TRAINING', '训练组', TEAM), department(LOGISTICS, 'LOGISTICS', '后勤组', TEAM)];
-  let positions: OrganizationCatalogPosition[] = [{ code: 'LOGISTICS_MEMBER', departmentId: LOGISTICS, name: '后勤组组员', description: '', sortOrder: 0, isActive: true, isBuiltin: true, grants: [], activeMemberCount: 0 }];
+  let positions: OrganizationCatalogPosition[] = [{ code: 'LOGISTICS_MEMBER', departmentId: LOGISTICS, name: '后勤组组员', description: '', sortOrder: 0, isActive: true, isBuiltin: true, grants: [], activeMemberCount: 0, openAppointmentCount: 0 }];
   let grants: Array<OrganizationPositionGrant & { positionCode: string }> = [{ positionCode: 'LOGISTICS_MEMBER', ...grant }];
   let assignments = [{ id: 'assignment-one', userId: USER, positionCode: 'LOGISTICS_MEMBER', departmentId: LOGISTICS, positionNameSnapshot: '后勤组组员', ended: false }];
   let memberCounts: Record<string, number> = {};
@@ -33,7 +33,10 @@ function fixture() {
     { code: 'inventory.read', name: '查看库存', description: '库存读取' },
     { code: 'audit.read', name: '系统日志', description: '开发者日志' },
   ];
-  const positionRows = () => positions.map(position => ({ ...position, activeMemberCount: new Set(assignments.filter(assignment => assignment.positionCode === position.code && !assignment.ended).map(assignment => assignment.userId)).size }));
+  const positionRows = () => positions.map(position => {
+    const open = assignments.filter(assignment => assignment.positionCode === position.code && !assignment.ended);
+    return { ...position, activeMemberCount: new Set(open.map(assignment => assignment.userId)).size, openAppointmentCount: open.length };
+  });
   const departmentRows = () => departments.map(node => ({ ...node, activeMemberCount: memberCounts[node.id] ?? 0, activePositionCount: positions.filter(position => position.departmentId === node.id && position.isActive).length, childCount: departments.filter(child => child.parentId === node.id && child.isActive).length }));
   const duplicate = () => Object.assign(new Error('fixture duplicate'), { code: '23505' });
   async function query(sql: string, params: unknown[] = []) {
@@ -58,7 +61,7 @@ function fixture() {
     }
     if (sql.startsWith('INSERT INTO organization_positions')) {
       if (params[5] && positions.some(position => position.isActive && position.departmentId === params[1] && position.name.toLowerCase() === String(params[2]).toLowerCase())) throw duplicate();
-      positions.push({ code: params[0] as string, departmentId: params[1] as string, name: params[2] as string, description: params[3] as string, sortOrder: params[4] as number, isActive: params[5] as boolean, isBuiltin: false, grants: [], activeMemberCount: 0 });
+      positions.push({ code: params[0] as string, departmentId: params[1] as string, name: params[2] as string, description: params[3] as string, sortOrder: params[4] as number, isActive: params[5] as boolean, isBuiltin: false, grants: [], activeMemberCount: 0, openAppointmentCount: 0 });
       return { rows: [] };
     }
     if (sql.startsWith('UPDATE organization_positions SET')) {

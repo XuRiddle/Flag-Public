@@ -68,16 +68,16 @@ export async function sessionDeletionSnapshot(client: PoolClient, id: string) {
   const refund = (type: string) => Number(scores.filter((row) => row.source_type === type)
     .reduce((sum, row) => sum - Number(row.points), 0).toFixed(2));
   const points = attendance.map((row) => Number(row.score_points));
+  const pendingReward = Number(points.reduce((sum, value) => sum + Math.max(0, value), 0).toFixed(2));
+  const pendingDeduction = Number(points.reduce((sum, value) => sum - Math.min(0, value), 0).toFixed(2));
   const preview = {
     sessionId: id, name: session.name, sessionDate: session.session_date, sessionType: session.session_type,
     trainingPeriod: session.training_period,
     leaveCount: leaves.length, cancellationCount: cancellations.length, attendanceCount: attendance.length,
     leaveRefundPoints: refund('leave_request'), attendanceRefundPoints: refund('attendance_record'),
-    pendingDeduction: Number(points.reduce((sum, value) => sum - (isTask ? Math.min(0, value) : value), 0).toFixed(2)),
-    ...(participants ? {
-      taskSize: session.task_size, participantCount: participants.length,
-      pendingReward: Number(points.reduce((sum, value) => sum + Math.max(0, value), 0).toFixed(2)),
-    } : {}),
+    pendingDeduction,
+    ...(isTask || pendingReward ? { pendingReward } : {}),
+    ...(participants ? { taskSize: session.task_size, participantCount: participants.length } : {}),
     revision: createHash('sha256').update(JSON.stringify({ session, leaves, cancellations, attendance, scores, participants })).digest('hex'),
   };
   return { session, leaveIds, attendanceIds: attendance.map((row) => row.id), cancellationIds: cancellations.map((row) => row.id), scoreIds: scores.map((row) => row.id), preview };
@@ -139,6 +139,6 @@ export async function deleteAttendanceSession(
     ...(session.session_type === 'TASK' ? { deletedParticipants: preview.participantCount } : {}),
     leaveRefundPoints: preview.leaveRefundPoints, attendanceRefundPoints: preview.attendanceRefundPoints,
     message: session.session_type === 'TASK' ? '任务、发布名单及考勤记录已彻底抹除，待入账加减分已清除。'
-      : `训练已彻底抹除，已移除 ${preview.leaveCount} 条请假、${preview.cancellationCount} 条销假和 ${preview.attendanceCount} 条考勤记录；清除预扣分 ${preview.pendingDeduction} 分，返还原扣分 ${preview.leaveRefundPoints + preview.attendanceRefundPoints} 分。`,
+      : `训练已彻底抹除，已移除 ${preview.leaveCount} 条请假、${preview.cancellationCount} 条销假和 ${preview.attendanceCount} 条考勤记录。清除待入账加分 ${preview.pendingReward ?? 0} 分、待入账扣分 ${preview.pendingDeduction} 分，返还原扣分 ${preview.leaveRefundPoints + preview.attendanceRefundPoints} 分。`,
   };
 }

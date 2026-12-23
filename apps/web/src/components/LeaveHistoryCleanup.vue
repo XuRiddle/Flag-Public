@@ -110,7 +110,7 @@ async function purge() {
 
 <template>
   <section class="panel leave-history-cleanup" aria-labelledby="leave-cleanup-heading">
-    <div class="panel-heading"><div><p class="eyebrow">学期维护</p><h3 id="leave-cleanup-heading">清理已封账请假历史</h3></div></div>
+    <div class="panel-heading"><div><h3 id="leave-cleanup-heading">清理已封账请假历史</h3></div></div>
     <p class="cleanup-description">仅清理已封账学期的已办结请假、关联销假和审批关系；考勤、计分流水、结算结果及操作日志保留。清理后站内无法恢复，请先导出并妥善保存备份。</p>
     <div class="cleanup-toolbar">
       <label class="field-label"><span>清理范围</span><select v-model="scope" :disabled="Boolean(busy)"><option value="selected">所选学期：{{ selectedSemester?.name ?? '请先选择学期' }}</option><option value="all_closed">全部已封账学期</option></select></label>

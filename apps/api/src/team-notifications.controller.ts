@@ -18,6 +18,7 @@ export class NotificationDraftDto {
   @IsOptional() @IsBoolean() urgent?: boolean;
   @IsOptional() @IsBoolean() email?: boolean;
   @IsOptional() @IsDateString({ strict: true }) @Matches(/T.*(?:Z|[+-]\d{2}:\d{2})$/) dueAt?: string;
+  @IsOptional() @IsDateString({ strict: true }) @Matches(/T.*(?:Z|[+-]\d{2}:\d{2})$/) scheduledAt?: string;
   @IsOptional() @IsIn(REMINDER_SOURCES) sourceType?: ReminderSource;
   @IsOptional() @IsUUID() sourceId?: string;
 }
@@ -108,4 +109,7 @@ export class TeamNotificationsController {
   @Get(':id') detail(@CurrentUser() actor: AuthUser, @Param('id', ParseUUIDPipe) id: string) { return this.notifications.detail(actor, id); }
   @Post(':id/acknowledge') acknowledge(@CurrentUser() actor: AuthUser, @Param('id', ParseUUIDPipe) id: string) { return this.notifications.acknowledge(actor, id); }
   @Post(':id/retry') retry(@CurrentUser() actor: AuthUser, @Param('id', ParseUUIDPipe) id: string) { return this.notifications.retry(actor, id); }
+  @Post(':id/cancel') cancelScheduled(@CurrentUser() actor: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.notifications.cancelScheduled(actor, id);
+  }
 }

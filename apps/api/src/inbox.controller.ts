@@ -423,7 +423,7 @@ export class InboxController {
       const cancelled = row.session_status === 'CANCELLED';
       const state = cancelled ? 'CANCELLED' : row.finalized_at ? 'FINALIZED' : 'PENDING';
       const scoring = user.role !== 'admin' ? (cancelled ? '场次已取消，本场不再计入考勤统计' : row.finalized_at ? '本场考勤已确认' : '考勤已更新，封账前可由负责人核对')
-        : cancelled ? '场次已取消，预扣分已清除，原扣分已返还'
+        : cancelled ? '场次已取消，待入账加减分已清除，原扣分已返还'
         : row.points < 0 ? (row.finalized_at ? '已正式扣分 ' : '预扣分 ') + (-row.points) + ' 分'
           : row.points > 0 ? (row.finalized_at ? '已正式加分 ' : '待入账加分 ') + row.points + ' 分' : '本场无加减分';
       items.push({ key: inboxItemKey('attendance', row.id, state + '-' + row.status, row.revision),

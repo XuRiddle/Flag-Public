@@ -2,18 +2,20 @@
 import { computed } from 'vue';
 import { appearance } from '../api';
 import { christmasDecor } from '../christmas-decor';
+import { springMascots } from '../festival-art';
 import { winterSnowmen, type SnowmanVariant } from '../winter-snowmen';
 
 const props = defineProps<{ variant?: SnowmanVariant }>();
 const src = computed(() => {
   const { theme } = appearance;
   if (theme === 'minimal' || props.variant === undefined) return;
+  if (christmasDecor.value.festival === 'spring-festival') return springMascots[props.variant];
   return winterSnowmen[theme][props.variant];
 });
 </script>
 
 <template>
-  <img v-if="christmasDecor.snowmenEnabled && src" class="module-snowman" :src="src"
+  <img v-if="christmasDecor.snowmenEnabled && src" class="module-snowman" :src="src" :data-festival="christmasDecor.festival"
     alt="" aria-hidden="true" draggable="false" decoding="async" loading="lazy" />
 </template>
 

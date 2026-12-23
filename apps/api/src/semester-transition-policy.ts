@@ -4,6 +4,28 @@ import {
   type DutyGroup,
 } from './organization-policy';
 
+export function nextSemesterSuggestion(sourceName: string, endsOn: string, baseHours: number) {
+  const date = new Date(endsOn + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() + 1);
+  const firstDay = date.toISOString().slice(0, 10);
+  const year = date.getUTCFullYear();
+  const spring = sourceName.includes('秋季') || (!sourceName.includes('春季') && date.getUTCMonth() < 6);
+  if (spring) {
+    // An autumn term may finish in December or in the following January.
+    const y = firstDay <= `${year}-07-15` ? year : year + 1;
+    return {
+      name: sourceName.includes('秋季学期') ? sourceName.replace('秋季学期', '春季学期') : `${y - 1}—${y}学年春季学期`,
+      startsOn: firstDay > `${y}-02-20` ? firstDay : `${y}-02-20`,
+      endsOn: `${y}-07-15`, baseHours,
+    };
+  }
+  return {
+    name: `${year}—${year + 1}学年秋季学期`,
+    startsOn: firstDay > `${year}-08-20` ? firstDay : `${year}-08-20`,
+    endsOn: `${year + 1}-01-20`, baseHours,
+  };
+}
+
 export const TRANSITION_KINDS = ['CONTINUE', 'PROMOTE', 'DEMOTE', 'RETAIN', 'RETIRE'] as const;
 export type TransitionKind = (typeof TRANSITION_KINDS)[number];
 

@@ -116,20 +116,25 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
 </script>
 
 <template>
-  <section class="page-heading-row"><div><p class="eyebrow">组织管理</p><h2>中队管理</h2><p>查看中队概况、人员构成与成员名册，维护中队档案及当前队员归属。</p></div><div class="heading-actions"><RouterLink class="secondary-button" to="/organization">查看架构设置</RouterLink><button v-if="canManage" class="primary-button" type="button" :disabled="loading || saving" data-tutorial="squadron-create" @click="openCreateSquadron">＋ 创建中队</button></div></section>
   <div v-if="notice" class="alert success">{{ notice }}<button @click="notice = ''">×</button></div>
   <div v-if="error" class="alert error" role="alert">{{ error }}<button type="button" :disabled="loading || saving" @click="load">重新加载</button></div>
   <div v-if="loading && !data" class="loading-panel">正在读取中队档案…</div>
   <template v-if="data">
     <section class="directory-stats organization-stats" data-tutorial="squadron-overview">
-      <article><span>当前学期</span><strong class="organization-semester-name">{{ data.semester?.name || '未启用' }}</strong><small>组别与职务按学期留档</small></article>
-      <article><span>现役中队</span><strong>{{ summary.activeSquadronCount }}</strong><small>共 {{ data.squadrons.length }} 个中队档案</small></article>
-      <article><span>当前架构人数</span><strong>{{ summary.memberCount }}</strong><small>本学期有效队员</small></article>
-      <article><span>已有兼任职务</span><strong>{{ summary.appointedCount }}</strong><small>按人数统计，多项职务不重复计人</small></article>
+      <article><span>当前学期</span><strong class="organization-semester-name">{{ data.semester?.name || '未启用' }}</strong></article>
+      <article><span>现役中队</span><strong>{{ summary.activeSquadronCount }}</strong></article>
+      <article><span>当前架构人数</span><strong>{{ summary.memberCount }}</strong></article>
+      <article><span>已有兼任职务</span><strong>{{ summary.appointedCount }}</strong></article>
     </section>
     <div v-if="!data.semester" class="form-note">当前没有启用的学期。可维护中队档案；启用学期后再配置成员。</div>
     <section class="panel squadron-panel">
-      <div class="panel-heading"><div><p class="eyebrow">中队档案</p><h3>中队目录</h3><p>中队按届别长期保留；归档保留已有成员归属和历史记录。</p></div><div class="squadron-filters"><label class="search-box"><IconSearch :size="17" aria-hidden="true" /><input v-model="search" aria-label="搜索中队" placeholder="中队名称、编号或备注" /></label><select v-model="statusFilter" aria-label="筛选中队状态"><option value="ALL">全部状态</option><option value="ACTIVE">使用中</option><option value="ARCHIVED">已归档</option></select></div></div>
+      <div class="panel-heading">
+        <h3>中队目录</h3>
+        <div class="squadron-filters">
+          <label class="search-box"><IconSearch :size="17" aria-hidden="true" /><input v-model="search" aria-label="搜索中队" placeholder="中队名称、编号或备注" /></label><select v-model="statusFilter" aria-label="筛选中队状态"><option value="ALL">全部状态</option><option value="ACTIVE">使用中</option><option value="ARCHIVED">已归档</option></select>
+          <RouterLink class="secondary-button" to="/organization">架构设置</RouterLink><button v-if="canManage" class="primary-button featured-action" type="button" :disabled="loading || saving" data-tutorial="squadron-create" @click="openCreateSquadron">＋ 创建中队</button>
+        </div>
+      </div>
       <EmptyState v-if="!filteredSquadrons.length" :title="data.squadrons.length ? '没有符合条件的中队' : '还没有中队档案'" description="可调整筛选条件，或创建中队后配置成员。" />
       <div v-else class="squadron-grid">
         <article v-for="squadron in filteredSquadrons" :key="squadron.id" class="squadron-card" :class="{ archived: squadron.status === 'ARCHIVED' }">
@@ -142,7 +147,7 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
   </template>
   <div v-if="showSquadronForm" class="modal-backdrop" @click.self="closeSquadronForm" @keydown.esc.prevent="closeSquadronForm">
     <form class="modal-card" :class="{ wide: editingSquadron, 'squadron-config-modal': editingSquadron }" role="dialog" aria-modal="true" aria-labelledby="squadron-form-title" @submit.prevent="saveSquadron">
-      <div class="modal-heading"><div><p class="eyebrow">中队资料</p><h3 id="squadron-form-title">{{ editingSquadron ? `配置${editingSquadron.name}` : '创建中队' }}</h3><p v-if="editingSquadron" class="modal-subtitle">可统一维护名称、备注和当前学期队员归属。</p></div><button type="button" :disabled="saving" @click="closeSquadronForm">×</button></div>
+      <div class="modal-heading"><div><h3 id="squadron-form-title">{{ editingSquadron ? `配置${editingSquadron.name}` : '创建中队' }}</h3></div><button type="button" :disabled="saving" @click="closeSquadronForm">×</button></div>
       <p v-if="error" class="alert error" role="alert">{{ error }}</p>
       <fieldset class="observer-fieldset" :disabled="saving">
       <div v-if="!editingSquadron" class="form-columns">
@@ -177,7 +182,7 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
     </form>
   </div>
   <div v-if="viewingSquadron" class="modal-backdrop" @click.self="viewingSquadronId = null" @keydown.esc.prevent="viewingSquadronId = null">
-    <section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="squadron-members-title"><div class="modal-heading"><div><p class="eyebrow">中队成员</p><h3 id="squadron-members-title">{{ viewingSquadron.name }}</h3><p class="modal-subtitle">本学期 {{ roster(viewingSquadron.id).length }} 人</p></div><button type="button" aria-label="关闭中队成员" @click="viewingSquadronId = null">×</button></div><EmptyState v-if="!roster(viewingSquadron.id).length" title="本学期暂无有效成员" description="可通过队伍配置或队员管理设置中队归属。" /><ul v-else class="squadron-member-list"><li v-for="member in roster(viewingSquadron.id)" :key="member.id"><strong>{{ member.displayName }}</strong><span>{{ memberTypeLabels[member.memberType] }} · {{ registrationDepartmentName(member.primaryDepartmentId, member.dutyGroup) }}</span><small>{{ member.positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '无兼任职务' }}</small></li></ul><div class="modal-actions"><RouterLink class="secondary-button" to="/members">前往队员管理</RouterLink><button class="primary-button" type="button" @click="viewingSquadronId = null">关闭</button></div></section>
+    <section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="squadron-members-title"><div class="modal-heading"><div><h3 id="squadron-members-title">{{ viewingSquadron.name }}</h3><p class="modal-subtitle">本学期 {{ roster(viewingSquadron.id).length }} 人</p></div><button type="button" aria-label="关闭中队成员" @click="viewingSquadronId = null">×</button></div><EmptyState v-if="!roster(viewingSquadron.id).length" title="本学期暂无有效成员" description="可通过队伍配置或队员管理设置中队归属。" /><ul v-else class="squadron-member-list"><li v-for="member in roster(viewingSquadron.id)" :key="member.id"><strong>{{ member.displayName }}</strong><span>{{ memberTypeLabels[member.memberType] }} · {{ registrationDepartmentName(member.primaryDepartmentId, member.dutyGroup) }}</span><small>{{ member.positionCodes.map((code) => registrationPositionLabels[code]).join('、') || '无兼任职务' }}</small></li></ul><div class="modal-actions"><RouterLink class="secondary-button" to="/members">前往队员管理</RouterLink><button class="primary-button" type="button" @click="viewingSquadronId = null">关闭</button></div></section>
   </div>
 </template>
 <style scoped>
@@ -187,7 +192,8 @@ onMounted(() => { void loadOrganizationDirectory(); void load(); });
 .squadron-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; border-left: 0; border-top: 1px solid var(--line); padding: 12px 0 0; }
 .squadron-actions .text-button { min-height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--navy-900); font-size: 12px; }
 .squadron-filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.squadron-filters select { min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.squadron-filters .search-box { flex: 1 1 200px; }
+.squadron-filters select { min-height: var(--control-height); padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 .squadron-composition { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; color: var(--muted); font-size: 12px; }
 .squadron-member-list { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 10px; }
 .squadron-member-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px; border: 1px solid var(--line); border-radius: 6px; }

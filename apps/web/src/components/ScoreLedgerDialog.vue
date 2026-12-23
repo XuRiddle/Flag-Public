@@ -134,7 +134,7 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <dialog ref="dialog" class="modal-card score-ledger-dialog" aria-labelledby="score-ledger-title" aria-modal="true" @cancel.prevent="close" @keydown.tab="trapFocus" @click="closeOnBackdrop">
       <header class="modal-heading ledger-heading">
-        <div><p class="eyebrow">计分台账</p><h3 id="score-ledger-title">{{ member.displayName }}的计分流水</h3><p class="modal-subtitle">{{ displayAccountId(member.username) }}<template v-if="semesterName"> · {{ semesterName }}</template></p></div>
+        <div><h3 id="score-ledger-title">{{ member.displayName }}的计分流水</h3><p class="modal-subtitle">{{ displayAccountId(member.username) }}<template v-if="semesterName"> · {{ semesterName }}</template></p></div>
         <button type="button" aria-label="关闭计分流水" :disabled="Boolean(reversingId)" autofocus @click="close">×</button>
       </header>
       <div class="ledger-body" :aria-busy="loading">
@@ -149,11 +149,10 @@ onBeforeUnmount(() => {
               <div class="ledger-event-copy"><span class="status-pill" :class="event.isPending ? 'pending' : event.reversed ? 'cancelled' : 'approved'">{{ eventStatus(event) }}</span><strong>{{ event.description }}</strong></div>
               <span class="ledger-points" :class="event.points < 0 ? 'negative' : event.points > 0 ? 'positive' : ''">{{ formatPoints(event.points) }}<small>分</small></span>
             </div>
-            <div class="ledger-event-meta"><span>{{ formatChineseDate(event.occurredOn) }}</span><span>{{ event.createdByName || '系统' }}</span><span>{{ event.policyVersion ? '登记时的制度' : '历史记录' }}</span><button v-if="canReverse(event)" class="text-button" type="button" :disabled="Boolean(reversingId)" @click="reverseEvent(event)">{{ reversingId === event.id ? '撤销中…' : '撤销记录' }}</button></div>
+            <div class="ledger-event-meta"><span>{{ formatChineseDate(event.occurredOn) }}</span><span>{{ event.createdByName || '系统' }}</span><span v-if="!event.policyVersion">历史记录</span><button v-if="canReverse(event)" class="text-button" type="button" :disabled="Boolean(reversingId)" @click="reverseEvent(event)">{{ reversingId === event.id ? '撤销中…' : '撤销记录' }}</button></div>
           </article>
         </div>
       </div>
-      <footer class="modal-actions ledger-actions"><button class="secondary-button" type="button" :disabled="Boolean(reversingId)" @click="close">关闭流水</button></footer>
     </dialog>
   </Teleport>
 </template>
@@ -174,23 +173,19 @@ onBeforeUnmount(() => {
 .ledger-event-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .ledger-event-copy { min-width: 0; }
 .ledger-event-copy strong { display: block; margin-top: 8px; font-size: 15px; font-weight: 600; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ledger-points { flex: 0 0 auto; padding-top: 4px; font-size: 26px; font-weight: 600; }
+.ledger-points { flex: 0 0 auto; padding-top: 4px; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .ledger-points small { margin-left: 4px; font-size: 12px; font-weight: 400; }
 .ledger-event-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 10px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .ledger-event-meta button { margin-left: auto; min-height: 36px; }
 .ledger-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.ledger-actions { flex: 0 0 auto; padding: 14px 24px; border-top: 1px solid var(--line); }
-.ledger-actions button { min-height: 42px; }
 @media (max-width: 600px) {
   .score-ledger-dialog { width: calc(100% - 24px); max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
   .ledger-heading { padding: 18px 16px 14px; gap: 8px; }
   .ledger-heading h3 { font-size: 20px; }
-  .ledger-heading .modal-subtitle { font-size: 11px; line-height: 1.7; }
-  .ledger-body { padding: 16px; }
+  .ledger-heading .modal-subtitle { font-size: 12px; line-height: 1.6; }
+  .ledger-body { padding: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   .ledger-event-heading { gap: 10px; }
   .ledger-event-copy strong { font-size: 14px; }
   .ledger-points { font-size: 23px; }
-  .ledger-actions { padding: 12px 16px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-  .ledger-actions button { width: 100%; }
 }
 </style>
